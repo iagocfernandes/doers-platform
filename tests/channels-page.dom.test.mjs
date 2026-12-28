@@ -18,7 +18,7 @@ const uuid=number=>'00000000-0000-4000-8000-'+String(number).padStart(12,'0');
 const MARKETING=uuid(1),GERAL=uuid(2),ROOT=uuid(11),PLAIN=uuid(12),REPLY=uuid(13),RUN=uuid(21);
 const DAY='2026-12-20T12:00:00Z',ME='me',BETO='beto';
 const profiles=[{id:'default',name:'Steve',role:'Direção'},{id:'ana',name:'Ana',role:'Vendas'}];
-const post=(id,seq,text,more={})=>({id,seq,author_id:BETO,author_name:'Beto',profile_id:null,text,mentions:[],files:0,created_at:DAY,removed:false,can_remove:false,replies:0,unread:false,last_reply_at:null,repliers:[],working_profile_ids:[],needs_you:false,...more});
+const post=(id,seq,text,more={})=>({id,seq,author_id:BETO,author_name:'Beto',profile_id:null,text,mentions:[],attachments:[],refused:[],reply_files:0,created_at:DAY,removed:false,can_remove:false,replies:0,unread:false,last_reply_at:null,repliers:[],working_profile_ids:[],needs_you:false,...more});
 
 /** The answers of the service, over data each test may change. */
 function company({write=true,manage=true}={}){
@@ -31,12 +31,14 @@ function company({write=true,manage=true}={}){
   thread:thread?{root:state.posts.find(item=>item.id===thread),posts:thread===ROOT?state.replies:[],has_more:false,calls:state.calls}:null});
  state.answer=(action,payload)=>{
   const {channel_id:id,body={}}=payload;
+  if(action==='upload')return {attachment:{id:'up-'+payload.file.name}};
+  if(action==='media')return new Blob(['Nome;Valor\nAna;10']);
   if(action==='channel_list')return state.list();
   if(action==='channel_create'){state.channels=[...state.channels,{id:uuid(3),name:channelName(body.name),unread:false}];return {...state.list(),channel_id:uuid(3)};}
   if(action==='channel_get')return payload.before?{...state.view(id),posts:state.older.filter(item=>item.seq<payload.before).slice(-30),has_more:false}:state.view(id,payload.thread);
   if(action==='channel_read'){if(!body.thread_id)state.channels=state.channels.map(item=>item.id===id?{...item,unread:false}:item);return state.list();}
   if(action==='channel_post'){
-   const made=post(uuid(90+state.posts.length+state.replies.length),50+state.replies.length+state.posts.length,body.text,{author_id:ME,author_name:'Bia',mentions:body.mentions,can_remove:true});
+   const made=post(uuid(90+state.posts.length+state.replies.length),50+state.replies.length+state.posts.length,body.text||'',{attachments:(body.attachment_ids||[]).map(file=>({id:file,name:file.slice(3),mime_type:'text/plain',size:3})),author_id:ME,author_name:'Bia',mentions:body.mentions,can_remove:true});
    if(body.thread_id)state.replies=[...state.replies,made];else state.posts=[...state.posts,made];
    return {...state.view(id,body.thread_id||(body.mentions.length?made.id:'')),post_id:made.id};
   }
@@ -59,7 +61,7 @@ async function open({route='',service=company(),channels=true,wide=true,team=tru
  const view=mountConversations(page,{listHost:menu,route,selectedProfile:'default',userName:()=>'Bia',onRoute:(id,options={})=>routes.push([id,options]),onStateChange:state=>states.push(state),
   onAction:async(action,payload={})=>{
    calls.push([action,payload]);
-   if(action.startsWith('channel_')){await service.wait?.(action,payload);if(service.failing?.action===action)throw Object.assign(new Error(service.failing.message),{status:service.failing.status});return service.answer(action,payload);}
+   if(action.startsWith('channel_')||['upload','discard','media'].includes(action)){await service.wait?.(action,payload);if(service.failing?.action===action)throw Object.assign(new Error(service.failing.message),{status:service.failing.status});return service.answer(action,payload);}
    return {enabled:true,channels,capabilities:{chat:true,meeting:true},conversations:[chat]};
   }});
  if(team)view.update({profiles});await settle();
@@ -432,4 +434,107 @@ test('a new channel starts with the cursor in the name, except on a phone',async
    assert.equal(document.activeElement?.id==='ch-name',fine);ui.close();
   }
  }finally{pointer.matches=false;}
+});
+
+/* Files */
+let urls=0;URL.createObjectURL=()=>'blob:'+ ++urls;URL.revokeObjectURL=()=>{};globalThis.File??=window.File;
+const PDF={id:'pdf',name:'Proposta.pdf',mime_type:'application/pdf',size:2048},CSV={id:'csv',name:'Contatos.csv',mime_type:'text/csv',size:40},PHOTO={id:'foto',name:'Foto.png',mime_type:'image/png',size:40};
+const withFiles=()=>{const service=company();Object.assign(service.replies[0],{attachments:[CSV,PDF,PHOTO],refused:[{name:'site.zip',reason:'type'}]});Object.assign(service.posts[1],{reply_files:3});Object.assign(service.posts[0],{attachments:[{...CSV,id:'dela',name:'Dela.csv'}]});return service;};
+const bring=async(target,type,files,types=['Files'])=>{const event=new window.Event(type,{bubbles:true,cancelable:true});event[type==='paste'?'clipboardData':'dataTransfer']={files,types};target.dispatchEvent(event);await settle();return event;};
+const click=async(ui,selector)=>{ui.one(selector).click();await settle();};
+
+test('a file of the channel is asked through the channel',async()=>{
+ const ui=await open({route:at(MARKETING,ROOT),service:withFiles()});
+ assert.deepEqual(ui.all('.ch-thread .is-card strong').map(item=>item.textContent),['Contatos.csv','Proposta.pdf']);
+ assert.match(ui.one('.ch-thread .oa-refused').textContent,/site\.zip O painel não recebe este formato/);
+ assert.equal(ui.one(`[data-key="open-${ROOT}"]>b`).textContent,'1 resposta · 3 arquivos');
+ assert.ok(ui.one('.ch-thread [data-media-picture="foto"].is-loaded img'),'a picture shows itself');
+ assert.deepEqual(ui.sent('media'),[{channel_id:MARKETING,attachment_id:'foto'}],'nothing else is read before it is opened');
+ await click(ui,'[data-media-preview="csv"]');assert.deepEqual(ui.sent('media').at(-1),{channel_id:MARKETING,attachment_id:'csv'});
+ ui.close();
+});
+test('a file opens over the topic with the files of its message, and goes back to it',async()=>{
+ const ui=await open({route:at(MARKETING,ROOT),service:withFiles()}),pane=ui.one('.cv-channel');ui.write('thread','rascunho');
+ await click(ui,'[data-media-preview="csv"]');
+ assert.ok(pane.classList.contains('has-file-document'));assert.equal(ui.all('.fv-grid tbody tr').length,2);
+ assert.deepEqual(ui.all('[data-file-tab]').map(tab=>tab.textContent),['Contatos.csv','Proposta.pdf','Foto.png'],'not the files of other messages');
+ assert.equal(ui.one('.ch-scope').textContent,'Todos em #marketing podem abrir.');
+ assert.equal(ui.one('[data-file-action="back"]').getAttribute('aria-label'),'Voltar para o tópico');
+ await ui.wake();assert.ok(ui.one('.oa-file-document'),'a reading does not close it');
+ await click(ui,'[data-file-action="focus"]');assert.ok(pane.classList.contains('is-side-wide'));
+ ui.press(document.activeElement,'Escape');await settle();assert.ok(!pane.classList.contains('is-side-wide')&&ui.one('.oa-file-document'),'Esc first leaves the wide view');
+ ui.press(document.activeElement,'Escape');await settle();
+ assert.equal(ui.one('.oa-file-document'),null);assert.equal(document.activeElement.dataset.mediaPreview,'csv');assert.equal(ui.one('.ch-thread').hidden,false);assert.equal(ui.one('.ch-thread textarea').value,'rascunho');
+ await click(ui,'[data-media-preview="csv"]');await click(ui,'[data-file-action="close"]');
+ assert.equal(ui.one('.oa-file-document'),null);assert.equal(ui.one('.ch-thread').hidden,true,'closing leaves the channel alone');assert.equal(ui.routes.at(-1)[0],at(MARKETING));
+ ui.close();
+});
+test('a file of the channel opens without a topic, and leaves with its message or its channel',async()=>{
+ const service=withFiles(),ui=await open({route:at(MARKETING),service});
+ await click(ui,'[data-media-preview="dela"]');assert.equal(ui.one('[data-file-action="ask"]').hidden,true,'there is no agent to ask');assert.equal(ui.one('.oa-file-tabs').hidden,true);
+ service.posts[0]={...service.posts[0],removed:true,text:'',attachments:[]};await ui.wake();assert.equal(ui.one('.oa-file-document'),null);
+ service.posts[0]={...withFiles().posts[0],id:uuid(14),seq:4};await ui.wake();await click(ui,'[data-media-preview="dela"]');assert.ok(ui.one('.oa-file-document'));
+ ui.all('.cv-row[data-channel]')[1].click();await settle();assert.equal(ui.one('.oa-file-document'),null);assert.equal(ui.one('.cv-channel').classList.contains('has-file-document'),false);
+ ui.close();
+});
+test('a change is asked to the agent that made the file, in its topic',async()=>{
+ const service=withFiles();service.replies[0].profile_id='default';const ui=await open({route:at(MARKETING,ROOT),service});ui.write('thread','Oi');
+ await click(ui,'[data-media-preview="pdf"]');await click(ui,'[data-file-action="ask"]');
+ const field=ui.one('.ch-thread textarea');assert.equal(field.value,'Oi\nNo arquivo Proposta.pdf, ');assert.equal(document.activeElement,field);assert.equal(ui.one('.oa-file-document'),null);
+ assert.match(ui.one('.ch-thread .ch-hint').textContent,/Steve/);ui.close();
+ // What a routine published is answered in a topic of its own.
+ const other=company();other.posts[0]=post(PLAIN,1,'Relatório',{author_id:null,author_name:'',profile_id:'ana',attachments:[CSV]});
+ const page=await open({route:at(MARKETING),service:other});await click(page,'[data-media-preview="csv"]');await click(page,'[data-file-action="ask"]');
+ assert.equal(page.routes.at(-1)[0],at(MARKETING,PLAIN));assert.equal(page.one('.ch-thread textarea').value,'No arquivo Contatos.csv, ');page.close();
+});
+test('files are written apart in the channel and in the topic, and go without words',async()=>{
+ const ui=await open({route:at(MARKETING,ROOT)}),room=ui.one('.ch-room textarea'),thread=ui.one('.ch-thread textarea'),send=side=>ui.one(`.ch-${side} .ch-send`);
+ assert.equal(send('room').disabled,true);
+ assert.ok((await bring(room,'paste',[new File(['abc'],'a.txt')])).defaultPrevented);await bring(thread,'drop',[new File(['abc'],'b.png')]);
+ assert.deepEqual(['room','thread'].map(side=>ui.all(`.ch-${side} .oa-media-chip strong`).map(item=>item.textContent)),[['a.txt'],['b.png']]);
+ assert.equal(send('room').disabled,false);
+ assert.equal((await bring(room,'paste',[new File(['x'],'celulas.png')],['text/plain','Files'])).defaultPrevented,false,'copied cells enter as text');
+ send('room').click();await settle();
+ const [{body}]=ui.sent('channel_post');assert.deepEqual([body.attachment_ids,'text' in body],[['up-a.txt'],false]);
+ assert.equal(ui.all('.ch-room .oa-media-chip').length,0);assert.equal(ui.all('.ch-thread .oa-media-chip').length,1,'the other place keeps its own');
+ assert.match(ui.one('.ch-room .ch-flow').textContent,/a\.txt/);
+ ui.one('.ch-thread [data-media-remove]').click();await settle();assert.deepEqual(ui.sent('discard'),[{attachment_id:'up-b.png'}]);assert.equal(send('thread').disabled,true);
+ ui.close();
+});
+test('a file on its way holds the message, and one that fails says so',async()=>{
+ const service=company(),hold=gate(),ui=await open({route:at(MARKETING),service}),field=ui.write('room','Segue');
+ service.wait=action=>action==='upload'?hold.closed:null;await bring(field,'drop',[new File(['abc'],'a.txt')]);
+ assert.equal(ui.one('.ch-room .ch-send').disabled,true);assert.match(ui.one('.ch-room .ch-hint').textContent,/Espere o arquivo/);ui.press(field,'Enter');await settle();assert.equal(ui.sent('channel_post').length,0);
+ hold.open();await settle();assert.equal(ui.one('.ch-room .ch-send').disabled,false);
+ service.failing={action:'upload',message:'Não coube.',status:413};await bring(field,'drop',[new File(['abc'],'c.txt')]);
+ assert.match(ui.one('.ch-room .oa-media-chip.is-error').textContent,/Não coube/);assert.match(ui.one('.ch-room .ch-hint').textContent,/Remova o arquivo/);assert.equal(ui.one('.ch-room .ch-send').disabled,true);
+ ui.close();
+});
+test('a message that does not go returns with its files, before those added since',async()=>{
+ const service=company(),hold=gate(),ui=await open({route:at(MARKETING),service}),field=ui.write('room','Segue');await bring(field,'drop',[new File(['abc'],'a.txt')]);
+ service.wait=action=>action==='channel_post'?hold.closed:null;service.failing={action:'channel_post',message:'Sem conexão.',status:503};
+ ui.press(field,'Enter');await settle();assert.equal(ui.all('.ch-room .oa-media-chip').length,0);await bring(field,'drop',[new File(['abc'],'b.txt')]);
+ hold.open();await settle();assert.deepEqual(ui.all('.ch-room .oa-media-chip strong').map(item=>item.textContent),['a.txt','b.txt']);assert.equal(field.value,'Segue');
+ ui.close();
+});
+test('a picture and a player stay when their message is drawn again',async()=>{
+ const service=withFiles();service.posts[0].attachments=[PHOTO,{id:'som',name:'Som.mp3',mime_type:'audio/mpeg',size:40}];
+ const ui=await open({route:at(MARKETING),service}),image=ui.one('.ch-room .is-picture img');await click(ui,'.ch-room [data-media-type="audio"]');const player=ui.one('.ch-room audio');assert.ok(image&&player);
+ service.posts[0]={...service.posts[0],replies:1};await ui.wake();
+ assert.ok(ui.one(`[data-key="open-${PLAIN}"]>b`));assert.equal(ui.one('.ch-room .is-picture img'),image);assert.equal(ui.one('.ch-room audio'),player);
+ assert.equal(ui.sent('media').length,2,'nothing is read again');ui.close();
+});
+test('removing says that the files leave too, and whoever only reads still opens them',async()=>{
+ const service=withFiles();service.posts[0].can_remove=true;const ui=await open({route:at(MARKETING),service});
+ await click(ui,`[data-key="remove-${PLAIN}"]`);assert.match(ui.one('.ch-sure').textContent,/O arquivo sai junto/);await click(ui,`[data-key="sure-${PLAIN}"]`);
+ assert.equal(ui.one('.ch-room [data-media-preview="dela"]'),null);ui.close();
+ const reader=withFiles(),view=reader.view;reader.view=(...args)=>{const seen=view(...args);seen.channel.can_write=false;return seen;};
+ const page=await open({route:at(MARKETING,ROOT),service:reader});await click(page,'[data-media-preview="csv"]');
+ assert.equal(page.all('.fv-grid tbody tr').length,2);assert.equal(page.one('[data-file-action="ask"]').hidden,true);page.close();
+});
+test('an answer under a file is not read yet',async()=>{
+ const service=withFiles(),ui=await open({route:at(MARKETING,ROOT),service});await click(ui,'[data-media-preview="csv"]');
+ const before=ui.sent('channel_read').length;service.unread=[ROOT];service.channels[0].unread=true;await ui.wake();
+ assert.equal(ui.sent('channel_read').slice(before).filter(({body})=>body.thread_id).length,0);
+ await click(ui,'[data-file-action="back"]');await ui.wake();assert.equal(ui.sent('channel_read').at(-1).body.thread_id,ROOT);ui.close();
 });

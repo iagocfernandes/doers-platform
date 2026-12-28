@@ -1448,13 +1448,13 @@ class OfficeActions:
                     if (run := self.channels.prepare(run)) is None:
                         return
                     self.db.execute('UPDATE office_runs SET attempts=attempts+1 WHERE id=?', (run['id'],))
-                    native_input, media_instructions = self.media.native_input(run)
+                    native_input, media_instructions = self.media.native_input(run, self.channels.files(run))
                     conversation = self.db.execute('SELECT * FROM office_conversations WHERE id=?', (run['conversation'],)).fetchone()
                     setup = conversation['purpose'] == 'agent_setup'
                     panel = conversation['purpose'] == 'panel_assistant'
                     instructions = INSTRUCTIONS + '\n' + (PANEL_ASSISTANT_INSTRUCTIONS if panel else media_instructions)
                     if conversation['kind'] == CHANNEL:
-                        instructions = CHANNEL_INSTRUCTIONS + '\n' + OFFICIAL_RULES_INSTRUCTIONS
+                        instructions = CHANNEL_INSTRUCTIONS + '\n' + media_instructions + '\n' + OFFICIAL_RULES_INSTRUCTIONS
                     if setup:
                         instructions += '\n' + AGENT_SETUP_INSTRUCTIONS
                     if ordinary_chat(conversation):
@@ -1617,7 +1617,7 @@ class OfficeActions:
                 conversation = self.db.execute('SELECT * FROM office_conversations WHERE id=?', (run['conversation'],)).fetchone()
                 self.chat_work.finish(run, conversation, delivered)
                 if conversation['kind'] == CHANNEL:
-                    self.channels.finish(run, public_output, len(self.media.for_message(message_id)))
+                    self.channels.finish(run, public_output, message_id)
             self.steering.finish(run, earlier, delivered, now)
             if public_output or self.media.for_message(message_id) or self.media.refused(message_id):
                 self.db.execute('INSERT OR IGNORE INTO office_messages VALUES(?,?,?,?,?,?,?)',

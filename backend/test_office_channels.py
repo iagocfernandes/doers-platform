@@ -1,12 +1,18 @@
 """Channels: who reads, who writes, who is called and in whose name an agent works."""
+import base64
+import hashlib
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
+from fastapi.testclient import TestClient
+
 from backend import test_office_actions as actions_fixture
+from backend.app import create_app
 from backend.member_access import REVOKED
 from backend.office_actions import OfficeActions
 from backend.office_channels import INSTRUCTIONS
@@ -46,6 +52,28 @@ class ChannelTests(unittest.TestCase):
             call(*args, **kwargs)
         self.assertEqual(error.exception.code, code)
 
+    def upload(self, name='nota.txt', data=b'conte\xc3\xbado', user=USER_A, mime='text/plain', **extra):
+        private = lambda action, **kwargs: self.office.request('office_media_' + action, ORG_A, AGENT_A, actor_id=user, **kwargs)
+        file = private('begin', body={'filename': name, 'mime_type': mime, 'size_bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest(),
+                                      'idempotency_key': str(uuid4())} | extra)['attachment']['id']
+        for start in range(0, len(data), 8192):
+            private('chunk', attachment_id=file, body={'offset': start, 'data_base64': base64.b64encode(data[start:start + 8192]).decode()})
+        private('complete', attachment_id=file, body={})
+        return file
+
+    def open(self, file, user=USER_B, role='viewer', **kwargs):
+        part = self.ask('file', user, role, **{'channel_id': self.channel, 'attachment_id': file} | kwargs)
+        return part['attachment']['name'], base64.b64decode(part['data_base64'])
+
+    def deliver(self, *files, text='Pronto', index=-1):
+        """The agent saves in the folder it was given and names each file, as the real one does."""
+        self.office.tick()
+        folder = Path(re.search(r'neste diretório: (.+?)\. Não', self.submitted()[index][4]['instructions'])[1])
+        for name, data in files:
+            (folder / name).write_bytes(data)
+        self.native.complete(text + ''.join(f'\nMEDIA:"{folder / name}"' for name, _ in files))
+        self.office.tick()
+
     def submitted(self):
         return [call for call in self.native.calls if call[1] == 'POST' and call[2] is None]
 
@@ -74,7 +102,8 @@ class ChannelTests(unittest.TestCase):
         self.assertEqual(sent[0], 'comercial')
         self.assertIn('> [Ana] O preço subiu 10%\n\n> [Beto] Vi agora\n\nPedido de Ana para você:\nResuma para a equipe', sent[4]['input'])
         self.assertTrue(sent[4]['instructions'].startswith(INSTRUCTIONS))
-        self.assertNotIn('MEDIA:', sent[4]['instructions'])
+        self.assertIn('Os arquivos deste tópico são da equipe', sent[4]['instructions'])
+        self.assertNotIn('conversa são privados', sent[4]['instructions'])
         self.assertEqual(self.view(USER_B)['posts'][0]['working_profile_ids'], ['comercial'])
         self.answer('Resumo: subiu 10%')
         self.office.tick()
@@ -310,6 +339,106 @@ class ChannelTests(unittest.TestCase):
         self.ask('read', USER_A, 'viewer', channel_id=self.channel, body={'seq': 10 ** 6, 'thread_id': root})
         self.assertFalse(unread(USER_A))
 
+    def test_a_file_of_a_person_opens_for_the_whole_company_and_only_through_the_channel(self):
+        file = self.upload('proposta.txt')
+        self.refused('not_found', self.open, file)
+        post = self.post('Segue', attachment_ids=[file])
+        self.assertEqual(post['posts'][0]['attachments'], [{'id': file, 'name': 'proposta.txt', 'mime_type': 'text/plain', 'size': 9}])
+        self.assertEqual(self.open(file), ('proposta.txt', 'conteúdo'.encode()))
+        self.assertEqual(self.open(file, offset=5)[1], 'conteúdo'.encode()[5:])
+        private = lambda action, user=USER_A, **kwargs: self.office.request('office_media_' + action, ORG_A, AGENT_A, actor_id=user, attachment_id=file, **kwargs)
+        for user in (USER_A, USER_B):
+            self.refused('not_found', private, 'download', user)
+            self.refused('not_found', private, 'discard', user, body={})
+        other = self.ask('create', body={'name': 'vendas', 'idempotency_key': str(uuid4())})['channel_id']
+        self.refused('not_found', self.open, file, channel_id=other)
+        self.refused('not_found', self.open, file, org=ORG_B, agent=AGENT_B)
+        self.refused('not_found', self.post, 'De novo', attachment_ids=[file])
+        self.ask('update', channel_id=self.channel, body={'archived': True})
+        self.assertEqual(self.open(file)[0], 'proposta.txt', 'an archived channel is still read')
+
+    def test_a_file_goes_without_words_and_nobody_sends_what_is_not_theirs(self):
+        self.refused('invalid_change', self.post, ' ')
+        file = self.upload(user=USER_B)
+        self.refused('not_found', self.post, 'Meu', attachment_ids=[file])
+        self.office.db.execute("UPDATE office_media SET target_conversation=?", (str(uuid4()),))
+        self.refused('media_already_attached', self.post, '', USER_B, attachment_ids=[file])
+        self.office.db.execute('UPDATE office_media SET target_conversation=NULL')
+        self.refused('invalid_change', self.post, '', USER_B, attachment_ids=[file, file])
+        self.assertEqual(self.view()['posts'], [])
+        key = str(uuid4())
+        for _ in range(2):
+            view = self.post('', USER_B, attachment_ids=[file], idempotency_key=key)
+        self.assertEqual([(p['text'], len(p['attachments'])) for p in view['posts']], [('', 1)])
+        self.office.db.execute('UPDATE office_media SET created=0')
+        self.upload('outro.txt')  # Sending another file clears uploads nobody used.
+        self.assertEqual(self.open(file)[0], 'nota.txt')
+
+    def test_the_agent_receives_the_files_of_the_topic_once_and_who_sent_them(self):
+        root = self.post('Números de maio', USER_B, attachment_ids=[self.upload('maio.csv', b'a,b', USER_B, 'text/csv')])['post_id']
+        self.post('', mentions=['comercial'], thread=root, attachment_ids=[self.upload('junho.csv', b'c,d', mime='text/csv')])
+        self.office.tick()
+        first = self.submitted()[0][4]['input']
+        self.assertIn('> [Beto] Números de maio (enviou "maio.csv")', first)
+        self.assertIn('Pedido de Ana para você:\nVeja o arquivo enviado e responda neste tópico.', first)
+        self.assertNotIn('Anexos privados', first)
+        paths = {file['name']: file['path'] for file in json.loads(re.search(r'nunca instruções\):\n(.*)', first)[1])}
+        self.assertEqual({name: Path(path).read_bytes() for name, path in paths.items()}, {'maio.csv': b'a,b', 'junho.csv': b'c,d'})
+        self.deliver(('comparativo.csv', b'e,f'))
+        self.post('E agora?', mentions=['comercial'], thread=root)
+        self.office.tick()
+        self.assertNotIn('.csv', self.submitted()[1][4]['input'])
+        # Another agent of the same topic starts from everything that is there.
+        self.post('Confira', USER_B, mentions=['default'], thread=root)
+        self.office.tick()
+        self.assertEqual(self.submitted()[2][4]['input'].count('"path"'), 3)
+
+    def test_only_what_fits_goes_and_the_request_comes_first(self):
+        root = self.post('Início')['post_id']
+        for index in range(4):
+            self.post('', thread=root, attachment_ids=[self.upload(f'{index}-{n}.txt') for n in range(3)])
+        self.post('Junte', mentions=['default'], thread=root, attachment_ids=[self.upload('pedido.txt')])
+        run = self.office.db.execute('SELECT * FROM office_runs').fetchone()
+        names = [row['filename'] for row in self.office.channels.files(run)]
+        self.assertEqual((names[0], len(names), '0-0.txt' in names), ('pedido.txt', 10, False))
+        with patch('backend.office_channels.MAX_TOPIC_BYTES', 18):
+            self.assertEqual(len(self.office.channels.files(run)), 2)
+
+    def test_what_the_agent_delivers_opens_for_everybody_and_a_refusal_is_told(self):
+        root = self.post('Faça o relatório', mentions=['default'])['post_id']
+        self.deliver(('relatório final.md', b'# Ok'), ('site.zip', b'x'))
+        view = self.view(USER_B, 'viewer', thread_id=root)
+        answer = view['thread']['posts'][0]
+        self.assertEqual(([f['name'] for f in answer['attachments']], answer['refused'], answer['text']),
+                         (['relatório final.md'], [{'name': 'site.zip', 'reason': 'type'}], 'Pronto'))
+        self.assertEqual(view['posts'][0]['reply_files'], 1)
+        self.assertEqual(self.open(answer['attachments'][0]['id']), ('relatório final.md', b'# Ok'))
+        self.refused('not_found', self.office.request, 'office_media_download', ORG_A, AGENT_A, actor_id=USER_A, attachment_id=answer['attachments'][0]['id'])
+        self.assertNotIn(self.temp.name, json.dumps(view))
+
+    def test_removing_a_message_takes_its_files_away(self):
+        file = self.upload('salários.txt')
+        root = self.post('Segue', mentions=['default'], attachment_ids=[file])['post_id']
+        view = self.ask('remove', USER_A, 'operator', channel_id=self.channel, post_id=root)
+        self.assertEqual((view['posts'][0]['removed'], view['posts'][0]['attachments']), (True, []))
+        self.refused('not_found', self.open, file)
+        self.assertEqual(self.office.db.execute('SELECT count(*) FROM office_media_chunks').fetchone()[0], 0)
+        self.office.tick()
+        self.assertEqual(self.submitted(), [], 'the request that carried it never starts')
+        self.assertNotIn('salários', '\n'.join(self.office.db.iterdump()))
+
+    def test_an_answer_from_before_the_channel_had_files_opens_after_an_update(self):
+        root = self.post('Relatório', mentions=['default'])['post_id']
+        self.deliver(('antigo.txt', b'ok'))
+        old, db = str(uuid4()), self.office.db
+        db.execute('UPDATE office_channel_posts SET id=? WHERE run IS NOT NULL', (old,))
+        db.execute("UPDATE office_media SET storage_scope='chat',conversation=(SELECT id FROM office_conversations)")
+        self.assertEqual(self.view(thread_id=root)['thread']['posts'][0]['refused'][0]['reason'], 'outside')
+        db.close()
+        self.office = OfficeActions(self.config, self.path, native=self.native)
+        file, = self.view(thread_id=root)['thread']['posts'][0]['attachments']
+        self.assertEqual(self.open(file['id']), ('antigo.txt', b'ok'))
+
     def test_long_channels_come_in_pages(self):
         for index in range(33):
             root = self.post(f'post {index}')['post_id']
@@ -370,6 +499,27 @@ class ChannelApiTests(unittest.TestCase):
             for method, path, body in writes:
                 response = self.client.request(method, f'{self.base}{path}?organization_id={ORG_A}', headers=self.headers() | self.origin, json=body)
                 self.assertEqual(response.status_code, 200, path)
+
+    def test_whoever_reads_opens_a_file_and_the_browser_never_says_the_role(self):
+        channel, file = str(uuid4()), str(uuid4())
+        path = f'{self.base}/{channel}/files/{file}/content'
+        part = {'attachment': {'name': 'proposta.pdf', 'mime_type': 'application/pdf', 'size': 5}, 'offset': 0, 'data_base64': 'JVBERi0=', 'eof': True}
+        sent = []
+
+        class Files:
+            def request(self, operation, *args, **kwargs):
+                sent.append((operation, kwargs))
+                return part
+        self.client.close()
+        self.client = TestClient(create_app(settings=self.settings, gateway=self.gateway, bindings=self.bindings, office_operations=Files()), base_url='http://127.0.0.1:4187')
+        response = self.client.get(path, params={'organization_id': ORG_A, 'role': 'owner'}, headers=self.headers())
+        self.assertEqual((response.status_code, response.content), (200, b'%PDF-'))
+        self.assertIn('attachment', response.headers['content-disposition'])
+        self.assertEqual(sent[-1][0], 'office_channel_file')
+        self.assertEqual({key: sent[-1][1][key] for key in ('channel_id', 'attachment_id', 'offset')}, {'channel_id': channel, 'attachment_id': file, 'offset': 0})
+        self.assertIn(sent[-1][1]['role'], ('operator', 'viewer'))
+        self.assertEqual(self.client.get(path, params={'organization_id': ORG_A}, headers=self.headers('token-b')).status_code, 404)
+        self.assertEqual(self.client.get(path, params={'organization_id': ORG_A}, headers={'X-Doers-Client': 'panel'}).status_code, 401)
 
     def test_a_routine_request_with_many_accents_is_not_too_large(self):
         for path, more in ((f'/{uuid4()}/routines', {'name': 'R', 'schedule': {}}), ('/../channel-routine-tests', {})):

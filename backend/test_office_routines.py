@@ -1,4 +1,5 @@
 """Routines in a channel: who manages, what is published, what stays private and what survives a failure."""
+import base64
 import contextlib
 import json
 import os
@@ -153,6 +154,60 @@ class RoutineTests(unittest.TestCase):
         self.office.tick()
         self.assertIn('> [Você, em uma publicação de rotina] **Subiu** 12%', self.office.native.calls[-1][4]['input'])
         self.assertEqual([(p['post_id'], p['replies']) for p in self.item()['publications']], [(post, 1)])
+
+    def folder(self):
+        """Where the routine was told to leave files, read from what Hermes stores."""
+        return Path(self.hermes.stored()[-1]['prompt'].split('salve em ')[1].split(' e termine')[0])
+
+    def test_the_files_of_a_routine_open_in_the_channel(self):
+        routine = self.create()
+        self.assertEqual(self.item()['prompt'], 'Resuma a semana', 'the person reads only what the person wrote')
+        folder, now = self.folder(), time.time()
+        for name, text in (('semana.md', '# Semana'), ('rascunho.md', 'não'), ('site.zip', 'x')):
+            (folder / name).write_text(text)
+        self.hermes.finish(self.job(), document(f'Segue\nMEDIA:{folder}/semana.md\nMEDIA:{folder}/site.zip\nMEDIA:/etc/passwd.txt'), at=now + 5)
+        self.sync()
+        self.sync()
+        post, = self.view(USER_B, 'viewer')['posts']
+        self.assertEqual((post['text'], [f['name'] for f in post['attachments']]), ('Segue', ['semana.md']))
+        self.assertEqual(post['refused'], [{'name': 'site.zip', 'reason': 'type'}, {'name': 'passwd.txt', 'reason': 'outside'}])
+        # The same name in the next run is another file, and an edit keeps the folder.
+        self.act('update', routine, revision=self.item()['revision'], prompt='Outro texto')
+        self.assertEqual((self.folder(), self.item()['prompt']), (folder, 'Outro texto'))
+        (folder / 'semana.md').write_text('# Outra')
+        self.hermes.finish(self.job(), document('a' * MAX_ANSWER + f'\nMEDIA:{folder}/semana.md'), at=now + 10)
+        self.sync()
+        view = self.view()
+        opened = [self.ask('file', USER_B, 'viewer', channel_id=self.channel, attachment_id=p['attachments'][0]['id'])['data_base64'] for p in view['posts']]
+        self.assertEqual([base64.b64decode(data) for data in opened], [b'# Semana', b'# Outra'])
+        self.assertNotIn(str(folder), json.dumps(view))
+
+    def test_a_folder_that_was_changed_never_holds_the_report(self):
+        self.create()
+        folder = self.folder()
+        folder.rmdir()
+        folder.symlink_to('/etc')
+        self.hermes.finish(self.job(), document(f'Segue\nMEDIA:{folder}/semana.md'))
+        self.sync()
+        post, = self.view()['posts']
+        self.assertEqual((post['text'], post['attachments'], post['refused']), ('Segue', [], [{'name': 'semana.md', 'reason': 'unreadable'}]))
+
+    def test_an_answer_with_only_a_file_is_published(self):
+        self.create()
+        (self.folder() / 'semana.md').write_text('# Semana')
+        self.hermes.finish(self.job(), document(f'MEDIA:{self.folder()}/semana.md'))
+        self.sync()
+        post, = self.view()['posts']
+        self.assertEqual((post['text'], [f['name'] for f in post['attachments']]), ('', ['semana.md']))
+
+    def test_a_test_names_the_files_and_keeps_none(self):
+        self.ask('routine_test', body={'profile_id': 'default', 'prompt': 'Resuma', 'idempotency_key': str(uuid4())})
+        (self.folder() / 'semana.md').write_text('# Semana')
+        self.hermes.finish(self.job(), document(f'Segue\nMEDIA:{self.folder()}/semana.md'))
+        self.sync()
+        test = self.office.db.execute('SELECT id FROM office_channel_routine_tests').fetchone()['id']
+        self.assertEqual(self.ask('routine_test_get', test_id=test)['test']['text'], 'Segue\n\nArquivos que iriam para o canal: semana.md.')
+        self.assertEqual(self.office.db.execute('SELECT count(*) FROM office_media').fetchone()[0], 0)
 
     def test_what_finished_while_the_panel_was_out_is_still_published(self):
         self.create()

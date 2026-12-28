@@ -7,19 +7,20 @@ const DOWNLOAD = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="curr
 const CHANGE = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 5.5l4 4L8 20H4v-4L14.5 5.5Z"/></svg>';
 const notes = list => list.map(text => `<p class="fv-note">${esc(text)}</p>`).join('');
 
-/** The files of one conversation, opened beside it. Only attachments already listed in it can be asked for. */
-export function createChatFilePreview(host, {onAction, context, attachments, renderText, renderControls = () => '', onOpen = () => {}, onAsk = null, canAsk = () => false}) {
+/** The files of one conversation, opened beside it. Only attachments already listed in it can be asked for.
+ *  A channel is a `stage` of its own: the file stands over the topic, wide or not like it, and goes back to it. */
+export function createChatFilePreview(host, {onAction, context, attachments, renderText, renderControls = () => '', onOpen = () => {}, onAsk = null, canAsk = () => false, stage = null}) {
  let pane = null, file = null, focused = false, loadedContext = '', generation = 0, dead = false;
  let invoker = null, bodyText = '', view = null;
  const sources = new WeakMap();
- const files = () => attachments().filter(item => item?.id && describeFile(item).kind !== 'audio');
+ const files = (identifier = file?.id) => attachments(identifier).filter(item => item?.id && describeFile(item).kind !== 'audio');
  const put = (selector, html) => {const part = pane.querySelector(selector); if (sources.get(part) !== html) {part.innerHTML = html; sources.set(part, html); return true;} return false;};
  const release = () => {view?.destroy?.(); view = null; bodyText = '';};
  function close(restoreFocus = false) {
   generation++; file = null; focused = false; release();
   pane?.remove(); pane = null;
-  host.querySelector('.oa-hub')?.classList.remove('has-file-document', 'is-file-focused');
-  marks();
+  (stage ? stage.hub : host.querySelector('.oa-hub'))?.classList.remove('has-file-document', 'is-file-focused');
+  marks(); stage?.onClose();
   if (restoreFocus) (invoker?.isConnected ? invoker : host.querySelector(`[data-media-preview="${CSS.escape(invoker?.dataset.mediaPreview || '')}"]`) || host.querySelector('[data-files-open]') || host.querySelector('[name="work-prompt"]'))?.focus({preventScroll: true});
  }
  /** Which card is open, and whether the conversation has files at all, is said after every repaint. */
@@ -40,19 +41,19 @@ export function createChatFilePreview(host, {onAction, context, attachments, ren
   if (file && loadedContext !== context()) close();
   marks();
   if (!file) return;
-  const hub = host.querySelector('.oa-hub'), paged = !!hub?.classList.contains('oa-page');
+  const hub = stage ? stage.hub : host.querySelector('.oa-hub'), paged = !!stage || !!hub?.classList.contains('oa-page');
   // In the page the file stands beside the whole conversation; in the Office it shares the space below its header.
-  const container = host.querySelector(paged ? '.oa-workspace' : '.oa-conversation-work');
+  const container = stage ? hub : host.querySelector(paged ? '.oa-workspace' : '.oa-conversation-work');
   if (!container || !hub) return;
-  const about = describeFile(file);
+  const about = describeFile(file), wide = stage ? stage.wide() : focused, from = stage?.from();
   if (!pane) {
-   pane = document.createElement('section'); pane.className = 'oa-file-document'; pane.setAttribute('aria-label', 'Arquivos desta conversa');
+   pane = document.createElement('section'); pane.className = stage ? 'oa-file-document ch-thread' : 'oa-file-document'; pane.setAttribute('aria-label', 'Arquivos desta conversa');
    pane.innerHTML = `${paged ? grip : ''}<header class="oa-file-head"></header><div class="oa-file-tabs" role="tablist" aria-label="Arquivos desta conversa"></div><div class="oa-file-body" tabindex="0" role="region"></div><footer class="oa-file-foot"><span class="oa-file-run"></span><button type="button" class="oa-file-ask" data-file-action="ask">${CHANGE}Pedir mudança</button><button type="button" class="oa-file-ask" data-file-action="copy">${icon('copy')}<span>Copiar texto</span></button></footer>`;
   }
-  hub.classList.add('has-file-document'); hub.classList.toggle('is-file-focused', focused);
+  hub.classList.add('has-file-document'); hub.classList.toggle('is-file-focused', wide);
   const held = pane.contains(document.activeElement) ? document.activeElement.dataset : null;
   const drawn = [
-   put('.oa-file-head', `<div><h2>${esc(about.name)}</h2><p>${esc(about.detail)}</p></div><button type="button" class="cv-icon" data-media-open="${esc(file.id)}" data-media-type="file" data-media-name="${esc(about.name)}" aria-label="Baixar arquivo" title="Baixar arquivo">${DOWNLOAD}</button><button type="button" class="cv-icon oa-file-expand" data-file-action="focus" aria-pressed="${focused}" aria-label="${expandLabel(focused)}" title="${expandLabel(focused)}">${expandIcon(focused)}</button><button type="button" class="cv-icon" data-file-action="close" aria-label="Fechar arquivo" title="Fechar arquivo">${icon('close')}</button>`),
+   put('.oa-file-head', `${from ? `<button type="button" class="cv-icon ${from.always ? '' : 'ch-back'}" data-file-action="back" aria-label="${from.label}" title="${from.label}">${from.icon}</button>` : ''}<div><h2>${esc(about.name)}</h2><p>${esc(about.detail)}</p></div><button type="button" class="cv-icon" data-media-open="${esc(file.id)}" data-media-type="file" data-media-name="${esc(about.name)}" aria-label="Baixar arquivo" title="Baixar arquivo">${DOWNLOAD}</button><button type="button" class="cv-icon oa-file-expand" data-file-action="focus" aria-pressed="${wide}" aria-label="${expandLabel(wide, stage?.name)}" title="${expandLabel(wide, stage?.name)}">${expandIcon(wide)}</button><button type="button" class="cv-icon${stage ? ' ch-close' : ''}" data-file-action="close" aria-label="Fechar arquivo" title="Fechar arquivo">${icon('close')}</button>`),
    put('.oa-file-tabs', tabs())
   ].some(Boolean);
   if (drawn && held && !pane.contains(document.activeElement)) (held.fileTab ? pane.querySelector('[role="tab"][aria-selected="true"]') : held.mediaOpen ? pane.querySelector('.oa-file-head [data-media-open]') : pane.querySelector(`[data-file-action="${held.fileAction}"]`))?.focus({preventScroll: true});
@@ -102,7 +103,7 @@ export function createChatFilePreview(host, {onAction, context, attachments, ren
   return null;
  }
  async function open(identifier, button = null) {
-  const selected = files().find(item => item.id === identifier);
+  const selected = files(identifier).find(item => item.id === identifier);
   if (!selected || !onAction) return;
   const fresh = !file; release();
   file = selected; if (button) invoker = button; loadedContext = context();
@@ -122,7 +123,7 @@ export function createChatFilePreview(host, {onAction, context, attachments, ren
   } catch (error) {if (current()) say(body, error?.message || 'Não foi possível abrir o arquivo.');}
   if (current()) sync();
  }
- function expand() {focused = !focused; sync();}
+ function expand() {if (stage) stage.widen(!stage.wide()); else {focused = !focused; sync();}}
  const click = event => {
   const preview = event.target.closest('[data-media-preview]');
   if (preview) {if (file?.id === preview.dataset.mediaPreview) close(); else void open(preview.dataset.mediaPreview, preview); return;}
@@ -133,10 +134,12 @@ export function createChatFilePreview(host, {onAction, context, attachments, ren
   if (tab && tab.dataset.fileTab !== file.id) {void open(tab.dataset.fileTab); return;}
   if (sheet) {void view?.pick?.(Number(sheet.dataset.fileSheet)); return;}
   if (!button) return;
-  if (button.dataset.fileAction === 'close') close(true);
+  if (button.dataset.fileAction === 'back') close(true);
+  if (button.dataset.fileAction === 'close') {close(true); stage?.leave();}
   if (button.dataset.fileAction === 'focus') expand();
   if (button.dataset.fileAction === 'ask') {
    const {name} = describeFile(file);
+   if (stage) {const {id} = file; close(); onAsk(name, id); return;}
    // The message is written in the conversation, so it has to be in sight: where the file covers it, the file closes.
    focused = false; sync();
    if (!host.querySelector('[name="work-prompt"]')?.getClientRects().length) close();
@@ -150,11 +153,11 @@ export function createChatFilePreview(host, {onAction, context, attachments, ren
  };
  const keydown = event => {
   if (!file) return;
-  if (event.key === 'Escape' && !host.querySelector('.oa-pick-panel')) {event.preventDefault(); event.stopPropagation(); if (focused) expand(); else close(true); return;}
+  if (event.key === 'Escape' && !host.querySelector('.oa-pick-panel, .ch-menu')) {event.preventDefault(); event.stopPropagation(); if (stage ? stage.wide() : focused) expand(); else close(true); return;}
   const tab = event.target.closest?.('[data-file-tab]'), list = tab && [...pane.querySelectorAll('[data-file-tab]')], to = tab && {ArrowRight: list.indexOf(tab) + 1, ArrowLeft: list.indexOf(tab) - 1, Home: 0, End: list.length - 1}[event.key];
   if (to === undefined || to === null) return;
   event.preventDefault(); void open(list.at(to % list.length).dataset.fileTab);
  };
  host.addEventListener('click', click); host.addEventListener('keydown', keydown, true);
- return {sync, close, isOpen: () => !!file, destroy() {dead = true; close(); host.removeEventListener('click', click); host.removeEventListener('keydown', keydown, true);}};
+ return {sync, close, isOpen: () => !!file, current: () => file?.id || '', destroy() {dead = true; close(); host.removeEventListener('click', click); host.removeEventListener('keydown', keydown, true);}};
 }

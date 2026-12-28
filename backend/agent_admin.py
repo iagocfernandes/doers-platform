@@ -16,6 +16,8 @@ from backend.operations import BrokerError, validate_schedule
 from backend.memory_view import SECRET
 
 MAX_PROMPT = 8000
+# What is stored may also carry the line that tells a routine where to leave files for its channel.
+MAX_STORED_PROMPT = MAX_PROMPT + 1000
 MAX_ROUTINES = 100
 MAX_ROUTINE_SKILLS = 10
 # Behavior the platform installs on every profile; never switchable from the panel.
@@ -36,9 +38,9 @@ def _plain(value, maximum, multiline=False):
     return value.strip()
 
 
-def validate_prompt(value):
+def validate_prompt(value, limit=MAX_STORED_PROMPT):
     # A routine prompt is stored in plain text and re-sent on every run.
-    if SECRET.search(_plain(value, MAX_PROMPT, multiline=True)):
+    if SECRET.search(_plain(value, limit, multiline=True)):
         raise ValueError('sensitive_prompt')
 
 

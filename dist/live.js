@@ -808,7 +808,9 @@ async function officeMediaAction(action,payload,{context,org,id,key}){
   const headers={'X-Doers-Client':'panel',Authorization:'Bearer '+session.data.session.access_token};
   const urlFor=resource=>agentURL('office/attachments'+resource,id,org);
   if(action==='media'){
-   const response=await fetch(urlFor('/'+encodeURIComponent(payload.attachment_id)+'/content'),{headers,cache:'no-store',signal});
+   // A file of a channel is the whole company's and comes through the channel; any other belongs to one person.
+   const file='/'+encodeURIComponent(payload.attachment_id)+'/content',address=payload.channel_id?agentURL('office/channels/'+encodeURIComponent(payload.channel_id)+'/files'+file,id,org):urlFor(file);
+   const response=await fetch(address,{headers,cache:'no-store',signal});
    assertCurrent();
    if(!response.ok){let message='Não foi possível baixar o arquivo.';try{message=(await response.json())?.detail?.message||message}catch{}throw new Error(message)}
    const length=Number(response.headers.get('Content-Length'));

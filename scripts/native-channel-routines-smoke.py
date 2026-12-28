@@ -2,15 +2,17 @@
 
 Sobe o gateway com o agendador de verdade e nenhum ajuste no Hermes. O serviço de controle e o
 Office são os do painel: criam as rotinas, pedem a execução, leem o que o Hermes guardou e publicam
-no canal. Confere o relatório, o silêncio, a falha, o teste privado, a edição e a exclusão, no
+no canal. Confere o relatório com o arquivo que ele cita, o silêncio, a falha, o teste privado, a edição e a exclusão, no
 agente principal e em outro perfil.
 
     PYTHONPATH="$PWD:$HERMES" "$HERMES/.venv/bin/python" scripts/native-channel-routines-smoke.py "$HERMES"
 """
+import base64
 import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import signal
 import subprocess
@@ -45,6 +47,11 @@ class Model(base.Model):
             self.end_headers()
             return self.wfile.write(b'{}')
         answer = '[SILENT]' if 'SEMNOVIDADE' in text else 'Resultado do teste privado.' if 'TESTEPRIVADO' in text else REPORT
+        if answer == REPORT:  # O agente salva onde o pedido manda e cita o arquivo, como o pedido ensina.
+            folder = Path(re.search(r'salve em (.+?) e termine', json.loads(text)[0])[1])
+            (folder / 'semana.md').write_text('# Semana')
+            (folder / 'rascunho.md').write_text('não citado')
+            answer += f'\nMEDIA:{folder}/semana.md'
         message = {'role': 'assistant', 'content': answer}
         head = {'id': 'chatcmpl-ficticio', 'created': 1, 'model': 'modelo-ficticio', 'usage': {'prompt_tokens': 10, 'completion_tokens': 5, 'total_tokens': 15}}
         if not body.get('stream'):
@@ -131,6 +138,11 @@ def main():
             found = {(r['profile_id'], r['name']): r for r in view['routines']}
             assert sorted((p['profile_id'], p['text']) for p in view['posts']) == sorted((p, REPORT) for p in ('default', created)), view['posts']
             done.append('relatório publicado inteiro, uma vez, pelo agente certo')
+            for post in view['posts']:
+                assert [f['name'] for f in post['attachments']] == ['semana.md'] and not post['refused'], post
+                part = ask('file', str(uuid4()), channel_id=channel, attachment_id=post['attachments'][0]['id'])
+                assert base64.b64decode(part['data_base64']) == b'# Semana', part
+            done.append('arquivo citado aberto por outra pessoa da empresa')
             for profile in ('default', created):
                 quiet, failed, report = (found[profile, name] for name in ('Quieta', 'Falha', 'Relatório'))
                 assert quiet['quiet_at'] and not quiet['failed_at'] and failed['failed_at'] and not failed['quiet_at'], (quiet, failed)
