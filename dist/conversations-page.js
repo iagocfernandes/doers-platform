@@ -244,7 +244,7 @@ export function mountConversations(host,{listHost=null,route='',selectedProfile=
  const channels=createChannels({pane,onWork:transport.onWork,ask:(action,payload)=>transport.onAction(action,payload),
   kit:{face,nameOf,idOf,hour,dayLabel,keepPortraits,LIST_ICON,BACK_ICON},onChange:()=>{if(actions)actions.update();},
   onRoute:(target,options)=>{if(!channelPlace(target))leaveChannel();address=target;onRoute(target,options);}});
- function showChannel(target){shell.classList.add('has-channel');pane.hidden=false;channels.open(target);actions?.update();}
+ function showChannel(target){actions?.putAway();shell.classList.add('has-channel');pane.hidden=false;channels.open(target);actions?.update();}
  function leaveChannel(){if(!channels.active())return;channels.close();shell.classList.remove('has-channel');pane.hidden=true;actions?.update();}
  // Runs before the conversation answers the same click, so that it finds the channel already closed.
  const pick=event=>{

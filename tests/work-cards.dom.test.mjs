@@ -290,3 +290,31 @@ test('an old copy of a draft that was already saved elsewhere is not sent again'
  await s.full.show(null);const other=s.make();s.state.fail=0;await other.show(CHILD);await new Promise(resolve=>setTimeout(resolve,1100));await settle();assert.equal(other.status(),'saved');other.end();
  const sent=()=>s.work.seen.filter(([name])=>name.startsWith('PATCH')).length,before=sent();window.dispatchEvent(new window.Event('online'));await settle();assert.equal(sent(),before);assert.deepEqual(s.drafts(),[]);s.end();
 });
+
+test('the same page in a conversation and then in a channel never goes back in time',async()=>{
+ for(const fail of [0,503]){
+  localStorage.clear();const work=workspace(),scope=work.scope;let broken=0;work.scope=()=>{const given=scope();return {...given,request:async(path,options)=>{if(options?.method==='PATCH'&&broken)throw Object.assign(new Error('x'),{status:broken});return given.request(path,options);}};};
+  const ui=await open(link('page',PAGE),{work});await ui.click('.oa-hub .wc-open');await settle(20);ui.type(ui.one('.wb-pane .workspace-pages__title'),'Escrito na conversa');
+  ui.view.route('canal-'+CHANNEL);await settle(20);assert.equal(ui.one('.wb-pane'),null,'nothing stays open behind the channel');assert.equal(work.pages[PAGE].title,'Escrito na conversa');
+  await ui.click('.cv-channel .wc-open');await settle(20);const field=()=>ui.one('.wb-pane .workspace-pages__title');assert.equal(field().value,'Escrito na conversa');
+  broken=fail;ui.type(field(),'Escrito no canal');ui.view.route('c1');await settle(30);await ui.click('.oa-hub .wc-open');await settle(20);
+  assert.equal(field().value,'Escrito no canal',String(fail));broken=0;ui.type(field(),'Escrito no canal e mais');
+  if(fail){ui.one('.workspace-pages__recovery button').click();await settle(30);}else{await ui.click('[data-work-beside="close"]');await settle(20);}
+  assert.equal(work.pages[PAGE].title,'Escrito no canal e mais');ui.close();localStorage.clear();
+ }
+});
+test('two panels open on the same page: the one left behind stops writing and says so',async()=>{
+ const s=await twoScreens();await s.full.show(PAGE);const old=s.full.title();await s.side.show(PAGE);
+ assert.equal(s.full.title(),null);assert.match(s.full.host.textContent,/aberta em outro lugar/);
+ s.side.type('Mais novo');old.value='Velho';old.dispatchEvent(new window.Event('input',{bubbles:true}));await s.side.leave();assert.equal(s.work.pages[PAGE].title,'Mais novo');
+ [...s.full.host.querySelectorAll('button')].find(button=>button.textContent==='Abrir aqui').click();await settle(20);assert.equal(s.full.title().value,'Mais novo');s.end();
+});
+test('a draft handed over refuses what still comes from the old screen',async()=>{
+ const {createWorkAutosave}=await import('../dist/work-autosave.js');localStorage.clear();const calls=[],lost=[];
+ const make=name=>createWorkAutosave({scope:'s',actor:'a',storage:localStorage,win:window,values:form=>({title:form.title}),makeBody:entry=>entry.form.title===entry.form._base.title?null:{title:entry.form.title,expected_revision:entry.form.revision},onSaved(){},onConflict(){},onStatus(){},onAuth(){},onLost:entry=>lost.push([name,entry.key]),
+  request:async(path,{body})=>{calls.push([name,body.title]);return {item:{id:PAGE,title:body.title,revision:calls.length+1}};}});
+ const one=make('um'),two=make('dois'),entry=one.attach(PAGE,{id:PAGE,title:'A',revision:1,_base:{title:'A'}});
+ await two.adopt(PAGE);assert.deepEqual(lost,[['um',PAGE]]);
+ entry.form.title='Velho';one.changed(entry);one.resolved(entry);assert.equal(await one.flush(entry,{retry:true}),false);assert.deepEqual(calls,[]);assert.equal(two.owns(PAGE),true);
+ const mine=two.get(PAGE);mine.form.title='Novo';two.changed(mine);assert.equal(await two.flush(mine),true);assert.deepEqual(calls,[['dois','Novo']]);one.dispose();two.dispose();localStorage.clear();
+});

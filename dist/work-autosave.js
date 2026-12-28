@@ -11,10 +11,10 @@ function revive(e){
  if(e.operation){e.uncertain=true;if(e.state!=='error')e.autoRetry=true;}e.state=e.operation||e.state==='error'?'error':e.state==='conflict'?'conflict':'dirty';return e;
 }
 // Keeps the exact in-flight operation durable until the server confirms it.
-export function createWorkAutosave({scope,actor,storage,request,values,makeBody,onSaved,onConflict,onStatus,onAuth,win,baseFromSaved=x=>x,onRebase=()=>true,isDeferred=()=>false,persistEntry=()=>true}){
+export function createWorkAutosave({scope,actor,storage,request,values,makeBody,onSaved,onConflict,onStatus,onAuth,win,baseFromSaved=x=>x,onRebase=()=>true,onLost=()=>{},isDeferred=()=>false,persistEntry=()=>true}){
  const storageKey='doers.work.autosave.v1:'+encodeURIComponent(scope||'')+':'+encodeURIComponent(actor||'');
  const enabled=!!scope&&!!actor;let disposed=false,storageError=!enabled;const entries=new Map(),timers=new Map(),retryTimers=new Map(),running=new Map();
- const me={wait:key=>running.get(entries.get(key)),give(key){const e=entries.get(key);clearTimeout(timers.get(e));timers.delete(e);clearTimeout(retryTimers.get(e));retryTimers.delete(e);entries.delete(key);return e;}};
+ const me={wait:key=>running.get(entries.get(key)),give(key){const e=entries.get(key);clearTimeout(timers.get(e));timers.delete(e);clearTimeout(retryTimers.get(e));retryTimers.delete(e);entries.delete(key);if(e)onLost(e);return e;}};
  if(enabled&&!owners.has(storageKey))owners.set(storageKey,new Map());const owned=owners.get(storageKey);
  const own=key=>owned?.set(key,me),owns=key=>!enabled||owned.get(key)===me;
  function stored(){const raw=storage.getItem(storageKey);if(!raw||raw.length>2000000)return [];let data;try{data=JSON.parse(raw);}catch{return [];}return data?.version===1&&data.scope===scope&&data.actor===actor&&Array.isArray(data.entries)&&data.entries.length<=30?data.entries:[];}
@@ -33,14 +33,16 @@ export function createWorkAutosave({scope,actor,storage,request,values,makeBody,
   entries.delete(key);own(key);if(!e)return;
   entries.set(key,e);if(e.state==='error'&&e.autoRetry){e.retryCount=0;retryLater(e);}
  }
- function changed(e){if(disposed)return;own(e.key);if(e.state==='error'&&!e.operation&&[400,422].includes(e.errorStatus)){e.state='dirty';e.errorStatus=null;}else e.state=e.state==='error'||e.state==='conflict'?e.state:'dirty';persist();notify(e);if(e.state==='dirty')schedule(e);}
+ // A draft that went on elsewhere is no longer written from here: only opening the page again brings it back.
+ const gone=e=>entries.get(e.key)!==e;
+ function changed(e){if(disposed||gone(e))return;own(e.key);if(e.state==='error'&&!e.operation&&[400,422].includes(e.errorStatus)){e.state='dirty';e.errorStatus=null;}else e.state=e.state==='error'||e.state==='conflict'?e.state:'dirty';persist();notify(e);if(e.state==='dirty')schedule(e);}
  function retryLater(e){clearTimeout(retryTimers.get(e));if(disposed||!e.autoRetry||e.retryCount>=4)return;const delay=[1000,3000,10000,30000][e.retryCount++];retryTimers.set(e,setTimeout(()=>{retryTimers.delete(e);if(!disposed&&e.state==='error'&&e.uncertain&&e.autoRetry&&win?.navigator?.onLine!==false)void flush(e,{retry:true});},delay));}
  const online=()=>{for(const e of entries.values())if(e.state==='error'&&e.uncertain&&e.autoRetry)void flush(e,{retry:true});};win?.addEventListener('online',online);
  function schedule(e,delay=800){clearTimeout(timers.get(e));if(disposed||e.state!=='dirty')return;timers.set(e,setTimeout(()=>{timers.delete(e);void flush(e);},delay));}
  const clean=x=>typeof x==='string'?x.trim():x;
  function differs(saved,body){return Object.entries(body).some(([k,v])=>{if(k==='idempotency_key'||k==='expected_revision'||k==='conversation_id'||k==='result_id')return false;return Object.hasOwn(saved,k)&&!sameWorkValue(clean(saved[k]??null),clean(v??null));});}
  async function flush(e,{retry=false}={}){
-  if(disposed||!claim(e))return false;clearTimeout(timers.get(e));timers.delete(e);clearTimeout(retryTimers.get(e));retryTimers.delete(e);if(running.has(e))return running.get(e);if(e.state==='conflict'||(e.state==='error'&&!retry))return false;
+  if(disposed||gone(e)||!claim(e))return false;clearTimeout(timers.get(e));timers.delete(e);clearTimeout(retryTimers.get(e));retryTimers.delete(e);if(running.has(e))return running.get(e);if(e.state==='conflict'||(e.state==='error'&&!retry))return false;
   if(!e.form.title?.trim()){e.state='dirty';persist();notify(e);return false;}if(isDeferred(e)){e.state='dirty';persist();notify(e);schedule(e,800);return false;}
   if(!e.operation){const body=makeBody(e);if(!body){e.state='saved';persist();notify(e);return true;}e.operation={id:e.form.id||null,method:e.form.id?'PATCH':'POST',snapshot:values(e.form),body:{...body,idempotency_key:crypto.randomUUID()}};}
   e.state='saving';persist();notify(e);const op=structuredClone(e.operation),wasRetry=!!e.uncertain;
@@ -49,7 +51,7 @@ export function createWorkAutosave({scope,actor,storage,request,values,makeBody,
    const oldKey=e.key;e.confirmedSaves=(e.confirmedSaves||0)+1;e.form.id=saved.id;e.form.revision=saved.revision;e.form._base=structuredClone(baseFromSaved(saved));e.key=saved.id;own(e.key);e.operation=null;e.uncertain=false;e.autoRetry=false;e.retryCount=0;entries.delete(oldKey);entries.set(e.key,e);e.state='dirty';onSaved(e,saved,oldKey);const body=makeBody(e);e.state=body?'dirty':'saved';persist();notify(e);if(body)schedule(e,0);return !body;
   }catch(error){if(disposed)return false;if(error.status===409){e.operation=null;e.state='conflict';e.latest=null;persist();onConflict(e,null);}else if([400,403,404,422].includes(error.status)){e.operation=null;e.state='error';e.errorStatus=error.status;e.uncertain=false;persist();}else{e.state='error';e.uncertain=true;e.autoRetry=!error.status||error.status>=500;e.retryCount=e.retryCount||0;persist();if(error.status===401)onAuth();else retryLater(e);}notify(e);return false;}finally{running.delete(e);}})();running.set(e,work);return work;
  }
- function resolved(e){own(e.key);e.operation=null;e.latest=null;e.uncertain=false;e.state='dirty';persist();notify(e);schedule(e);}
+ function resolved(e){if(gone(e))return;own(e.key);e.operation=null;e.latest=null;e.uncertain=false;e.state='dirty';persist();notify(e);schedule(e);}
  function dispose(){disposed=true;if(enabled)for(const [key,owner] of owned)if(owner===me)owned.delete(key);for(const timer of timers.values())clearTimeout(timer);for(const timer of retryTimers.values())clearTimeout(timer);timers.clear();retryTimers.clear();win?.removeEventListener('online',online);}
  return {get,owns,adopt,entries:()=>[...entries.values()],attach,changed,flush,resolved,persist,dispose,hasPending:e=>!!e&&(e.state!=='saved'||!!e.operation),hasPendingDrafts:()=>[...entries.values()].some(e=>e.state!=='saved'||!!e.operation),get storageError(){return storageError;}};
 }

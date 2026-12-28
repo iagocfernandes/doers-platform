@@ -67,7 +67,7 @@ export function mountWorkspacePages(host, {
   const expanded = new Set();
   let started = false, visible = false, destroyed = false, indexReady = false, indexLoading = false;
   let indexError = '', selected = null, current = null, editor = null, editorFiles = null, modal = null, mobileTreeOpen = false;
-  let activeLoad = 0, autosave, composing = false;
+  let activeLoad = 0, autosave, composing = false, lost = false;
   let shell, sidebar, tree, treeToggle, fullNavigationToggle, refresh, breadcrumbs, actions, content;
   let titleField, descriptionLine, editorSlot, insertion, statusLine, recovery, legacyLinks, subpageCreate;
 
@@ -942,11 +942,31 @@ export function mountWorkspacePages(host, {
     }
   }
 
+  /** The page went on in another panel: here it leaves the screen, so that nobody writes over what is newer. */
+  function loseDraft(entry) {
+    if (destroyed || current !== entry) return;
+    lost = true;
+    current = null;
+    activeLoad++;
+    shutdownEditor();
+    actions.replaceChildren();
+    const notice = el('p', 'workspace-pages__message', 'Esta página foi aberta em outro lugar do painel.');
+    notice.setAttribute('role', 'status');
+    content.replaceChildren(notice, button('Abrir aqui', reopen, {className: 'workspace-pages__button'}));
+  }
+
+  function reopen() {
+    lost = false;
+    void refreshIndex();
+    void loadPage(selected, false);
+  }
+
   function navigate(id, {announce = false, focus = false} = {}) {
     id = id || null;
     if (destroyed) return;
     closeDatabases();
     if (selected === id) return;
+    lost = false;
     setFullDatabaseNavigation(false);
     shell.classList.remove('is-full-database-page');
     selected = id;
@@ -1324,7 +1344,7 @@ export function mountWorkspacePages(host, {
       storage: {getItem: key => win.localStorage.getItem(key), setItem: (key, value) => win.localStorage.setItem(key, value)},
       request: (path, options) => request(resource + path, options), win, values: fields, makeBody: makeSaveBody,
       persistEntry: entry => !entry.form.restricted, baseFromSaved: fields, onRebase: rebase, isDeferred: entry => entry === current && composing,
-      onSaved: (_entry, saved) => acceptSaved(saved), onConflict: () => {}, onStatus: describeSave, onAuth,
+      onSaved: (_entry, saved) => acceptSaved(saved), onConflict: () => {}, onStatus: describeSave, onAuth, onLost: loseDraft,
     });
 
     shell = el('div', beside ? 'workspace-pages is-beside' : 'workspace-pages');
@@ -1393,14 +1413,7 @@ export function mountWorkspacePages(host, {
       visible = Boolean(show);
       host.hidden = !visible;
       if (visible && !started) start();
-      else if (visible && current && !autosave.owns(current.form.id)) {
-        // Somebody went on with this page elsewhere: what is on the screen is no longer it.
-        current = null;
-        shutdownEditor();
-        actions.replaceChildren();
-        void refreshIndex();
-        void loadPage(selected, false);
-      }
+      else if (visible && lost) reopen();
       if (!visible) setFullDatabaseNavigation(false);
       if (databaseMode) databaseManager?.setVisible(visible);
       if (!visible && modal && !modal.busy) modal.close();
