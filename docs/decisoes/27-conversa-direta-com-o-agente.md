@@ -9,7 +9,7 @@
 | 1 | Resposta aparecendo enquanto é escrita e passos claros do trabalho | Publicada no painel de teste em 28/12/2026 e usada pelo titular com o Steve |
 | 2 | Escolher o esforço | Publicada em 28/12/2026 e aprovada pelo titular com o Steve |
 | 2b | Orientar o agente durante o trabalho | Publicada em 28/12/2026 e aprovada pelo titular com o Steve |
-| 3 | Arquivos ao lado da conversa, e aba lateral que amplia (vale também para o tópico dos canais) | Desenho aprovado pelo titular em 28/12/2026. Construída, falta publicar |
+| 3 | Arquivos ao lado da conversa, e aba lateral que amplia (vale também para o tópico dos canais) | Publicada no painel de teste em 28/12/2026. Falta o teste do titular com o Steve |
 | 4 | Mudanças de código ao lado da conversa | Planejada |
 | 5 | Continuar em outra conversa | Planejada |
 | Aplicativo | Navegador embutido, no aplicativo da Doers para computador | Futuro, decidido pelo titular em 28/12/2026 |
