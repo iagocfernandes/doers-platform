@@ -24,6 +24,7 @@ class FakeNative:
         self.events = {}
         self.activity_limit = None
         self.activity_cursors = []
+        self.histories, self.steers = {}, []
         self.session = Mock(side_effect=BrokerError('native_office_rejected', 404))
 
     def request(self, profile, method, run_id=None, action=None, body=None, key=None):
@@ -40,6 +41,11 @@ class FakeNative:
             return {'run_id': run_id, 'status': 'started'}
         if action == 'stop':
             self.runs[run_id]['status'] = 'cancelled'
+        if action == 'steer':
+            if self.runs[run_id]['status'] != 'running':
+                raise BrokerError('native_office_rejected', 409)
+            self.steers.append(body['input'])
+            return {'object': 'hermes.run.steer', 'run_id': run_id, 'accepted': True}
         if action == 'approval':
             self.runs[run_id].update(status='running')
             self.runs[run_id].pop('pending_controls', None)
@@ -49,6 +55,11 @@ class FakeNative:
         for run in self.runs.values():
             if run['status'] not in ('completed', 'cancelled'):
                 run.update(status='completed', output=output)
+
+    def history(self, _profile, session, limit, offset=0):
+        rows = self.histories[session]
+        end = len(rows) - offset
+        return rows[max(0, end - limit):max(0, end)]
 
     def activity(self, profile, run_id, after=-1):
         self.activity_cursors.append(after)

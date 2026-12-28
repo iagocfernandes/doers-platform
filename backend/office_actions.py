@@ -29,6 +29,7 @@ from backend.processes import clean
 from backend.office_channels import OfficeChannels, INSTRUCTIONS as CHANNEL_INSTRUCTIONS, KIND as CHANNEL
 from backend.office_routines import OPERATIONS as ROUTINES
 from backend.office_live import OfficeLive
+from backend.office_steering import OfficeSteering
 from backend.office_media import OfficeMedia
 from backend.office_work import OfficeWork, identifier as work_identifier, text as work_text, due as work_due, STATUSES as WORK_STATUSES, PRIORITIES as WORK_PRIORITIES
 from backend.office_chat_work import OfficeChatWork
@@ -46,6 +47,7 @@ from backend.provider_service import EFFORTS, MODEL, public_model_pair
 TERMINAL = frozenset(('completed', 'failed', 'cancelled', 'interrupted'))
 STATUSES = TERMINAL | {'queued', 'running', 'waiting_for_approval', 'stopping', 'unknown'}
 MAX_NATIVE_RESPONSE = 256 * 1024
+MAX_NATIVE_HISTORY = 8 * 1024 * 1024
 MAX_AGENT_SETUP_OUTPUT = 160 * 1024  # Fits a 12k SOUL even when JSON uses surrogate escapes.
 MAX_ACTIVITY_RESPONSE = 512 * 1024
 # Hermes keeps the last 1000 events, and each piece of text is one of them.
@@ -410,7 +412,7 @@ class NativeOfficeAPI:
                 raise BrokerError('broker_unavailable')
             path += '/' + run_id
         if action:
-            if action not in ('stop', 'approval') or not run_id or method != 'POST':
+            if action not in ('stop', 'approval', 'steer') or not run_id or method != 'POST':
                 raise BrokerError('invalid_change', 400)
             path += '/' + action
         return self._json(profile, method, path, run_id, body, key)
@@ -420,7 +422,15 @@ class NativeOfficeAPI:
             raise BrokerError(UNVERIFIED)
         return self._json(profile, 'GET', f'/p/{profile}/api/sessions/{sid}')
 
-    def _json(self, profile, method, path, run_id=None, body=None, key=None):
+    def history(self, profile, sid, limit, offset=0):
+        """The last messages of a session, in order, as Hermes keeps them."""
+        if profile not in self.keys or not isinstance(sid, str) or not SESSION_ID.fullmatch(sid):
+            raise BrokerError(UNVERIFIED)
+        rows = self._json(profile, 'GET', f'/p/{profile}/api/sessions/{sid}/messages?order=latest&limit={int(limit)}&offset={int(offset)}',
+                          maximum=MAX_NATIVE_HISTORY).get('data')
+        return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+
+    def _json(self, profile, method, path, run_id=None, body=None, key=None, maximum=MAX_NATIVE_RESPONSE):
         headers = {'Authorization': 'Bearer ' + self.keys[profile], 'Content-Type': 'application/json'}
         if key:
             headers['Idempotency-Key'] = key
@@ -428,12 +438,12 @@ class NativeOfficeAPI:
         try:
             conn.request(method, path, body=json.dumps(body).encode() if body is not None else None, headers=headers)
             response = conn.getresponse()
-            raw = response.read(MAX_NATIVE_RESPONSE + 1)
+            raw = response.read(maximum + 1)
             if response.status == 404 and method == 'GET' and run_id:
                 raise BrokerError('native_run_unknown', 503)
             if response.status in (400, 401, 403, 404, 409, 413, 415, 422):
                 raise BrokerError('native_office_rejected', response.status)
-            if response.status not in (200, 201, 202) or len(raw) > MAX_NATIVE_RESPONSE:
+            if response.status not in (200, 201, 202) or len(raw) > maximum:
                 raise BrokerError('native_office_unavailable', 503)
             data = json.loads(raw)
             if not isinstance(data, dict):
@@ -693,6 +703,7 @@ class OfficeActions:
                               if config.get('member_access_socket') else None)
         self.stopped, self.wake = threading.Event(), threading.Event()
         self.live = OfficeLive(self)
+        self.steering = OfficeSteering(self)
 
     def _owned(self, context, conversation):
         # A channel session is not a private conversation: only its channel reaches it.
@@ -707,7 +718,7 @@ class OfficeActions:
         if context[:2] not in self.bindings:
             raise BrokerError('not_found', 404)
         if operation in ('office_create', 'office_message', 'office_work_create', 'office_work_update', 'office_work_execute', 'office_work_comment_create', 'office_channel_post',
-                         'office_channel_routine_create', 'office_channel_routine_test'):
+                         'office_channel_routine_create', 'office_channel_routine_test', 'office_steer'):
             self._refresh_profiles(context[:2])
         if operation == 'office_work_execute' and set(kwargs) == {'work_id', 'body'}:
             return self.work_execution.execute(context, kwargs['work_id'], kwargs['body'])
@@ -757,7 +768,7 @@ class OfficeActions:
                 conversation = self._owned(context, kwargs['conversation_id'])
                 return self.add_message(context, conversation, kwargs['body'], kwargs.get('chat_work_context'),
                                         kwargs.get('model_context'), kwargs.get('default_context'))
-            if operation in ('office_stop', 'office_approval', 'office_recheck') and set(kwargs) == {'run_id', 'body'}:
+            if operation in ('office_stop', 'office_approval', 'office_recheck', 'office_steer') and set(kwargs) == {'run_id', 'body'}:
                 run = self.db.execute('SELECT * FROM office_runs WHERE id=?', (uuid(kwargs['run_id']),)).fetchone()
                 if run is None:
                     raise BrokerError('not_found', 404)
@@ -1072,6 +1083,7 @@ class OfficeActions:
             LEFT JOIN office_response_models e ON e.run=r.id WHERE r.conversation=?''', (row['id'],))}
         work = self.live.work(list(metadata.values()))
         completed_runs = {identifier for identifier, run in metadata.items() if run['status'] == 'completed'}
+        steers = self.steering.shown(row['id'])
         participants = json.loads(row['profiles'])
 
         def evidence(message):
@@ -1100,7 +1112,9 @@ class OfficeActions:
                               **evidence(m),
                                'phase': metadata[m['run']]['phase'] if m['run'] in metadata else None,
                                'round_id': metadata[m['run']]['round'] if m['run'] in metadata else m['id'],
-                               **({'work': work[m['run']]} if m['run'] in work else {})} for m in messages],
+                               **({'work': work[m['run']]} if m['run'] in work else {}),
+                               **({'steers': [{'id': s['key'], 'text': clean(s['text']), 'created_at': iso(s['created'])}
+                                              for s in steers[m['id']]]} if m['id'] in steers else {})} for m in messages],
                  'runs': [{'id': r['id'], 'profile_id': r['profile'], 'status': r['status'], 'output': visible_output(r['output'], r['status'] == 'completed'),
                            'phase': r['phase'], 'round_id': r['round'], 'approval': json.loads(r['approval']) if r['approval'] else None,
                            'connection_status': 'unavailable' if r['error'] else 'connected', 'error_code': r['error'],
@@ -1203,7 +1217,7 @@ class OfficeActions:
             rows = rows[:20]
         conversations = [self._entry(row, before=before) for row in rows]
         result = {'enabled': True, 'channels': True, 'source': 'hermes-native-api', 'observed_at': iso(time.time()), 'poll_interval_seconds': 3,
-                  'capabilities': {'chat': True, 'meetings': True, 'stop': True, 'approval': True, 'history': True, 'review': True, 'close': True, 'media': True},
+                  'capabilities': {'chat': True, 'meetings': True, 'stop': True, 'steer': True, 'approval': True, 'history': True, 'review': True, 'close': True, 'media': True},
                   'conversations': conversations, 'has_more': has_more, 'next_cursor': None, 'history_limited': False,
                   'meeting_presence': presence, 'unread_results': unread,
                   'total_counts': {'chat': sum(r['kind'] in ('chat', 'task') for r in all_rows), 'meeting': sum(r['kind'] == 'meeting' for r in all_rows)}}
@@ -1262,6 +1276,10 @@ class OfficeActions:
                         self.db.execute('ROLLBACK')
                         raise
                 return self.snapshot(context, conversation_id=cid)
+        if operation == 'office_steer':
+            if set(body) != {'message', 'idempotency_key'}:
+                raise BrokerError('invalid_change', 400)
+            return self.steering.send(context, run, body, bounded_text(body['message']))
         if operation == 'office_stop':
             if body:
                 raise BrokerError('invalid_change', 400)
@@ -1489,9 +1507,19 @@ class OfficeActions:
             status = 'queued' if answer.get('status') == 'started' else answer.get('status')
             if status not in STATUSES:
                 raise BrokerError('native_office_unavailable')
+            earlier = self.steering.earlier(run, answer.get('session_id') or run['native_session']) if status in TERMINAL else ()
+            if earlier is None:
+                return
+            if status not in TERMINAL and run['status'] == 'stopping' and self.steering.sent(run):
+                # Hermes 0.23 stops the answer and then goes on to the guidance it had not read. Who stopped it wants it stopped.
+                status = 'stopping'
+                try:
+                    self.native.request(run['profile'], 'POST', run['native_run'], 'stop', {})
+                except BrokerError:
+                    pass  # It may have ended meanwhile; the next reading tells.
             # A reply may ask Office to create or schedule work: that needs the access of this moment.
             if (status == 'completed' and self.member_access is not None and
-                    ACTION_START.search(clean(answer.get('output'))) and self._creates_work(run) and self._current_role(run) is None):
+                    ACTION_START.search('\n'.join([clean(answer.get('output')), *(turn['answer'] for turn in earlier)])) and self._creates_work(run) and self._current_role(run) is None):
                 return
             runtime = self._executed_model(run, answer) if status == 'completed' else None
             approval = None
@@ -1513,7 +1541,9 @@ class OfficeActions:
                 elif ordinary_chat(conversation):
                     # Keep an overflow sentinel so clipped output cannot become a valid draft.
                     limit = MAX_WORK_OUTPUT + 1
-                output = '' if chain and status == 'cancelled' else clean(answer.get('output'))
+                output = clean(answer.get('output'))
+                if status == 'cancelled' and (chain or output.startswith('Operation interrupted')):
+                    output = ''  # A notice of Hermes, not something the agent said.
                 if conversation['purpose'] == 'panel_assistant':
                     output = discard_unvalidated_integration_drafts(output, status)
                 if conversation['kind'] == 'task':
@@ -1525,7 +1555,7 @@ class OfficeActions:
                         output = output[:MAX_DELIVERY_TEXT] + '…'
                 output = output[:limit]
                 if status in TERMINAL:
-                    self._finish(run, status, output, runtime, chain=chain)
+                    self._finish(run, status, output, runtime, chain=chain, earlier=earlier)
                 else:
                     self.db.execute('UPDATE office_session_checks SET failures=0,deadline=NULL WHERE run=?', (run['id'],))
                     self.db.execute('UPDATE office_runs SET status=?,approval=?,native_generation=?,error=NULL,updated=? WHERE id=?',
@@ -1566,9 +1596,12 @@ class OfficeActions:
             # Evidence only: the reply is delivered and stays marked as not confirmed.
             return None
 
-    def _finish(self, run, status, output, runtime=None, *, chain=(), error=None):
+    def _finish(self, run, status, output, runtime=None, *, chain=(), error=None, earlier=()):
         now = time.time()
         public_output = self.media.public_text(output)
+        # Answers given before late guidance are kept as the last one is.
+        earlier = [{**turn, 'answer': self.media.public_text(clean(turn['answer']))[:MAX_WORK_OUTPUT + 1]} for turn in earlier]
+        delivered = self.steering.delivered(public_output, earlier) if status == 'completed' else public_output
         self.db.execute('BEGIN IMMEDIATE')
         try:
             if chain:
@@ -1577,15 +1610,17 @@ class OfficeActions:
             message_id = message['id'] if message else str(uuid4())
             if status == 'completed':
                 self.media.capture_outputs(run, message_id)
-            self.db.execute('UPDATE office_runs SET status=?,output=?,approval=NULL,error=?,updated=? WHERE id=?', (status, public_output, error, now, run['id']))
+            self.db.execute('UPDATE office_runs SET status=?,output=?,approval=NULL,error=?,updated=? WHERE id=?', (status, delivered, error, now, run['id']))
             if status == 'completed':
                 conversation = self.db.execute('SELECT * FROM office_conversations WHERE id=?', (run['conversation'],)).fetchone()
-                self.chat_work.finish(run, conversation, public_output)
+                self.chat_work.finish(run, conversation, delivered)
                 if conversation['kind'] == CHANNEL:
                     self.channels.finish(run, public_output, len(self.media.for_message(message_id)))
+            self.steering.finish(run, earlier, delivered, now)
             if public_output or self.media.for_message(message_id):
                 self.db.execute('INSERT OR IGNORE INTO office_messages VALUES(?,?,?,?,?,?,?)',
-                                (message_id, run['conversation'], 'assistant', run['profile'], public_output, now, run['id']))
+                                (message_id, run['conversation'], 'assistant', run['profile'],
+                                 self.steering.kept(run, public_output, delivered) if earlier else public_output, now, run['id']))
                 if (not message and status == 'completed' and ordinary_chat(conversation) and
                         isinstance(runtime, dict) and json.loads(conversation['profiles']) == [run['profile']] and
                         run['profile'] in self.bindings.get((conversation['organization'], conversation['agent']), ())):

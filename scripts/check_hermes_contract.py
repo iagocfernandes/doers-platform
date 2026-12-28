@@ -44,7 +44,8 @@ FALLBACKS = {
 FILES = ('hermes', 'hermes_cli/auth_codex.py', 'scripts/whatsapp-bridge/bridge.js', 'tools/tts_tool.py')
 ROUTES = (('POST', '/v1/runs'), ('GET', '/v1/runs/{run_id}'), ('GET', '/v1/runs/{run_id}/events'),
           ('POST', '/v1/runs/{run_id}/stop'), ('POST', '/v1/runs/{run_id}/approval'),
-          ('GET', '/v1/toolsets'), ('GET', '/api/sessions/{session_id}'))
+          ('POST', '/v1/runs/{run_id}/steer'), ('GET', '/v1/toolsets'),
+          ('GET', '/api/sessions/{session_id}'), ('GET', '/api/sessions/{session_id}/messages'))
 RECEIPT = {'session_admissions': {'admission_id', 'principal_id', 'request_id', 'status', 'outcome'},
            'state_meta': {'key', 'value'}}
 # Diferenças conhecidas do Steve em relação ao Hermes público: ajuste de reações do WhatsApp.

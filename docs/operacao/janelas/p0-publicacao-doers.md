@@ -644,3 +644,15 @@ Ensaio P0 no commit exato: [52206813339](https://github.com/iagocfernandes/doers
 **O que o titular apontou no primeiro uso:** faltava escolher o esforço. No print dele havia também uma linha atrás do campo de mensagem, que era a marca de foco da área de leitura. As duas correções vão no PR seguinte.
 
 **Ainda não comprovado nesta release:** a resposta de um agente real chegando ao vivo pelo endereço público, parar uma resposta real, tarefa longa com dezenas de passos, celular físico e leitor de tela.
+
+## Vigésima primeira publicação, 28/12/2026
+
+Release `2256924eb50f20313f8b7d4805f4bb471a01426d`, entre 02:56:31 e 02:57:43 UTC (23:56 de 27/12 em Brasília), no painel de teste da Doers. Substitui `44e0f34`. Traz a [escolha do esforço](../../decisoes/27-conversa-direta-com-o-agente.md) no mesmo menu do modelo (PR #175). Nenhuma migration no Supabase; duas tabelas novas na base local das conversas.
+
+Ensaio P0 no commit exato: [52212427740](https://github.com/iagocfernandes/doers-platform/actions/runs/52212427740), aprovado.
+
+**A troca:** concluída, sem volta automática. Dos contêineres do servidor, só o do painel de teste mudou; os das outras organizações e o painel de produção seguiram com o mesmo identificador e o mesmo horário de início. Conversas, modelos e Skills iguais; os três serviços ativos com o código do commit. Os 130 arquivos conferidos da tela têm o mesmo SHA-256 do commit. O nível de esforço configurado em cada agente foi lido corretamente com o código publicado.
+
+**Prova no navegador,** feita pelo titular na própria conta, com o Steve real: escolheu o esforço e pediu um problema de preços com várias restrições. Resultado: "Funcionou".
+
+**Ainda não comprovado nesta release:** parar uma resposta real, tarefa longa com dezenas de passos, celular físico e leitor de tela.

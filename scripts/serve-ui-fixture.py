@@ -216,42 +216,69 @@ class FixtureNativeOffice:
                 if key not in self.keys:
                     run_id='run_'+uuid4().hex;self.keys[key]=run_id
                     prompt=str((body or {}).get('input',''))
-                    self.runs[run_id]={'run_id':run_id,'status':'running','started':time.monotonic(),
+                    self.runs[run_id]={'run_id':run_id,'status':'running','started':time.monotonic(),'session':(body or {}).get('session_id'),'ask':prompt,'steers':[],
                                        'profile':profile,'consolidation':prompt.startswith('Consolide'),
                                        'force_failure':'FIXTURE_FAIL' in prompt and profile=='comercial',
                                        'decision':'FIXTURE_DECISAO' in prompt,'lasts':40 if 'FIXTURE_LENTO' in prompt else 8,'live':'FIXTURE_LENTO' in prompt}
                 return {'run_id':self.keys[key],'status':'started'}
             row=self.runs[run_id]
             if action=='stop':row['status']='cancelled'
+            if action=='steer':
+                if row['status']!='running':raise BrokerError('native_office_rejected',409)
+                at=(time.monotonic()-row['started'])/row['lasts'];row['steers'].append((at,body['input']))
+                return {'object':'hermes.run.steer','run_id':run_id,'accepted':True}
             if action=='approval':row.update(status='running',decision=False,started=time.monotonic())
             if row['status']=='running' and row.get('decision') and time.monotonic()-row['started']>=2:
                 row.update(status='waiting_for_approval',pending_controls=[{'kind':'approval','request_id':'fixture-1',
                     'description':'Quero gerar a planilha fictícia da campanha.','command':'python gerar_planilha.py --teste'}])
-            if row['status']=='running' and time.monotonic()-row['started']>=row['lasts']:
+            late=self.late(row)
+            if row['status']=='running' and time.monotonic()-row['started']>=row['lasts']+(6 if late else 0):
                 row['status']='failed' if row['force_failure'] else 'completed'
                 row['output']=FIXTURE_ANSWER if row['live'] else ('Falha fictícia para conferir a recuperação.' if row['force_failure'] else
                     '## Resumo\nResultado fictício para validação da interface.\n\n## Decisões\n- Priorizar uma entrega clara.\n- Definir responsáveis antes de executar.\n\n## Próximos passos\n1. Revisar a proposta.\n2. Solicitar o trabalho na conversa com o perfil responsável.\n\n## Pendências\nNenhuma ação externa foi executada.' if row['consolidation'] else
                     'Contribuição fictícia de '+profile+': organizar as prioridades, registrar decisões e validar o próximo passo.')
+            if late and row['status']=='completed':row['output']='Feito, com a sua orientação: '+late
             return {k:v for k,v in row.items() if k in ('run_id','status','output') or k=='pending_controls' and row['status']=='waiting_for_approval'}
+
+    @staticmethod
+    def late(row):
+        """Guidance that came with no step left is answered right after, in the same run, as Hermes does."""
+        return '\n'.join(text for at,text in row['steers'] if not row['live'] or at>=.52)
+
+    def history(self,_profile,session,limit,offset=0):
+        with self.lock:
+            rows=[]
+            for row in self.runs.values():
+                if row['session']!=session:continue
+                late=self.late(row);between='\n'.join(text for at,text in row['steers'] if row['live'] and at<.52)
+                rows+=[{'role':'user','content':row['ask']}]
+                if between:rows+=[{'role':'tool','content':'{}'},{'role':'user','content':'[OUT-OF-BAND USER MESSAGE]\n'+between+'\n[/OUT-OF-BAND USER MESSAGE]'}]
+                if late:rows+=[{'role':'assistant','content':FIXTURE_ANSWER if row['live'] else 'Primeira resposta fictícia.'},{'role':'user','content':late}]
+                rows+=[{'role':'assistant','content':row.get('output','')}]
+            end=len(rows)-offset
+            return rows[max(0,end-limit):max(0,end)]
 
     def activity(self,_profile,run_id,after=-1):
         """The same events the native stream sends, by the clock of a slow fictional answer."""
         with self.lock:
             row=self.runs[run_id];ended=row['status'] not in ('running','waiting_for_approval')
-            at=1 if ended else (time.monotonic()-row['started'])/row['lasts'];events=[]
-            def add(name,**fields):events.append({'event':name,'seq':len(events),**fields})
+            at=2 if ended else (time.monotonic()-row['started'])/row['lasts'];events=[]
+            def add(when,name,**fields):events.append((when,{'event':name,**fields}))
+            for when,_text in row['steers']:add(when,'run.steered',accepted=True)
             for index,(start,kind,value,*rest) in enumerate(FIXTURE_STEPS if row['live'] else []):
                 if at<start:continue
                 if kind=='text':
-                    for word in value.split(' '):add('message.delta',delta=word+' ')
-                elif kind=='thought':add('reasoning.available',text=value)
+                    for word in value.split(' '):add(start,'message.delta',delta=word+' ')
+                elif kind=='thought':add(start,'reasoning.available',text=value)
                 else:
-                    add('tool.started',tool=kind,preview=value,tool_call_id=f'c{index}')
-                    if at>=start+rest[0]:add('tool.completed',tool=kind,duration=rest[0]*row['lasts'],error=len(rest)>1,tool_call_id=f'c{index}')
+                    add(start,'tool.started',tool=kind,preview=value,tool_call_id=f'c{index}')
+                    if at>=start+rest[0]:add(start+rest[0],'tool.completed',tool=kind,duration=rest[0]*row['lasts'],error=len(rest)>1,tool_call_id=f'c{index}')
             if row['live']:
-                words=re.findall(r'\S+\s*',FIXTURE_ANSWER);count=len(words) if ended else max(0,int((at-.66)/.32*len(words)))
-                for word in words[:count]:add('message.delta',delta=word)
-            if ended:add('run.'+row['status'])
+                words=re.findall(r'\S+\s*',FIXTURE_ANSWER);count=max(0,int((at-.66)/.32*len(words)))
+                for index,word in enumerate(words[:count]):add(.66+index*.32/len(words),'message.delta',delta=word)
+            if self.late(row) and at>=1.05:add(1.05,'message.delta',delta='\n\nFeito, com a sua orientação: '+self.late(row)+' ')
+            if ended:add(3,'run.'+row['status'])
+            events=[{**event,'seq':seq} for seq,(_when,event) in enumerate(sorted(events,key=lambda item:item[0]))]
             page=ActivityBatch(event for event in events if event['seq']>after);page.complete=ended
             return page
 

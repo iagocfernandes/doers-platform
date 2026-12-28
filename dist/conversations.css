@@ -200,6 +200,7 @@ html .oa-hub.oa-page .oa-message.from-user>.cv-said>:last-child{margin-bottom:0}
 html .oa-hub.oa-page .oa-message .cv-said{line-height:1.6}
 .oa-page .oa-message:has(>.cv-said)>.oa-message-actions,.oa-hub.oa-page .oa-message.from-user:has(>.cv-said)>.oa-message-actions{position:static;display:flex;align-items:center;gap:4px;margin:2px 0 0 -8px;opacity:1}
 .oa-hub.oa-page .oa-message.from-user:has(>.cv-said)>.oa-message-actions{flex-direction:row-reverse;margin:2px -4px -14px 0}
+html .oa-hub.oa-page .oa-message .cv-steer-note{margin:4px 4px 0 0;color:var(--cv-sub);font-size:13px;line-height:1.4}
 .oa-page .oa-message-actions>time{color:var(--cv-sub);font-size:13px;font-variant-numeric:tabular-nums}
 .cv-work-line{display:flex;align-items:center;gap:8px;max-width:calc(100% + 10px);min-height:40px;margin:0 0 4px -10px;padding:0 10px;border:0;border-radius:12px;background:none;color:var(--cv-sub);font:inherit;font-size:15px;text-align:left;cursor:pointer}
 html .oa-hub.oa-page .cv-work-line:disabled{opacity:1;cursor:default}.cv-work-line:disabled>.icon{display:none}
@@ -315,6 +316,8 @@ html .oa-hub.oa-page .oa-pick-panel .is-effort[aria-expanded="true"]{background:
 .oa-pick-panel .is-back>svg{width:16px;height:16px;color:var(--cv-sub);transform:rotate(90deg)}
 /* While the agent works, stopping it is the only action of the round button. */
 .oa-page .oa-composer-run:has(.oa-composer-stop)+button:disabled{display:none}
+/* With something written, the button sends it to the agent at work. */
+.oa-page .oa-composer-run:has(+button:not(:disabled)) .oa-composer-stop{display:none}
 .oa-hub.oa-page .oa-live-support{font-size:14px}
 
 /* About the conversation */

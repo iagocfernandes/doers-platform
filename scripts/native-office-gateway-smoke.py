@@ -2,7 +2,7 @@
 
 Sobe o gateway do Hermes em uma casa temporária, cria um agente pelo mesmo código do
 painel e usa o mesmo cliente do Office: enviar, acompanhar, continuar, lembrar, parar,
-ler o modelo usado e falar com uma voz falsa. Modelo e voz ficam
+orientar durante o trabalho, ler o modelo usado e falar com uma voz falsa. Modelo e voz ficam
 neste computador; o script não bloqueia a rede, então rode em máquina descartável ou confinado.
 
     PYTHONPATH="$PWD:$HERMES" "$HERMES/.venv/bin/python" scripts/native-office-gateway-smoke.py "$HERMES"
@@ -19,6 +19,7 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 from uuid import uuid4
 import wave
 
@@ -28,7 +29,7 @@ NOTE = 'As reuniões da empresa fictícia são às terças.'
 class Model(BaseHTTPRequestHandler):
     """Modelo falso no formato Chat Completions: grava uma memória, espera ou repete."""
     protocol_version = 'HTTP/1.1'
-    requests, release = [], threading.Event()
+    requests, release, guided = [], threading.Event(), threading.Event()
 
     def log_message(self, *_args):
         pass
@@ -57,7 +58,15 @@ class Model(BaseHTTPRequestHandler):
             message = {'role': 'assistant', 'content': None, 'tool_calls': [
                 {'index': 0, 'id': 'call_ficticio', 'type': 'function', 'function': {'name': 'memory', 'arguments': json.dumps(call)}}]}
             finish = 'tool_calls'
-        elif 'ESPERE' in text:
+        elif 'ORIENTE' in text or 'DEMORE' in text:
+            self.guided.wait(30)
+            message['content'] = 'Primeira resposta.'
+            if 'ORIENTE' in text and messages[-1].get('role') != 'tool':
+                message = {'role': 'assistant', 'content': None, 'tool_calls': [
+                    {'index': 0, 'id': 'call_orientado', 'type': 'function', 'function': {'name': 'memory', 'arguments': json.dumps(
+                        {'target': 'memory', 'action': 'add', 'content': 'Nota fictícia do meio do trabalho.'})}}]}
+                finish = 'tool_calls'
+        elif 'ESPERE' in text or 'Depois de parar' in text:
             self.release.wait(30)
         base = {'id': 'chatcmpl-ficticio', 'created': 1, 'model': 'modelo-ficticio',
                 'usage': {'prompt_tokens': 10, 'completion_tokens': 5, 'total_tokens': 15}}
@@ -138,6 +147,8 @@ def main():
         from backend.agent_profiles import AgentProfiles, NativeAgentProfiles
         from backend.broker import executed_model
         from backend.office_actions import NativeOfficeAPI, public_activity
+        from backend.office_steering import OfficeSteering
+        from backend.operations import BrokerError
         native = NativeAgentProfiles(home)
         native.port = port
         manager = AgentProfiles(home, root / 'profiles.sqlite', native=native,
@@ -211,11 +222,42 @@ def main():
 
             run = send(created, 'ESPERE', 'office_' + secrets.token_hex(32))
             until(lambda: sent('ESPERE'), 30, 'modelo receber o pedido')
-            api.request(created, 'POST', run, 'stop', {})
-            stopped = finish(created, run)
+            assert api.request(created, 'POST', run, 'steer', {'input': 'Depois de parar.'}).get('accepted') is True
+            # A 0.23 ainda responderia à orientação depois de parar; o painel repete o pedido até ela parar.
+            def halted():
+                api.request(created, 'POST', run, 'stop', {})
+                state = api.request(created, 'GET', run)
+                return state if state.get('status') in ('completed', 'failed', 'cancelled', 'interrupted') else None
+            stopped = until(halted, 30, 'parar')
             assert stopped['status'] in ('cancelled', 'interrupted'), stopped
             Model.release.set()
             done.append('parar')
+
+            # Between two steps it is read there; with the answer already on its way it is the next question.
+            for ask, guidance, before in (('ORIENTE', 'Seja mais breve.', []), ('DEMORE', 'Chegou no fim.', ['Primeira resposta.'])):
+                Model.guided.clear()
+                began, read = time.time(), []
+                session = 'office_' + secrets.token_hex(32)
+                run = send(created, ask, session)
+                until(lambda: sent(ask), 30, 'modelo receber o pedido')
+                assert api.request(created, 'POST', run, 'steer', {'input': guidance}).get('accepted') is True
+                Model.guided.set()
+                answer = finish(created, run)
+                assert answer['status'] == 'completed' and answer['output'].strip() == 'Resposta de teste.', answer
+                assert guidance in sent(guidance), 'a orientação não chegou ao modelo'
+                assert any(e.get('event') == 'run.steered' for e in api.activity(created, run)), 'sem o aviso de orientação aceita'
+                turns = OfficeSteering._turns(SimpleNamespace(office=SimpleNamespace(native=api)), {'profile': created, 'created': began},
+                                              answer.get('session_id', session), [{'text': guidance, 'key': ask, 'state': 'sent', 'tries': 1}], read)
+                assert [turn['answer'] for turn in turns] == before, turns
+                assert read == ([] if before else [ask]), read
+                rows = api.history(created, answer.get('session_id', session), 10)
+                assert rows and all(began <= row['timestamp'] <= time.time() for row in rows if row['role'] == 'user'), rows
+            try:
+                api.request(created, 'POST', run, 'steer', {'input': 'Depois do fim.'})
+                raise AssertionError('uma execução encerrada aceitou orientação')
+            except BrokerError as error:
+                assert error.code == 'native_office_rejected', error.code
+            done.append('orientar')
 
             outbox = root / 'midia' / str(uuid4()) / 'outbox'
             outbox.mkdir(parents=True)

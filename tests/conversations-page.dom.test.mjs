@@ -590,3 +590,31 @@ test('a reading that goes silent is given up, and another takes its place',async
   ui.feeds[1].line({status:'waiting_for_approval',ended:false,seconds:9,steps:[],text:'Quase'});assert.equal(ui.label(),'Esperando você');ui.close();
  }finally{globalThis.setTimeout=real;}
 });
+test('while the agent works, the same field guides it, and stopping is there when nothing is written',async()=>{
+ let refuse=false;const sent=[],run={id:'r1',profile_id:'default',status:'running',work:{seconds:5,steps:0},activity:[]};
+ let ui=await live();assert.equal(ui.one('.oa-compose [type="submit"]').disabled,true,'without the capability nothing changes');assert.match(ui.one('.oa-compose textarea').placeholder,/Peça algo/);ui.close();
+ const answer=(action,payload)=>{
+  if(action==='steer'){sent.push(payload);document.activeElement.blur();/* as browsers do with a field that closes */if(refuse)return Promise.reject(new Error('O agente não pode receber orientação agora.'));ui.busy.messages[0].steers=[{id:payload.idempotency_key,text:payload.message,created_at:DAY}];}
+  return ui.rows?{enabled:true,capabilities:{chat:true,stop:true,steer:true},conversations:ui.rows}:null;
+ };
+ ui={};ui=await live({answer});
+ const box=()=>ui.one('.oa-compose textarea'),send=()=>ui.one('.oa-compose [type="submit"]'),write=text=>{box().value=text;box().dispatchEvent(new window.Event('input',{bubbles:true}));};
+ const enter=()=>{box().focus();box().dispatchEvent(new window.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));};
+ ui.one('[data-oa="reload"]').click();await settle();
+ assert.equal(box().placeholder,'Oriente Steve enquanto trabalha');assert.equal(send().disabled,true);assert.ok(ui.one('.oa-composer-stop'));assert.equal(send().getAttribute('aria-label'),'Enviar orientação');
+ write('  ');assert.equal(send().disabled,true);write('Mais <b>curto</b>');assert.equal(send().disabled,false);
+ ui.one('[data-oa="reload"]').click();await settle();assert.equal(send().disabled,false,'a reading does not close the button');
+ refuse=true;enter();await settle();assert.equal(box().value,'Mais <b>curto</b>','what was not taken stays in the field');assert.match(ui.one('.oa-feedback').textContent,/não pode receber/);
+ refuse=false;enter();await settle();
+ assert.deepEqual(sent.map(({run_id,message})=>[run_id,message]),[['r1','Mais <b>curto</b>'],['r1','Mais <b>curto</b>']]);assert.equal(sent[0].idempotency_key,sent[1].idempotency_key,'the same try has the same key');
+ assert.equal(box().value,'');assert.equal(document.activeElement,box(),'who was writing goes on writing');assert.equal(send().disabled,true);
+ const order=[...ui.one('.oa-messages').querySelectorAll('.oa-message')].map(node=>node.className.match(/is-steer|from-user|from-agent/g).at(-1));
+ assert.deepEqual(order,['from-user','is-steer','from-agent']);assert.match(ui.one('.is-steer').textContent,/Mais <b>curto<\/b>.*Orientação enviada durante o trabalho/s);assert.equal(ui.one('.is-steer b'),null);
+ ui.feeds.at(-1).line({run_id:'r1',status:'running',ended:false,seconds:6,steps:[{seq:1,act:'steer'}],text:''});assert.match(ui.one('.cv-steps').textContent||(ui.one('.cv-work-line').click(),ui.one('.cv-steps').textContent),/Recebeu sua orientação/);
+ // A decision on hold comes first, and so does a stop on its way.
+ for(const more of [{status:'waiting_for_approval',approval:{request_id:'p',description:'Posso?'}},{status:'stopping'}]){ui.busy.runs=[{...run,...more}];ui.one('[data-oa="reload"]').click();await settle();write('Mais');assert.equal(send().disabled,true);assert.doesNotMatch(box().placeholder,/Oriente/);}
+ ui.busy.runs=[run];ui.busy.purpose='panel_assistant';ui.one('[data-oa="reload"]').click();await settle();assert.doesNotMatch(box().placeholder,/Oriente/,'the floating assistant has its own screen');delete ui.busy.purpose;
+ // It ended with something written: the same text is now an ordinary message.
+ Object.assign(ui.busy,{status:'completed',runs:[{...run,status:'completed'}]});ui.one('[data-oa="reload"]').click();await settle();
+ assert.equal(box().value,'Mais');assert.equal(send().disabled,false);assert.equal(send().getAttribute('aria-label'),'Enviar mensagem');enter();await settle();assert.equal(ui.calls.at(-1)[0],'message');ui.close();
+});
