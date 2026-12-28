@@ -23,6 +23,9 @@ button.cv-section{flex:1}
 .ch-room,.ch-thread{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0;background:var(--cv-bg)}
 .ch-thread{position:relative;flex:0 0 clamp(340px,var(--cv-side,max(360px,34%)),max(340px,calc(100% - 380px)));border-left:1px solid var(--cv-line);animation:ch-side .34s var(--cv-spring)}
 .cv-page.is-list-away .cv-channel .cv-show-list{display:grid}
+/* A file takes the place of the topic, which waits behind it. */
+.has-file-document>.ch-thread:not(.oa-file-document){display:none}
+.cv-channel .oa-file-head:has(>[data-file-action="back"]:not(.ch-back)){padding-left:10px}
 .ch-thread .cv-header{padding-left:20px}
 .ch-back{display:none!important}
 .ch-scroll{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--cv-sel) transparent;outline:0}
@@ -32,16 +35,16 @@ button.cv-section{flex:1}
 .ch-thread .ch-flow{padding:12px 20px 8px}
 @keyframes ch-side{from{opacity:0;transform:translateX(28px)}}
 @container channel (max-width:819px){
-  .has-thread>.ch-room{display:none}
+  :is(.has-thread,.has-file-document)>.ch-room{display:none}
   .cv-channel .ch-thread{flex:1;border:0}
-  .ch-expand,.cv-channel .cv-grip{display:none}
+  .ch-expand,.cv-channel :is(.cv-grip,.oa-file-expand){display:none}
 }
 .is-side-wide>.ch-room{display:none}
 .is-side-wide>.ch-thread{flex:1;border:0}
 .is-side-wide .cv-grip{display:none}
 .is-side-wide .ch-thread .ch-flow{width:100%;max-width:820px;padding:20px 24px 10px}
 .is-side-wide .ch-routines .ch-flow{max-width:680px}
-@container channel (max-width:819px){.ch-back{display:grid!important}.ch-close{display:none}.ch-thread .cv-header{padding-left:10px}}
+@container channel (max-width:819px){.cv-channel .oa-file-head{padding-left:10px}.ch-back{display:grid!important}.ch-close{display:none}.ch-thread .cv-header{padding-left:10px}}
 
 /* Messages */
 .ch-post{position:relative;display:grid;grid-template-columns:40px minmax(0,1fr);gap:0 12px;margin:0 -12px;padding:9px 12px;border-radius:14px;font-size:16px;line-height:1.5;transition:background .12s}
@@ -109,8 +112,43 @@ button.cv-section{flex:1}
 .ch-chips:empty{display:none}
 .ch-chip{display:inline-flex;align-items:center;gap:7px;min-height:34px;padding:0 9px 0 5px;border:0;border-radius:17px;background:color-mix(in srgb,var(--cv-blue) 13%,transparent);color:var(--cv-blue-ink);font-size:14px;font-weight:600}
 .ch-chip .cv-face{width:24px;height:24px}.ch-chip svg.icon{width:14px;height:14px}
-.ch-tools{display:flex;align-items:center;justify-content:space-between}
-.ch-tools .cv-icon{border-radius:50%;font-size:19px;font-weight:560}
+.ch-compose{display:flex;flex-wrap:wrap;align-items:center}
+.ch-compose>:is(.ch-chips,textarea){flex:0 0 100%}
+.ch-mention{order:4;border-radius:50%;font-size:19px;font-weight:560}
+.ch-compose .ch-send{order:5;margin-left:auto}
+.ch-compose .ch-menu{order:9}
+.ch-compose .oa-media-compose{display:contents}
+.ch-compose .oa-media-pending{order:-1;flex:0 0 100%;display:flex;flex-wrap:wrap;gap:6px;box-sizing:border-box;margin:0;padding:4px 5px}
+.ch-compose .ch-chips{order:-1}
+.ch-compose .oa-media-tools{order:3;gap:0}
+.ch-compose .oa-media-error{order:8;flex:0 0 100%;margin:4px 12px 6px;color:var(--cv-warm-ink);font-size:14px}
+.ch-compose .oa-media-error:empty{display:none}
+html .ch-compose .oa-media-tool{display:grid;place-items:center;width:40px;height:40px;min-height:40px!important;padding:0!important;border:0!important;border-radius:50%!important;background:none!important;color:var(--cv-sub)!important}
+html .ch-compose .oa-media-tool:focus-within,html .ch-compose .oa-media-tools button:focus-visible{outline:3px solid var(--cv-focus)}
+.ch-compose .oa-media-tool>svg{width:20px;height:20px}
+.ch-compose .oa-media-tool>span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+html .ch-compose [data-media]:is([data-media="stop"],[data-media="cancel"]){min-height:36px!important;margin-left:6px;padding:0 12px!important;border:0!important;border-radius:11px!important;background:var(--cv-sel)!important;color:var(--cv-ink)!important;font-size:14px!important}
+.ch-compose .oa-recording{padding-left:8px;color:var(--cv-ink);font-size:14px}
+html .ch-compose .oa-media-chip{align-items:center;gap:8px;padding:6px 6px 6px 12px;border:1px solid var(--cv-line);border-radius:14px;background:var(--cv-bg);color:var(--cv-ink)}
+html .ch-compose .oa-media-chip strong{font-size:14px;font-weight:560}
+html .ch-compose .oa-media-chip small{margin:0;color:var(--cv-sub);font-size:13px}
+html .ch-compose .oa-media-chip.is-error{border-color:transparent;background:var(--cv-warm-bg)}
+html .ch-compose .oa-media-chip.is-error small{color:var(--cv-warm-ink)}
+html .ch-compose .oa-media-chip button{display:grid;place-items:center;width:36px;height:36px;padding:0!important;border-radius:50%;color:var(--cv-sub)!important}
+.ch-compose.oa-media-drag{border-color:var(--cv-blue);outline:0}
+@media(hover:hover){html .ch-compose :is(.oa-media-tool,.oa-media-chip button):hover{background:var(--cv-hover)!important}}
+@media(hover:none){.ch-compose .oa-media-tool,html .ch-compose .oa-media-tool,.ch-mention,.ch-send,html .ch-compose .oa-media-chip button{width:44px;height:44px;min-height:44px!important}}
+
+/* What a message brings */
+.ch-post :is(.oa-media-files,.oa-media-pictures){margin:8px 0 4px}
+.ch-post .oa-media-pictures:not(.is-many){max-width:420px}
+/* The column may be narrow: one picture is shown whole. */
+.ch-post .oa-media-pictures:not(.is-many) img{width:auto;height:auto;max-height:min(320px,56vw)}
+html .ch-post .oa-media-attachment.is-audio{margin:8px 0 4px;border:1px solid var(--cv-line);border-radius:16px;background:var(--cv-bg);color:var(--cv-ink)}
+html .ch-post .oa-media-attachment.is-audio strong{font-size:15px}
+html .ch-post .oa-media-attachment.is-audio :is(small,.oa-media-file-icon){color:var(--cv-sub);font-size:13px}
+html .ch-post .oa-media-attachment.is-audio button{min-height:40px;border:0;border-radius:11px;background:var(--cv-fill);color:var(--cv-ink);font-size:14px}
+.ch-scope{order:9;margin-left:auto;color:var(--cv-sub);font-size:13px;line-height:1.4;text-align:right}
 .ch-send{display:grid;place-items:center;width:40px;height:40px;padding:0;border:0;border-radius:50%;background:var(--cv-blue);color:var(--cv-on-blue);transition:transform .2s var(--cv-spring),opacity .2s}
 .ch-send svg{width:20px;height:20px;transform:rotate(-90deg)}
 .ch-send:disabled{opacity:.35;transform:scale(.88)}

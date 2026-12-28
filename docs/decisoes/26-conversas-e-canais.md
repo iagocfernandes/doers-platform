@@ -38,6 +38,36 @@ Uma conversa nunca ganha leitores: não há convite para dentro dela. O que é d
 - **Conexão feita direto no Hermes**, como o Notion do Steve do app, atende quem fala com o agente, também em canal. A resposta fica à vista da empresa.
 - **O texto dos colegas chega ao agente como informação**, com o nome de quem escreveu. O pedido é o de quem chamou. Isso reduz o risco de um texto mudar o pedido, mas não o elimina; por isso as contas pessoais ficam fora.
 
+## Arquivos e cartões
+
+Em 28/12/2026 o titular pediu que o canal mostre o que a conversa privada já mostra, e mais: arquivos, tarefas, páginas e bases de dados do Espaço de trabalho do próprio painel. O desenho foi aprovado no mesmo dia, a partir de um [protótipo navegável](https://claude.ai/artifact/ChFMjzxdH176XBsKbUqTc7). O que tem página própria vira cartão e abre ao lado, sem sair do canal.
+
+| | Entrega | Situação |
+| --- | --- | --- |
+| 1 | Arquivos de agentes, rotinas e pessoas no canal | Construída em 28/12/2026. Falta publicar |
+| 2 | Cartões de tarefa, página e base de dados do Espaço de trabalho, e links do Google como cartão, no canal e na conversa privada. O agente passa a encontrar, ler e criar páginas e bases. "Enviar ao canal" a partir de uma conversa | Próxima |
+| 3 | Transformar uma mensagem em tarefa, com o caminho de volta, e avisar em Hoje o colega chamado com @ | Planejada |
+| 4 | Perguntas com botões e gráficos | Planejada |
+
+Canais privados ficam fora desta fila, mas precisam existir antes de alguém tratar salário, contrato ou cliente sensível em um canal.
+
+**Regras dos arquivos**
+
+| Assunto | Regra | Por quê |
+| --- | --- | --- |
+| Quem abre | Todas as pessoas da empresa, inclusive quem só lê | O canal é de todos, e o painel do arquivo diz isso |
+| Quem envia | Quem pode escrever no canal: botão, colar, arrastar ou gravar áudio. O texto é opcional | Igual à conversa privada |
+| O que o agente recebe | Os arquivos do tópico que ele ainda não recebeu, começando pelos do pedido: até 10 arquivos e 40 MB por vez | Quem chama o agente depois não precisa enviar de novo |
+| O que o agente entrega | Só o arquivo que a resposta cita como entrega, até 5 e 20 MB por vez. Aparece no tópico | A empresa inteira lê o canal: um rascunho deixado na pasta não pode aparecer |
+| Rotina | Cada rotina tem uma pasta própria. Só o arquivo citado na resposta é publicado | A pasta é a mesma em todas as execuções; um rascunho ou um arquivo antigo não sai por engano |
+| Teste de rotina | Diz os nomes dos arquivos que sairiam. Nada é guardado | O teste não publica |
+| Remover a mensagem | O arquivo sai junto, e o painel apaga o conteúdo e as cópias que entregou aos agentes. O que um agente já leu, ou copiou para outro lugar, continua com ele | Remover precisa valer também para o anexo |
+| Espaço | Conta no limite de quem enviou ou chamou. Na rotina, de quem a criou | Os limites atuais continuam valendo |
+| Onde abre | Por cima do tópico, com abas só dos arquivos daquela mensagem. Voltar devolve o tópico como estava | A pessoa não perde o lugar |
+| "Pedir mudança" | Volta ao tópico com o nome do arquivo escrito e o agente que o fez já chamado. Nada é enviado sozinho | O pedido chega a quem fez |
+
+Um arquivo de canal só abre pelo endereço do canal, e um arquivo privado nunca abre por ele. Quem perde o acesso ao canal com um arquivo aberto deixa de vê-lo na leitura seguinte. Os arquivos que agentes entregaram em canais antes desta entrega continuam fechados, porque não há como saber quais eram rascunho; é só pedir de novo. Uma rotina criada antes desta entrega aprende a pasta quando o texto dela é editado.
+
 ## Rotinas
 
 A rotina publica o resultado em um canal escolhido, e as pessoas respondem dentro dessa publicação. É a segunda entrega dos canais. O titular aprovou o desenho em 27/12/2026, a partir de um [protótipo navegável](https://claude.ai/artifact/8Kjp3PC4RwoEdAeABBR35T).
@@ -94,7 +124,7 @@ As duas primeiras linhas foram executadas; as duas últimas foram lidas no códi
 
 ## Primeira versão
 
-Canais abertos, tópicos, chamar um ou mais agentes, parar, autorizar e remover mensagem. É só texto: se o agente gerar um arquivo, o canal avisa que ele existe e ainda não pode ser aberto ali. A segunda entrega acrescenta as rotinas. Ficam para depois, nesta ordem: arquivos, canais privados, aviso de menção a uma pessoa, criar tarefas a partir do tópico, editar mensagem e conta conectada com prévia só para quem pediu. Conversa privada entre duas pessoas não está planejada.
+Canais abertos, tópicos, chamar um ou mais agentes, parar, autorizar e remover mensagem, só com texto. A segunda entrega acrescentou as rotinas; a terceira, os arquivos. A ordem do que vem depois está em [Arquivos e cartões](#arquivos-e-cartões). Editar mensagem e usar conta conectada, com prévia só para quem pediu, continuam sem data. Conversa privada entre duas pessoas não está planejada.
 
 ## O que precisa ser provado
 
@@ -105,5 +135,6 @@ Canais abertos, tópicos, chamar um ou mais agentes, parar, autorizar e remover 
 - Só quem chamou vê os detalhes da autorização e decide.
 - Reenviar por falha de rede não duplica a mensagem nem o pedido.
 - A lista e o conteúdo das conversas privadas continuam só de quem criou.
-- Um relatório chega ao canal certo uma vez, inteiro e pelo agente certo; silêncio, falha e teste não chegam. `scripts/native-channel-routines-smoke.py` confere isso no agendador real do Hermes, com modelo falso.
+- Um relatório chega ao canal certo uma vez, inteiro e pelo agente certo; silêncio, falha e teste não chegam. O arquivo citado abre para outra pessoa da empresa. `scripts/native-channel-routines-smoke.py` confere isso no agendador real do Hermes, com modelo falso.
+- Um arquivo real do Steve, da conversa e de uma rotina, aberto no canal por uma segunda conta.
 - Uso real com duas contas da Doers no painel de teste.

@@ -16,6 +16,8 @@ MAX_ANSWER = 12000
 MAX_DOCUMENT = 4 * 1024 * 1024
 LIVE = ('claimed', 'running')
 CUT = '\n\n[O texto passou do limite do canal e foi cortado aqui.]'
+# Files are named at the end of an answer, so they survive the cut of a long one.
+NAMED = re.compile(r'MEDIA:\s*["\']?/[^\n]{1,500}')
 # The lengths Hermes writes around the prompt and the answer; the same reading as cron/scheduler_prompt.py.
 PROMPT = re.compile(r'(?m)^\*\*Prompt Characters:\*\* (\d+)\n## Prompt\n\n')
 RESPONSE = re.compile(r'(?m)^\*\*Response Characters:\*\* (\d+)\n## Response\n\n')
@@ -44,6 +46,15 @@ def answer_of(document):
     if response is None or len(document) - response.end() != int(response[1]) + 1 or not document.endswith('\n'):
         return None
     return document[response.end():-1].strip()
+
+
+def shortened(answer):
+    kept = answer[:MAX_ANSWER - len(CUT)]
+    late = [match for match in NAMED.finditer(answer) if match.end() > len(kept)][:10]
+    named = [match[0].strip() for match in late]
+    if late:  # One caught in the middle of the cut goes whole to the end.
+        kept = kept[:late[0].start()]
+    return kept + CUT + ''.join('\n' + line for line in named)
 
 
 def silent(text):
@@ -95,6 +106,6 @@ def runs_of(home, job_id, after):
             if answer is not None:
                 quiet = not answer or silent(answer)
                 item.update(status='quiet' if quiet else 'done',
-                            text='' if quiet else answer if len(answer) <= MAX_ANSWER else answer[:MAX_ANSWER - len(CUT)] + CUT)
+                            text='' if quiet else answer if len(answer) <= MAX_ANSWER else shortened(answer))
         result.append(item)
     return any(row[1] in LIVE for row in rows[:3]), result

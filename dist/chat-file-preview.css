@@ -22,13 +22,13 @@
 :is(.is-card,.is-picture)>button:focus-visible{outline:3px solid var(--cv-focus);outline-offset:2px}
 .oa-refused{margin:10px 0 12px;padding:12px 16px;border-radius:14px;background:var(--cv-warm-bg);color:var(--cv-ink);font-size:14.5px;line-height:1.5}
 .oa-refused>strong{color:var(--cv-warm-ink);font-weight:620}
-html .oa-hub .oa-refused ul{margin:2px 0 0;padding:0;list-style:none}
-html .oa-hub .oa-refused li{margin:0;font-size:14.5px;line-height:1.5;overflow-wrap:anywhere}
+html :is(.oa-hub,.cv-channel) .oa-refused ul{margin:2px 0 0;padding:0;list-style:none}
+html :is(.oa-hub,.cv-channel) .oa-refused li{margin:0;font-size:14.5px;line-height:1.5;overflow-wrap:anywhere}
 .oa-refused b{font-weight:600}
 
 /* The panel */
 .oa-hub.has-file-document .oa-conversation-work:has(>.oa-file-document){display:grid;grid-template-columns:minmax(320px,1fr) minmax(320px,1fr);min-width:0}
-.oa-hub .oa-file-document{position:relative;display:flex;flex-direction:column;min-width:0;min-height:0;border-left:1px solid var(--cv-line);background:var(--cv-bg);color:var(--cv-ink)}
+:is(.oa-hub,.cv-channel) .oa-file-document{position:relative;display:flex;flex-direction:column;min-width:0;min-height:0;border-left:1px solid var(--cv-line);background:var(--cv-bg);color:var(--cv-ink)}
 .oa-file-document.is-opening{animation:fv-in .34s var(--cv-spring)}
 @keyframes fv-in{from{opacity:0;transform:translateX(28px)}}
 .oa-file-head{flex:none;display:flex;align-items:center;gap:2px;min-height:64px;padding:8px 12px 8px 20px}

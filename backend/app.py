@@ -1029,8 +1029,9 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         user, _token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
         return media_stream('office_media_download', user, org_id, scoped_id, canonical_id(attachment_id))
 
-    def media_stream(operation, user, org_id, scoped_id, attachment_id, work_id=None, inline=False, page_id=None):
-        options = {'work_id': work_id} if work_id else {}
+    def media_stream(operation, user, org_id, scoped_id, attachment_id, work_id=None, inline=False, page_id=None, **options):
+        if work_id:
+            options['work_id'] = work_id
         if page_id is not None:
             options['page_id'] = page_id
         first = office_invoke(operation, user, org_id, scoped_id, attachment_id=attachment_id, offset=0, **options)
@@ -1105,7 +1106,7 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
 
     from backend.office_channel_routes import register_channel_routes
     register_channel_routes(app, agent_context=agent_context, member_role=member_role, scoped_capabilities=scoped_capabilities,
-                            office_invoke=office_invoke, work_members=lambda *who: gateway.work_members(*who), agent_directory=mention_agent_directory)
+                            office_invoke=office_invoke, work_members=lambda *who: gateway.work_members(*who), agent_directory=mention_agent_directory, media_stream=media_stream)
 
     @app.get('/api/agents/{agent_id}/memory')
     def memory(agent_id: str, request: Request, organization_id: Optional[str] = None, profile_id: Optional[str] = None):

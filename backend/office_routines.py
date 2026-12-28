@@ -12,6 +12,7 @@ import time
 from uuid import UUID, uuid4, uuid5
 
 from backend.agent_admin import validate_prompt, validate_routine_create
+from backend.office_media import MAX_ATTACHMENTS
 from backend.office_view import iso
 from backend.operations import BrokerError
 from backend.processes import clean
@@ -23,6 +24,8 @@ TEST_LIMIT = 20 * 60
 TEST_KEPT = 24 * 3600
 # A test never waits for this date: it is asked to run at once and then removed.
 TEST_SCHEDULE = {'expression': '0 5 1 1 *', 'timezone': 'America/Sao_Paulo'}
+# What Hermes is told besides the person's own text: nothing else in a routine says where the channel looks for files.
+FILES = '\n\n[Arquivos para o canal] '
 SPACE = UUID('5b0f6d5e-7f0b-4a35-9f3e-0c6a5b1f2d11')
 
 
@@ -121,8 +124,17 @@ class OfficeRoutines:
         except (ValueError, TypeError, AttributeError) as error:
             fail('routine_sensitive' if str(error) == 'sensitive_prompt' else 'invalid_change')
 
+    def _asked(self, routine, prompt):
+        """What Hermes receives. The folder is the routine's own, so every edit keeps the same one."""
+        if self.office.media.root is None:
+            return prompt.strip()
+        _, outbox = self.office.media.run_directories(routine)
+        return prompt.strip() + (f'{FILES}Se gerar arquivo para a equipe, salve em {outbox} e termine a resposta com uma linha '
+                                 f'MEDIA:<caminho absoluto> para cada arquivo. São até {MAX_ATTACHMENTS} por vez.')
+
     @staticmethod
     def _detail(state):
+        state = state | {'prompt': state['prompt'].split(FILES, 1)[0]}
         return json.dumps({key: state[key] for key in ('name', 'prompt', 'schedule', 'enabled', 'next_run_at', 'revision', 'busy')}, ensure_ascii=False)
 
     def create(self, context, channel_id, body):
@@ -137,13 +149,15 @@ class OfficeRoutines:
             self._room(channel)
         self._valid(validate_routine_create, change)
         profile, now = body['profile_id'], time.time()
+        # Known before the routine exists, and the same when the request is tried again.
+        routine = step(':'.join((*context, key)), 'routine')
+        change['prompt'] = self._asked(routine, change['prompt'])
         job = self._control('routine_create', context, profile, actor_id=context[2], change=change)['command']['routine_id']
         # From here on the routine exists in Hermes and is always kept in the channel. The next reading fills in the rest.
         state = {'name': body['name'].strip(), 'prompt': body['prompt'].strip(), 'schedule': body['schedule'], 'enabled': True,
                  'next_run_at': None, 'revision': '', 'busy': False}
         with contextlib.suppress(BrokerError):
             state = self._state(context, profile, job) or state
-        routine = str(uuid4())
         with self.lock:
             def save():
                 self.db.execute('INSERT INTO office_channel_routines(id,organization,agent,channel,profile,job,creator,created,detail,seen) VALUES(?,?,?,?,?,?,?,?,?,?)',
@@ -167,6 +181,7 @@ class OfficeRoutines:
         if change:
             if 'prompt' in change:
                 self._valid(validate_prompt, change['prompt'])
+                change['prompt'] = self._asked(row['id'], change['prompt'])
             self._control('mutate', context, row['profile'], job_id=row['job'], actor_id=context[2],
                           change=change | {'revision': body['revision'], 'idempotency_key': step(body['idempotency_key'], 'mutate')})
         state = self._state(context, row['profile'], row['job']) or fail('not_found', 404)
@@ -250,7 +265,7 @@ class OfficeRoutines:
         row = self._test(test)
         context = (row['organization'], row['agent'], row['actor'])
         if row['job'] is None:
-            change = {'name': 'Teste de rotina', 'prompt': row['prompt'], 'schedule': TEST_SCHEDULE, 'skills': [], 'idempotency_key': step(test, 'create')}
+            change = {'name': 'Teste de rotina', 'prompt': self._asked(test, row['prompt']), 'schedule': TEST_SCHEDULE, 'skills': [], 'idempotency_key': step(test, 'create')}
             job = self._control('routine_create', context, row['profile'], actor_id=context[2], change=change)['command']['routine_id']
             with self.lock:
                 self.db.execute('UPDATE office_channel_routine_tests SET job=? WHERE id=?', (job, test))
@@ -264,9 +279,12 @@ class OfficeRoutines:
                 self.db.execute('UPDATE office_channel_routine_tests SET started=? WHERE id=?', (time.time(), test))
 
     def _close(self, test, status, text=''):
+        # A test shows what would be published. Its files are named here and kept only by a real run.
+        names = self.office.media.named(text)
+        text = self.office.media.public_text(text) + (f"\n\nArquivos que iriam para o canal: {', '.join(names)}." if names else '')
         with self.lock:
             self.db.execute("UPDATE office_channel_routine_tests SET status=?,text=? WHERE id=? AND status='running'",
-                            (status, self.office.media.public_text(text), test))
+                            (status, text.strip(), test))
         row = self._test(test)
         if row['job'] is not None:
             self._discard((row['organization'], row['agent'], row['actor']), row['profile'], row['job'], test)

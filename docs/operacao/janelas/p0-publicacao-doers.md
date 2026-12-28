@@ -668,3 +668,13 @@ Ensaio P0 no commit exato: [52220703181](https://github.com/iagocfernandes/doers
 **Prova no navegador,** feita pelo titular na própria conta, com o Steve real: "Funcionou". O retorno não detalhou quais dos três roteiros sugeridos foram feitos.
 
 **Ainda não comprovado nesta release:** parar uma resposta real, orientação com a resposta já a caminho, tarefa longa com dezenas de passos, celular físico e leitor de tela.
+
+## Vigésima terceira publicação, 28/12/2026
+
+Release `17997718c8d00a4e9df7f0a5e2181101397fca0b`, entre 14:10:22 e 14:11:42 UTC (11:11 em Brasília), no painel de teste da Doers. Substitui `779c288`. Traz os [arquivos ao lado da conversa e a aba lateral que amplia](../../decisoes/27-conversa-direta-com-o-agente.md) (PR #177). Nenhuma migration no Supabase; uma tabela nova na base local das conversas.
+
+Ensaio P0 no commit exato: [52310985370](https://github.com/iagocfernandes/doers-platform/actions/runs/52310985370), aprovado.
+
+**A troca:** concluída, sem volta automática. Dos contêineres do servidor, só o do painel de teste mudou; os das outras organizações e o painel de produção seguiram com o mesmo identificador e o mesmo horário de início. Conversas, modelos e Skills iguais; os três serviços ativos com o código do commit. Os 139 arquivos conferidos da tela, com o leitor de PDF, têm o mesmo SHA-256 do commit.
+
+**Ainda não comprovado nesta release:** arquivos feitos por um agente real, abertos pelo endereço público; celular físico, Safari e leitor de tela.

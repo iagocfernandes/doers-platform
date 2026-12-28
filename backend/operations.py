@@ -13,7 +13,7 @@ from backend.service_protocol import CONTROL_PROTOCOL, CONTROL_WRITE_OPERATIONS
 MAX_MESSAGE = 2 * 1024 * 1024
 JOB_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,119}\Z")
 
-def validate_change(body):
+def validate_change(body, prompt_limit=None):
     if not isinstance(body, dict) or set(body) - {'enabled', 'name', 'schedule', 'prompt', 'revision', 'idempotency_key'}:
         raise ValueError('invalid_fields')
     if not re.fullmatch(r'[a-f0-9]{64}', body.get('revision', '') if isinstance(body.get('revision'), str) else ''):
@@ -32,8 +32,8 @@ def validate_change(body):
     if 'schedule' in body:
         validate_schedule(body['schedule'])
     if 'prompt' in body:
-        from backend.agent_admin import validate_prompt
-        validate_prompt(body['prompt'])
+        from backend.agent_admin import MAX_PROMPT, validate_prompt
+        validate_prompt(body['prompt'], prompt_limit or MAX_PROMPT)
     return body
 
 def validate_schedule(value):

@@ -9,7 +9,7 @@
 | 1 | Resposta aparecendo enquanto é escrita e passos claros do trabalho | Publicada no painel de teste em 28/12/2026 e usada pelo titular com o Steve |
 | 2 | Escolher o esforço | Publicada em 28/12/2026 e aprovada pelo titular com o Steve |
 | 2b | Orientar o agente durante o trabalho | Publicada em 28/12/2026 e aprovada pelo titular com o Steve |
-| 3 | Arquivos ao lado da conversa, e aba lateral que amplia (vale também para o tópico dos canais) | Desenho aprovado pelo titular em 28/12/2026. Construída, falta publicar |
+| 3 | Arquivos ao lado da conversa, e aba lateral que amplia (vale também para o tópico dos canais) | Publicada em 28/12/2026. O titular viu com o Steve a imagem na conversa e o PDF aberto ao lado. Falta confirmar Word e planilha |
 | 4 | Mudanças de código ao lado da conversa | Planejada |
 | 5 | Continuar em outra conversa | Planejada |
 | Aplicativo | Navegador embutido, no aplicativo da Doers para computador | Futuro, decidido pelo titular em 28/12/2026 |
@@ -64,9 +64,11 @@ O agente entrega até 5 arquivos por resposta, somando até 20 MB: PDF, Word, Ex
 
 **Leitor de PDF.** É o [pdf.js](https://github.com/mozilla/pdf.js), da Mozilla (Apache 2.0), com versão fixa e servido pelo próprio painel em `dist/vendor/pdf/`. Só é carregado quando alguém abre um PDF. Usar o leitor do navegador foi descartado: ele não funciona igual no celular e exigiria afrouxar a proteção com que o painel entrega arquivos. Word e planilha usam um leitor próprio e pequeno (`dist/office-files.js`), para não trazer uma dependência grande só para mostrar.
 
-**Fica de fora por ora:** arquivos nos canais ([decisão 26](26-conversas-e-canais.md)), PowerPoint e editar o arquivo no painel.
+**Fica de fora por ora:** PowerPoint e editar o arquivo no painel.
 
 **Espaço.** O limite continua em 100 MB por pessoa e 1 GB por empresa, sem limpeza automática. Quando acaba, a conversa avisa. Se as entregas crescerem, será preciso decidir como liberar espaço.
+
+Nos canais, os arquivos seguem as regras da [decisão 26](26-conversas-e-canais.md#arquivos-e-cartões).
 
 ## Aba lateral
 

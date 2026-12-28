@@ -11,7 +11,7 @@ BASE = '/api/agents/{agent_id}/office/channels'
 MAX_SEQ = 2 ** 53
 
 
-def register_channel_routes(app, *, agent_context, member_role, scoped_capabilities, office_invoke, work_members, agent_directory):
+def register_channel_routes(app, *, agent_context, member_role, scoped_capabilities, office_invoke, work_members, agent_directory, media_stream):
     async def fields(request, allowed, required):
         try:
             data = await request.json()
@@ -81,8 +81,14 @@ def register_channel_routes(app, *, agent_context, member_role, scoped_capabilit
 
     @app.post(BASE + '/{channel_id}/posts')
     async def channel_post(agent_id: str, channel_id: str, request: Request, organization_id: Optional[str] = None):
-        return await change('post', agent_id, request, organization_id, {'text', 'mentions', 'thread_id', 'idempotency_key'},
-                            {'text', 'idempotency_key'}, work=publish, channel_id=channel_id)
+        return await change('post', agent_id, request, organization_id, {'text', 'mentions', 'thread_id', 'attachment_ids', 'idempotency_key'},
+                            {'idempotency_key'}, work=publish, channel_id=channel_id)
+
+    # Whoever reads the channel opens its files, no matter who sent them.
+    @app.get(BASE + '/{channel_id}/files/{attachment_id}/content')
+    def channel_file(agent_id: str, channel_id: str, attachment_id: str, request: Request, organization_id: Optional[str] = None):
+        user, _, org_id, scoped_id, role = caller(request, organization_id, agent_id, False)
+        return media_stream('office_channel_file', user, org_id, scoped_id, canonical_id(attachment_id), channel_id=canonical_id(channel_id), role=role)
 
     @app.post(BASE + '/{channel_id}/posts/{post_id}/remove')
     async def channel_post_remove(agent_id: str, channel_id: str, post_id: str, request: Request, organization_id: Optional[str] = None):

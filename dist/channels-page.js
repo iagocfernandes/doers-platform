@@ -1,4 +1,6 @@
 import {richText} from './office-actions-ui.js';
+import {createChatFilePreview} from './chat-file-preview.js';
+import {attachmentMarkup,createOfficeMedia,refusedMarkup} from './office-media-ui.js';
 import {hydrateAgentPortraits} from './agent-portrait.js';
 import {createRoutines,spokenSchedule} from './channel-routines.js';
 import {expandIcon,expandLabel,grip} from './side-panel.js';
@@ -151,9 +153,9 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
   const open=here&&rooms.get(here.id);
   if(!open||document.hidden||!channels.find(item=>item.id===here.id)?.unread)return;
   // The channel and each thread are read apart: an answer still closed in its thread stays new.
-  const {last_seq:seq}=open.channel,topic=thread(),covered=(here.thread||here.routine)&&(wide||pane.getBoundingClientRect().width<SIDE);
+  const {last_seq:seq}=open.channel,topic=thread(),covered=(here.thread||here.routine||files.isOpen())&&(wide||pane.getBoundingClientRect().width<SIDE);
   // Only what is in sight counts: not a channel under its thread, nor the end of one read further up.
-  const marks=[...(covered||!atEnd(columns.room)?[]:[[open,{seq}]]),...(topic&&atEnd(columns.thread)&&open.unread.includes(here.thread)?[[topic,{seq,thread_id:here.thread}]]:[])];
+  const marks=[...(covered||!atEnd(columns.room)?[]:[[open,{seq}]]),...(topic&&!files.isOpen()&&atEnd(columns.thread)&&open.unread.includes(here.thread)?[[topic,{seq,thread_id:here.thread}]]:[])];
   for(const [place,body] of marks)if(place.read!==seq){place.read=seq;void call('channel_read',{channel_id:here.id,body}).then(()=>onChange(),()=>{place.read=0;});}
  }
 
@@ -162,23 +164,27 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
  const say=text=>{pane.querySelector('[data-ch-said]').textContent=text;};
  const columns=Object.fromEntries(['room','thread'].map(side=>{
   const el=pane.querySelector('.ch-'+side),label=side==='thread'?'Responder no tópico':'Escrever no canal';
-  el.innerHTML=`${side==='thread'?grip:''}<div class="ch-head"></div><div class="ch-scroll" tabindex="-1"><div class="ch-flow"></div></div><p class="ch-problem" role="alert" hidden></p><form class="ch-compose" data-side="${side}" hidden><div class="ch-chips"></div><textarea rows="1" maxlength="8000" aria-label="${label}" aria-describedby="ch-hint-${side}"></textarea><div class="ch-tools"><button type="button" class="cv-icon" data-ch="mention" aria-label="Chamar um agente" title="Chamar um agente"><span aria-hidden="true">@</span></button><button type="submit" class="ch-send" aria-label="Enviar">${icon('arrow')}</button></div></form><p class="ch-hint" id="ch-hint-${side}"></p>`;
+  el.innerHTML=`${side==='thread'?grip:''}<div class="ch-head"></div><div class="ch-scroll" tabindex="-1"><div class="ch-flow"></div></div><p class="ch-problem" role="alert" hidden></p><form class="ch-compose" data-side="${side}" hidden><div class="ch-chips"></div><textarea rows="1" maxlength="8000" aria-label="${label}" aria-describedby="ch-hint-${side}"></textarea><div class="oa-media-compose"></div><button type="button" class="cv-icon ch-mention" data-ch="mention" aria-label="Chamar um agente" title="Chamar um agente"><span aria-hidden="true">@</span></button><button type="submit" class="ch-send" aria-label="Enviar">${icon('arrow')}</button></form><p class="ch-hint" id="ch-hint-${side}"></p>`;
   const part=selector=>el.querySelector(selector);
-  return [side,{side,el,head:part('.ch-head'),scroll:part('.ch-scroll'),flow:part('.ch-flow'),problem:part('.ch-problem'),form:part('form'),chips:part('.ch-chips'),field:part('textarea'),send:part('.ch-send'),hint:part('.ch-hint'),place:'',menu:null}];
+  return [side,{side,el,head:part('.ch-head'),scroll:part('.ch-scroll'),flow:part('.ch-flow'),problem:part('.ch-problem'),form:part('form'),chips:part('.ch-chips'),field:part('textarea'),box:part('.oa-media-compose'),send:part('.ch-send'),hint:part('.ch-hint'),place:'',menu:null}];
  }));
  const atEnd=({scroll})=>scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight<NEAR;
  const sources=new WeakMap();
  function put(element,html){
   if(sources.get(element)===html)return;
   const held=holding(element),next=document.createElement('template');next.innerHTML=html;keepPortraits(element,next.content);
+  // A picture that already arrived, or an audio that is playing, stays as it is.
+  const playing=[...element.querySelectorAll('audio')].filter(audio=>!audio.paused);
+  for(const fresh of next.content.querySelectorAll('[data-media-id]')){const same=element.querySelector(`[data-media-id="${CSS.escape(fresh.dataset.mediaId)}"]`);if(same)fresh.replaceWith(same);}
   element.replaceChildren(next.content);sources.set(element,html);held(element);
+  for(const audio of playing)if(audio.isConnected)void Promise.resolve(audio.play()).catch(()=>{});
  }
  // A button that is drawn again keeps the keyboard.
  function holding(root){
-  const active=document.activeElement,key=root.contains(active)&&active.dataset?.key;
+  const active=document.activeElement,inside=root.contains(active),key=inside&&active.dataset?.key,card=inside&&active.dataset?.mediaPreview;
   const caret=key&&active.selectionStart!=null?[active.value,active.selectionStart,active.selectionEnd]:null;
   return next=>{
-   const same=key&&next.querySelector(`[data-key="${CSS.escape(key)}"]`);if(!same)return;
+   const same=key?next.querySelector(`[data-key="${CSS.escape(key)}"]`):card&&next.querySelector(`[data-media-preview="${CSS.escape(card)}"]`);if(!same)return;
    same.focus({preventScroll:true});if(caret){same.value=caret[0];same.setSelectionRange(caret[1],caret[2]);}
   };
  }
@@ -213,7 +219,7 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
   if(post.removed)return '<p class="ch-gone">Mensagem removida</p>';
   const typed=named(post.text).filter(pid=>post.mentions.includes(pid)),apart=post.mentions.filter(pid=>!typed.includes(pid)).map(pid=>`<span class="ch-at">@${esc(nameOf(agent(pid)))}</span>`).join(' ');
   const html=marked(richText(post.text),typed),body=!apart?html:/^<p>/.test(html)?html.replace(/^<p>/,()=>'<p>'+apart+' '):`<p>${apart}</p>${html}`;
-  return body+(post.files?`<p class="ch-note">${icon('document')}${post.files===1?'O agente gerou um arquivo, que ainda não abre':`O agente gerou ${post.files} arquivos, que ainda não abrem`} no canal. Peça em uma conversa privada para baixar.</p>`:'');
+  return body;
  }
  function tag(post){
   if(!post.routine_id)return '';
@@ -229,14 +235,15 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
  const preparing=routine=>`<article class="ch-post">${face(agent(routine.profile_id))}<div><header><strong>${esc(nameOf(agent(routine.profile_id)))}</strong></header><p class="ch-state"><span class="ch-working">Preparando a publicação…</span></p></div></article>`;
  function article(post,{root=false}={}){
   const pid=esc(post.id),busy=root?list(post.working_profile_ids).map(id=>nameOf(agent(id))):[],faces=root?list(post.repliers):[];
-  const count=post.replies===1?'1 resposta':`${post.replies} respostas`;
+  const count=(post.replies===1?'1 resposta':`${post.replies} respostas`)+(post.reply_files?` · ${post.reply_files===1?'1 arquivo':`${post.reply_files} arquivos`}`:'');
   const pill=!root?'':post.replies||busy.length?`<button type="button" class="ch-open" data-ch="open" data-post="${pid}" data-key="open-${pid}">${faces.length?`<span class="ch-faces" aria-hidden="true">${faces.map(item=>faceOf(item,'is-small')).join('')}</span>`:''}${post.replies?`<b>${count}</b>`:''}${post.unread&&!post.needs_you&&here.thread!==post.id?'<span class="ch-needs"><i class="cv-dot"></i>Nova</span>':''}${post.needs_you?'<span class="ch-needs"><i class="cv-dot"></i>Precisa da sua decisão</span>':busy.length?`<span class="ch-working">${esc(both.format(busy))} ${busy.length>1?'estão respondendo':'está respondendo'}…</span>`:post.last_reply_at?`<span>última às ${esc(hour(post.last_reply_at))}</span>`:''}</button>`:'';
   const reply=root&&!pill&&!post.removed?`<button type="button" class="ch-act" data-ch="open" data-post="${pid}" data-key="open-${pid}">${icon('chat')}Responder</button>`:'';
   // A long report shows its beginning in the channel and all of it in its thread.
   const long=root&&post.routine_id&&!post.removed&&!whole.has(post.id)&&(post.text.length>LONG||post.text.split('\n').length>12);
   const remove=post.can_remove?`<button type="button" class="ch-act is-icon" data-ch="ask-remove" data-post="${pid}" data-key="remove-${pid}" aria-label="Remover mensagem de ${esc(who(post))}" title="Remover">${icon('trash')}</button>`:'';
-  const sure=removing===post.id?`<div class="ch-sure" role="group" aria-label="Remover esta mensagem"><p>Remover para todos? ${post.mentions.length||!root?'O que um agente já leu continua na conversa dele.':'Fica só a marca de que ela existiu.'}</p><button type="button" class="ch-button is-strong" data-ch="remove" data-post="${pid}" data-key="sure-${pid}">Remover</button><button type="button" class="ch-button" data-ch="keep" data-post="${pid}" data-key="keep-${pid}">Manter</button></div>`:'';
-  return `<article class="ch-post${post.removed?' is-removed':''}">${faceOf(post)}<div><header><strong>${esc(who(post))}</strong><time datetime="${esc(post.created_at)}">${esc(hour(post.created_at))}</time>${tag(post)}</header>${long?`<div class="ch-text is-cut">${said(post)}</div><button type="button" class="ch-more" data-ch="whole" data-post="${pid}" data-key="whole-${pid}" aria-label="Mostrar toda a mensagem de ${esc(who(post))}">Mostrar tudo</button>`:`<div class="ch-text">${said(post)}</div>`}${sure}${pill}</div>${sure||!reply&&!remove?'':`<div class="ch-acts">${reply}${remove}</div>`}</article>`;
+  const sure=removing===post.id?`<div class="ch-sure" role="group" aria-label="Remover esta mensagem"><p>Remover para todos? ${list(post.attachments).length?list(post.attachments).length>1?'Os arquivos saem junto. ':'O arquivo sai junto. ':''}${post.mentions.length||!root?'O que um agente já leu continua na conversa dele.':'Fica só a marca de que ela existiu.'}</p><button type="button" class="ch-button is-strong" data-ch="remove" data-post="${pid}" data-key="sure-${pid}">Remover</button><button type="button" class="ch-button" data-ch="keep" data-post="${pid}" data-key="keep-${pid}">Manter</button></div>`:'';
+  const text=said(post),attached=post.removed?'':attachmentMarkup(list(post.attachments))+refusedMarkup(list(post.refused));
+  return `<article class="ch-post${post.removed?' is-removed':''}">${faceOf(post)}<div><header><strong>${esc(who(post))}</strong><time datetime="${esc(post.created_at)}">${esc(hour(post.created_at))}</time>${tag(post)}</header>${long?`<div class="ch-text is-cut">${text}</div><button type="button" class="ch-more" data-ch="whole" data-post="${pid}" data-key="whole-${pid}" aria-label="Mostrar toda a mensagem de ${esc(who(post))}">Mostrar tudo</button>`:text&&`<div class="ch-text">${text}</div>`}${attached}${sure}${pill}</div>${sure||!reply&&!remove?'':`<div class="ch-acts">${reply}${remove}</div>`}</article>`;
  }
  function running(run){
   const name=nameOf(agent(run.profile_id)),key=esc(run.run_id),off=acting.has(run.run_id)?'disabled':'',over=DONE.includes(run.status);
@@ -272,7 +279,7 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
  }
  function drawRoom(){
   const column=columns.room,open=room(),channel=open?.channel;
-  wide=wide&&!!(here.thread||here.routine);
+  wide=wide&&!!(here.thread||here.routine||files.isOpen());
   pane.classList.toggle('has-thread',!!(here.thread||here.routine));pane.classList.toggle('is-side-wide',wide);
   if(here.id==='novo'){
    put(column.head,head('Novo canal','Todas as pessoas da empresa vão ver',{back}));
@@ -308,16 +315,19 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
   compose(column,!!channel?.can_write);
  }
  function compose(column,writing){
-  column.form.hidden=!writing;const channel=room()?.channel;
+  const returning=column.form.hidden;column.form.hidden=!writing;const channel=room()?.channel;
   column.hint.textContent=writing||!channel||channel.archived||settings||gone||here.id==='novo'?'':'Você pode ler este canal. Para escrever, peça acesso ao responsável.';
   if(!writing){column.problem.hidden=true;return;}
   const value=draft(column.side),place=placeOf(column.side),called=calledIn(value),names=called.map(pid=>nameOf(agent(pid)));
-  if(column.place!==place){column.place=place;column.field.value=value.text;closeMenu(column);fit(column);}
+  if(column.place!==place){column.place=place;column.field.value=value.text;closeMenu(column);fit(column);media.render();}
+  // What happened to a file while the field was away shows when it is back.
+  else if(returning)media.render();
   column.field.placeholder=column.side==='thread'?'Responder no tópico':'Escrever em #'+channel.name;
   put(column.chips,[...(value.called||[])].map(pid=>`<button type="button" class="ch-chip" data-ch="uncall" data-agent="${esc(pid)}" data-key="chip-${esc(pid)}" aria-label="Não chamar ${esc(nameOf(agent(pid)))}">${face(agent(pid),'is-small')}<span>@${esc(nameOf(agent(pid)))}</span>${icon('close')}</button>`).join(''));
   const answer=names.length>1?'vão responder':'vai responder';
-  column.hint.textContent=acting.has(place)?'Enviando…':names.length>LIMIT?`Chame até ${LIMIT} agentes por vez.`:names.length?`${both.format(names)} ${answer} ${column.side==='thread'?'aqui.':'em um tópico.'}`:'Só as pessoas recebem. Use @ para chamar um agente.';
-  column.send.disabled=!value.text.trim()||acting.has(place)||names.length>LIMIT;
+  const attached=media.has(place),blocked=media.blocked(place);
+  column.hint.textContent=acting.has(place)?'Enviando…':blocked?media.problem(place)?'Remova o arquivo que não foi para poder enviar.':'Espere o arquivo ficar pronto para enviar.':names.length>LIMIT?`Chame até ${LIMIT} agentes por vez.`:names.length?`${both.format(names)} ${answer} ${column.side==='thread'?'aqui.':'em um tópico.'}`:'Só as pessoas recebem. Use @ para chamar um agente.';
+  column.send.disabled=!value.text.trim()&&!attached||blocked||acting.has(place)||names.length>LIMIT;
   const problem=value.problem||(offline?'Sem conexão agora. Vamos tentar de novo em instantes.':'');
   column.problem.hidden=!problem;column.problem.textContent=problem;
  }
@@ -343,6 +353,11 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
     column.shown=ready?place:'';
    }
    void hydrateAgentPortraits(pane);
+   // A file of a message that was removed closes with it.
+   // So does any file, when the channel is no longer there for this person.
+   if(gone)kept.clear();
+   if(files.isOpen()&&(gone||owner(files.current())?.removed))files.close();
+   files.sync();media.switchContext();media.pictures();
   }
   onChange();
  }
@@ -371,25 +386,26 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
  }
  async function send(column){
   const value=draft(column.side),place=placeOf(column.side),text=value.text.trim(),mentions=calledIn(value),at=here;
-  if(!text||acting.has(place)||mentions.length>LIMIT)return;
-  const body={text,mentions,...(column.side==='thread'?{thread_id:at.thread}:{})},same=JSON.stringify(body);
+  if(!text&&!media.has(place)||media.blocked(place)||acting.has(place)||mentions.length>LIMIT)return;
+  const files=media.attachments(place);
+  const body={...(text?{text}:{}),mentions,...(files.length?{attachment_ids:files}:{}),...(column.side==='thread'?{thread_id:at.thread}:{})},same=JSON.stringify(body);
   // Trying the same message again never sends it twice.
   if(value.sent?.same!==same)value.sent={same,key:crypto.randomUUID()};
   const full={...body,idempotency_key:value.sent.key};
   if(new TextEncoder().encode(JSON.stringify(full)).byteLength>MAX_BYTES){value.problem='A mensagem ficou grande demais. Reduza o texto antes de enviar.';paint();return;}
   // The field is free at once: what is typed meanwhile is already the next message.
-  const chosen=value.called,usual=firstCalled(column.side);
+  const chosen=value.called,usual=firstCalled(column.side),taken=media.take(place);
   acting.add(place);Object.assign(value,{problem:'',text:'',called:null});column.field.value='';fit(column);paint();
   try{
    const result=await call('channel_post',{channel_id:at.id,body:full});
    if(disposed||!result)return;
-   value.sent=null;offline=false;
+   value.sent=null;offline=false;media.drop(taken);
    if(at===here&&column.side==='room'&&mentions.length&&pane.getBoundingClientRect().width>=SIDE&&!at.thread){acting.delete(place);go(channelRoute(at.id,result.post_id));return;}
   }catch(error){
    if(disposed)return;
    if(error?.name!=='AbortError')value.problem=String(error?.message||'Não deu para enviar. Tente de novo.');
    // What did not go returns to the field, before what was typed since.
-   value.text=value.text.trim()?text+'\n'+value.text:text;if(chosen)value.called=new Set([...chosen,...[...value.called||[]].filter(pid=>!usual.includes(pid))]);
+   media.give(place,taken);value.text=value.text.trim()?text+'\n'+value.text:text;if(chosen)value.called=new Set([...chosen,...[...value.called||[]].filter(pid=>!usual.includes(pid))]);
    if(column.place===place){column.field.value=value.text;fit(column);}
   }finally{acting.delete(place);}
   paint({end:column.side});schedule();
@@ -426,6 +442,40 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
   return {channel:open?.channel||{id:here.id,name:known?.name||''},routine:here.routine,routines:open?.routines||[],canManage:!!open?.canManage,channels,people,loading:!open?.loaded};
  });
 
+ /* Files: they open over the topic, or in its place, and the tabs are the files of the same message. */
+ const kept=new Map();
+ // The same file is on the screen, in the panel and in the download: it comes once.
+ function fetched(id){
+  if(!kept.has(id)){const coming=Promise.resolve().then(()=>ask('media',{channel_id:here?.id,attachment_id:id}));kept.set(id,coming);coming.catch(()=>kept.delete(id));if(kept.size>8)kept.delete(kept.keys().next().value);}
+  return kept.get(id);
+ }
+ const media=createOfficeMedia(pane,{onAction:(action,payload)=>action==='media'?fetched(payload.attachment_id):ask(action,payload),
+  places:()=>here&&here.id!=='novo'?Object.values(columns).filter(column=>!column.form.hidden&&(column.side==='room'||here.thread)).map(({side,box,form,field})=>({key:placeOf(side),box,form,field})):[],
+  changed:()=>{const writing=!!room()?.channel?.can_write;for(const column of Object.values(columns))if(!column.form.hidden&&(column.side==='room'||here?.thread))compose(column,writing);}});
+ let shown=null,spots=null;
+ const everyPost=()=>{const open=room();return open?[...open.posts,...[...open.threads.values()].flatMap(topic=>[topic.root,...topic.posts])]:[];};
+ const owner=id=>everyPost().find(post=>list(post.attachments).some(item=>item.id===id)||post.removed&&post.id===shown?.id);
+ const files=createChatFilePreview(pane,{onAction:(action,payload)=>action==='media'?fetched(payload.attachment_id):ask(action,payload),renderText:richText,
+  context:()=>here?channelRoute(here.id,here.thread||here.routine):'',
+  attachments:id=>{const post=owner(id);if(post&&!post.removed)shown=post;return list(shown?.attachments);},
+  renderControls:()=>`<small class="ch-scope">Todos em #${esc(room()?.channel?.name||'')} podem abrir.</small>`,
+  canAsk:()=>!!shown?.profile_id&&!!room()?.channel?.can_write,onAsk:askChange,
+  onOpen:()=>{spots=Object.values(columns).map(column=>[column,column.shown,column.scroll.scrollTop,atEnd(column)]);},
+  stage:{hub:pane,name:'do canal',wide:()=>wide,widen:next=>widen(next),
+   from:()=>({icon:kit.BACK_ICON,always:!!(here?.thread||here?.routine),label:here?.thread?'Voltar para o tópico':here?.routine?'Voltar para as rotinas':'Voltar para o canal'}),
+   leave:()=>{if(here?.thread)closeThread();else if(here?.routine)closeRoutines();},
+   // What was behind the file comes back where it was.
+   onClose:()=>{const back=spots;spots=null;if(!here||!back)return;paint();for(const [{scroll,shown:place},before,top,near] of back)if(place===before)scroll.scrollTop=near?scroll.scrollHeight:top;markRead();}}});
+ /** The change is asked in the topic of the file, to the agent that made it. */
+ function askChange(name){
+  const {id,profile_id:author}=shown,inThread=here.thread&&(here.thread===id||thread()?.posts.some(post=>post.id===id));
+  if(!inThread)go(channelRoute(here.id,id),{replace:!!here.thread});
+  const value=draft('thread'),{field}=columns.thread,before=value.text.trimEnd(),start=`No arquivo ${name},`;
+  if(people.some(person=>idOf(person)===author))(value.called??=new Set()).add(author);
+  value.text=before.endsWith(start)?before+' ':`${before?before+'\n':''}${start} `;field.value=value.text;fit(columns.thread);
+  paint();field.focus({preventScroll:true});field.setSelectionRange(field.value.length,field.value.length);
+ }
+
  const click=event=>{
   const target=event.target.closest('[data-ch]');if(!target)return;
   const what=target.dataset.ch,column=columns[target.closest('form')?.dataset.side]||null,{run,post}=target.dataset,side=target.closest('.ch-thread')?'thread':'room';
@@ -453,7 +503,7 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
  };
  /** The answer of a removal is the latest page: an older message is marked here. */
  function erase(id){
-  const gone=post=>post?.id===id?{...post,text:'',mentions:[],files:0,removed:true,can_remove:false}:post,open=room();if(!open)return;
+  const gone=post=>post?.id===id?{...post,text:'',mentions:[],attachments:[],refused:[],removed:true,can_remove:false}:post,open=room();if(!open)return;
   open.posts=open.posts.map(gone);
   for(const topic of open.threads.values())Object.assign(topic,{root:gone(topic.root),posts:topic.posts.map(gone)});
  }
@@ -518,7 +568,7 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
   open,
   active:()=>!!here,
   current:()=>here?.id||'',
-  close(){if(!here)return;here=null;wide=false;for(const column of Object.values(columns))column.place='';schedule();},
+  close(){if(!here)return;here=null;files.close();media.switchContext();wide=false;for(const column of Object.values(columns))column.place='';schedule();},
   enable(value){if(enabled===value)return;enabled=value;if(value&&!here)void refresh();else onChange();},
   update(next){people=next;if(here)paint();},
   /** The channels in the list, above the agents. */
@@ -526,6 +576,6 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
    if(!enabled)return '';
    return `<div class="cv-agent cv-channels" role="group" aria-label="Canais" data-cv-group="#canais"><div class="cv-agent-top"><button type="button" class="cv-section" data-cv-fold="#canais" aria-expanded="true" aria-controls="cv-channels">Canais${icon('down')}<i class="cv-dot" role="img" aria-label="Um canal tem novidade" hidden></i></button>${canCreate?`<button type="button" class="cv-icon" data-channel="novo" aria-label="Novo canal" title="Novo canal">${icon('plus')}</button>`:''}</div><div class="cv-sessions is-channels" id="cv-channels">${channels.map(item=>`<button type="button" class="cv-row is-session${item.unread&&item.id!==here?.id?' is-news':''}" data-channel="${esc(item.id)}" data-news="${item.unread&&item.id!==here?.id}" data-history-search="${esc(searchable(item.name))}" aria-current="${item.id===here?.id?'page':'false'}" title="#${esc(item.name)}"><span class="cv-hash" aria-hidden="true">#</span><span class="cv-row-text"><strong>${esc(item.name)}</strong></span>${item.unread&&item.id!==here?.id?'<i class="cv-dot" role="img" aria-label="Novidade"></i>':''}</button>`).join('')||`<p class="cv-none">${canCreate?'Crie um canal para conversar com a equipe e os agentes.':'Nenhum canal ainda.'}</p>`}</div></div><h2 class="cv-section is-title">Agentes</h2>`;
   },
-  destroy(){disposed=true;clearTimeout(timer);routines.destroy();events.abort();pane.innerHTML='';},
+  destroy(){disposed=true;clearTimeout(timer);routines.destroy();files.destroy();media.destroy();events.abort();pane.innerHTML='';},
  };
 }

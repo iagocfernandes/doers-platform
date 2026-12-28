@@ -20,7 +20,7 @@ const MARKETING=uuid(1),VENDAS=uuid(2),REPORT=uuid(11),WEEKLY=uuid(31),NEW=uuid(
 const DAY='2026-12-20T12:00:00Z',ZONE='America/Sao_Paulo',at=(suffix='',id=MARKETING)=>`canal-${id}${suffix&&'-'+suffix}`;
 const profiles=[{id:'default',name:'Steve',role:'Direção'},{id:'ana',name:'Ana',role:'Vendas'}];
 const routine=(id,more={})=>({id,profile_id:'ana',name:'Relatório da semana',prompt:'Compare com a semana anterior',schedule:{expression:'0 9 * * 1',timezone:ZONE},enabled:true,next_run_at:'2026-12-21T12:00:00Z',revision:'r1',busy:false,quiet_at:null,failed_at:null,publications:[],...more});
-const post=(id,seq,text,more={})=>({id,seq,author_id:'beto',author_name:'Beto',profile_id:null,text,mentions:[],files:0,routine_id:null,created_at:DAY,removed:false,can_remove:false,replies:0,unread:false,last_reply_at:null,repliers:[],working_profile_ids:[],needs_you:false,...more});
+const post=(id,seq,text,more={})=>({id,seq,author_id:'beto',author_name:'Beto',profile_id:null,text,mentions:[],attachments:[],refused:[],reply_files:0,routine_id:null,created_at:DAY,removed:false,can_remove:false,replies:0,unread:false,last_reply_at:null,repliers:[],working_profile_ids:[],needs_you:false,...more});
 
 function company({manage=true}={}){
  const state={manage,failing:null,test:null,routines:[routine(WEEKLY,{publications:[{post_id:REPORT,channel_id:MARKETING,created_at:DAY,replies:2}]})],
