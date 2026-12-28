@@ -31,11 +31,13 @@ O esforço é uma lista igual à do Claude, por pedido do titular: Baixo, Médio
 - A orientação aparece antes da resposta, com "Orientação enviada durante o trabalho". Quando o Hermes a aceita, os passos mostram "Recebeu sua orientação".
 - Usa o recurso nativo do Hermes (`/v1/runs/{id}/steer`), igual na versão em uso (0.23.1) e na 1.0.8.
 - **Se chega entre dois passos,** o agente a lê junto com o resultado do próximo passo e segue no mesmo trabalho.
-- **Se chega com a resposta já a caminho,** o próprio Hermes a responde em seguida, na mesma execução. O painel guarda as duas respostas, com a orientação entre elas. O Hermes só informa a última, então a primeira é lida do histórico da sessão. Se esse histórico não responder em 8 segundos, fica só a última.
+- **Se chega com a resposta já a caminho,** o próprio Hermes a responde em seguida, na mesma execução. O painel guarda as duas respostas, com a orientação entre elas. O Hermes só informa a última, então a primeira é lida do histórico da sessão. Se esse histórico não responder em 8 segundos, fica só a última. O mesmo pode acontecer se o Hermes resumir uma conversa muito longa nesse meio-tempo.
+- **Se a primeira resposta criou uma tarefa ou entregou um trabalho,** é ela que vale como resultado, mesmo com um "de nada" depois. Se as duas pedirem um registro, vale o último, e a primeira avisa na conversa que o dela não foi feito.
 - **Parar depois de orientar:** na 0.23.1 o Hermes para a resposta e ainda começa a responder à orientação. O painel repete o pedido de parar até ele encerrar. A 1.0.8 já corrige isso.
 - Se o agente não puder receber (acabou de terminar, espera uma autorização ou está parando), o texto continua no campo.
-- Só texto: arquivos esperam a próxima mensagem. Até 20 orientações por resposta.
-- Vale na conversa com um agente. Canais ficam como estão.
+- Só texto: arquivos esperam a próxima mensagem. Até 20 orientações por resposta. Pela leitura do código da 0.23.1, depois de três orientações tardias seguidas o Hermes encerra a execução, e a quarta pode ficar sem resposta; não foi testado.
+- Com texto no campo, o botão envia; para parar, é preciso esvaziar o campo.
+- Vale na conversa com um agente ativo. Canais ficam como estão.
 
 ## Como fica a conversa
 

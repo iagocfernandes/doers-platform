@@ -246,7 +246,7 @@ def main():
                 assert guidance in sent(guidance), 'a orientação não chegou ao modelo'
                 assert any(e.get('event') == 'run.steered' for e in api.activity(created, run)), 'sem o aviso de orientação aceita'
                 turns = OfficeSteering._turns(SimpleNamespace(office=SimpleNamespace(native=api)), {'profile': created},
-                                              answer.get('session_id', session), [{'text': guidance}])
+                                              answer.get('session_id', session), [{'text': guidance, 'key': ask, 'state': 'sent', 'tries': 1}])
                 assert [turn['answer'] for turn in turns] == before, turns
             try:
                 api.request(created, 'POST', run, 'steer', {'input': 'Depois do fim.'})

@@ -84,15 +84,77 @@ class SteeringTests(unittest.TestCase):
         self.refused('office_steer_refused')
         self.assertNotIn('steers', self.detail(self.cid)['messages'][0])
 
-    def test_a_lost_answer_keeps_nothing_and_the_same_try_works_later(self):
+    def lost(self, key):
+        """The text arrives and the answer of Hermes does not."""
+        native = self.native.request
+
+        def request(*args, **kwargs):
+            native(*args, **kwargs)
+            raise BrokerError('native_office_unavailable')
+        with patch.object(self.native, 'request', request):
+            self.refused('native_office_unavailable', key=key)
+
+    def test_a_lost_answer_shows_nothing_and_the_same_try_works_later(self):
         self.start()
         key, request = str(uuid4()), self.native.request
         with patch.object(self.native, 'request', Mock(side_effect=BrokerError('native_office_unavailable'))):
             self.refused('native_office_unavailable', key=key)
+        self.refused('idempotency_conflict', 'Outro texto.', key)
         self.assertNotIn('steers', self.detail(self.cid)['messages'][0])
         self.native.request = request
         self.steer(key=key)
         self.assertEqual(self.native.steers, ['Mais curto.'])
+        self.assertEqual(len(self.detail(self.cid)['messages'][0]['steers']), 1)
+        # Only one arrived: the first answer is found all the same.
+        self.history(row('assistant', 'Primeira.'), row('user', 'Mais curto.'), row('assistant', 'Fim.'))
+        self.native.complete('Fim.')
+        self.office.tick()
+        self.assertEqual(self.said(), [('assistant', 'Primeira.'), ('user', 'Mais curto.'), ('assistant', 'Fim.')])
+
+    def test_guidance_that_arrived_without_an_answer_does_not_lose_the_first_reply(self):
+        for again, text in ((False, 'Mais curto.'), (True, 'Mais curto.\nMais curto.')):
+            with self.subTest(again=again):
+                self.start()
+                self.steer('Use a tabela.')
+                key = str(uuid4())
+                self.lost(key)
+                if again:
+                    self.steer(key=key)
+                self.history(row('user', MARK % 'Use a tabela.'), row('assistant', 'Primeira.'), row('user', text), row('assistant', 'Fim.'))
+                self.native.complete('Fim.')
+                self.office.tick()
+                self.assertEqual(self.said(), [('assistant', 'Primeira.'), ('user', text), ('assistant', 'Fim.')])
+                self.assertEqual([s['text'] for s in self.detail(self.cid)['messages'][0]['steers']], ['Use a tabela.'])
+
+    def test_guidance_that_never_arrived_does_not_hide_what_came_before(self):
+        self.start()
+        self.steer('Use a tabela.')
+        with patch.object(self.native, 'request', Mock(side_effect=BrokerError('native_office_unavailable'))):
+            self.refused('native_office_unavailable', 'Perdida.')
+        self.steer('Obrigado.')
+        self.history(row('assistant', 'Primeira.'), row('user', 'Use a tabela.'), row('assistant', 'Segunda.'), row('user', 'Obrigado.'), row('assistant', 'De nada.'))
+        self.native.complete('De nada.')
+        self.office.tick()
+        self.assertEqual([text for _role, text in self.said()], ['Primeira.', 'Use a tabela.', 'Segunda.', 'Obrigado.', 'De nada.'])
+
+    def test_a_refusal_after_a_lost_answer_keeps_the_doubt(self):
+        self.start()
+        key = str(uuid4())
+        self.lost(key)
+        with patch.object(self.native, 'request', Mock(side_effect=BrokerError('native_office_rejected', 409))):
+            self.refused('office_steer_refused', key=key)
+            self.refused('office_steer_refused', 'Nunca chegou.')
+        rows = self.office.db.execute('SELECT text,state,tries FROM office_run_steers').fetchall()
+        self.assertEqual([tuple(item) for item in rows], [('Mais curto.', 'sending', 1)])
+
+    def test_an_archived_agent_and_the_panel_assistant_take_no_guidance(self):
+        self.start()
+        bindings = self.office.bindings
+        with patch.object(self.office, 'bindings', {pair: () for pair in bindings}):
+            self.refused('profile_archived')
+        self.office.db.execute("UPDATE office_conversations SET purpose='panel_assistant' WHERE id=?", (self.cid,))
+        self.refused('invalid_change')
+        self.assertEqual(self.native.steers, [])
 
     def test_who_and_what_may_guide(self):
         self.start()
@@ -127,7 +189,7 @@ class SteeringTests(unittest.TestCase):
         self.native.complete('De nada.')
         self.office.tick()
         self.assertEqual([text if role == 'user' else (role, text) for role, text in self.said()], [
-            ('assistant', self.office.live.presentable('Primeira resposta em /srv/x/nota.md')), 'Mais curto.\nE em tópicos.',
+            ('assistant', 'Primeira resposta em /srv/x/nota.md'), 'Mais curto.\nE em tópicos.',
             ('assistant', 'Segunda.'), 'Obrigado.', ('assistant', 'De nada.')])
         messages = self.detail(self.cid)['messages']
         self.assertEqual([s['text'] for s in messages[0]['steers']], ['Use a tabela.'])
@@ -209,6 +271,45 @@ class SteeredWorkTests(unittest.TestCase):
     authority = work_fixture.ChatWorkTests.authority
     create = work_fixture.ChatWorkTests.create
     count = work_fixture.ChatWorkTests.count
+
+    def thanked(self, first, last='De nada.', status='completed'):
+        cid = self.create()
+        self.office.tick()
+        run = self.office.db.execute('SELECT * FROM office_runs WHERE conversation=?', (cid,)).fetchone()
+        self.request('office_steer', run_id=run['id'], body={'message': 'Obrigado.', 'idempotency_key': str(uuid4())})
+        self.native.histories = {run['native_session']: [row('user', 'Cadastre'), row('assistant', first), row('user', 'Obrigado.'), row('assistant', last)]}
+        if status == 'completed':
+            self.native.complete(last)
+        else:
+            self.native.runs[self.office.db.execute('SELECT native_run FROM office_runs WHERE id=?', (run['id'],)).fetchone()[0]].update(status=status, output='')
+        self.office.tick()
+        detail = self.detail(cid)
+        self.assertNotIn('```', json.dumps([detail['messages'], detail['runs']]))
+        return detail, [m['text'] for m in detail['messages'][1:]]
+
+    def test_the_delivery_is_the_answer_with_the_work_and_not_the_thank_you(self):
+        detail, texts = self.thanked(work_fixture.action('run_now', prose='RELATÓRIO COMPLETO'))
+        self.assertEqual(texts, ['RELATÓRIO COMPLETO', 'Obrigado.', 'De nada.'])
+        card = detail['work_actions'][0]
+        self.assertEqual((card['state'], card['item']['outcome']), ('completed', 'RELATÓRIO COMPLETO'))
+        deliveries = self.request('office_work_deliveries_list', work_id=card['work_id'])['deliveries']
+        self.assertEqual([item['text'] for item in deliveries], ['RELATÓRIO COMPLETO'])
+        # Screens that show the result of a run find it among the messages, and do not repeat it.
+        self.assertIn(detail['runs'][0]['output'], texts)
+
+    def test_work_that_was_not_recorded_says_so(self):
+        one, two = (work_fixture.action(prose=name, title=name, assignee_profile_id=None, assignee_user_id=USER_B) for name in ('UM', 'DOIS'))
+        detail, texts = self.thanked(one, two)
+        self.assertEqual(texts, ['UM\n\n' + office_steering.NOT_RECORDED, 'Obrigado.', 'DOIS'])
+        self.assertEqual([card['item']['title'] for card in detail['work_actions']], ['DOIS'])
+        detail, texts = self.thanked(one, status='cancelled')
+        self.assertEqual((texts[0], detail['work_actions']), ('UM\n\n' + office_steering.NOT_RECORDED, []))
+
+    def test_a_proposal_and_the_text_after_it_are_kept(self):
+        first = 'Proposta:\n```work-task\n' + json.dumps(work_fixture.draft()) + '\n```\nConfira o prazo.'
+        detail, texts = self.thanked(first)
+        self.assertIsNotNone(detail['work_proposal'])
+        self.assertEqual((texts[0].startswith('Proposta:'), texts[0].endswith('Confira o prazo.'), texts[1:]), (True, True, ['Obrigado.', 'De nada.']))
 
     def test_a_task_asked_for_in_the_first_answer_is_created(self):
         cid = self.create()

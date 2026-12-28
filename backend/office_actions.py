@@ -1599,6 +1599,9 @@ class OfficeActions:
     def _finish(self, run, status, output, runtime=None, *, chain=(), error=None, earlier=()):
         now = time.time()
         public_output = self.media.public_text(output)
+        # Answers given before late guidance are kept as the last one is.
+        earlier = [{**turn, 'answer': self.media.public_text(clean(turn['answer']))[:MAX_WORK_OUTPUT + 1]} for turn in earlier]
+        delivered = self.steering.delivered(public_output, earlier) if status == 'completed' else public_output
         self.db.execute('BEGIN IMMEDIATE')
         try:
             if chain:
@@ -1607,15 +1610,13 @@ class OfficeActions:
             message_id = message['id'] if message else str(uuid4())
             if status == 'completed':
                 self.media.capture_outputs(run, message_id)
-            self.db.execute('UPDATE office_runs SET status=?,output=?,approval=NULL,error=?,updated=? WHERE id=?', (status, public_output, error, now, run['id']))
+            self.db.execute('UPDATE office_runs SET status=?,output=?,approval=NULL,error=?,updated=? WHERE id=?', (status, delivered, error, now, run['id']))
             if status == 'completed':
                 conversation = self.db.execute('SELECT * FROM office_conversations WHERE id=?', (run['conversation'],)).fetchone()
-                # An answer given before the guidance may be the one that asked to create work.
-                self.chat_work.finish(run, conversation, next((text for text in (public_output, *(self.media.public_text(clean(turn['answer'])) for turn in earlier))
-                                                               if ACTION_START.search(text)), public_output))
+                self.chat_work.finish(run, conversation, delivered)
                 if conversation['kind'] == CHANNEL:
                     self.channels.finish(run, public_output, len(self.media.for_message(message_id)))
-            self.steering.finish(run, earlier, now)
+            self.steering.finish(run, earlier, delivered, now)
             if public_output or self.media.for_message(message_id):
                 self.db.execute('INSERT OR IGNORE INTO office_messages VALUES(?,?,?,?,?,?,?)',
                                 (message_id, run['conversation'], 'assistant', run['profile'], public_output, now, run['id']))

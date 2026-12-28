@@ -613,6 +613,7 @@ test('while the agent works, the same field guides it, and stopping is there whe
  ui.feeds.at(-1).line({run_id:'r1',status:'running',ended:false,seconds:6,steps:[{seq:1,act:'steer'}],text:''});assert.match(ui.one('.cv-steps').textContent||(ui.one('.cv-work-line').click(),ui.one('.cv-steps').textContent),/Recebeu sua orientação/);
  // A decision on hold comes first, and so does a stop on its way.
  for(const more of [{status:'waiting_for_approval',approval:{request_id:'p',description:'Posso?'}},{status:'stopping'}]){ui.busy.runs=[{...run,...more}];ui.one('[data-oa="reload"]').click();await settle();write('Mais');assert.equal(send().disabled,true);assert.doesNotMatch(box().placeholder,/Oriente/);}
+ ui.busy.runs=[run];ui.busy.purpose='panel_assistant';ui.one('[data-oa="reload"]').click();await settle();assert.doesNotMatch(box().placeholder,/Oriente/,'the floating assistant has its own screen');delete ui.busy.purpose;
  // It ended with something written: the same text is now an ordinary message.
  Object.assign(ui.busy,{status:'completed',runs:[{...run,status:'completed'}]});ui.one('[data-oa="reload"]').click();await settle();
  assert.equal(box().value,'Mais');assert.equal(send().disabled,false);assert.equal(send().getAttribute('aria-label'),'Enviar mensagem');enter();await settle();assert.equal(ui.calls.at(-1)[0],'message');ui.close();
