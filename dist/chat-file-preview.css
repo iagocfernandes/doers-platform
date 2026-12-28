@@ -125,7 +125,14 @@ body:has(.cv-grip.is-held){cursor:col-resize;-webkit-user-select:none;user-selec
 /* The Office keeps its own window: half and half, or one at a time. */
 .oa-hub:not(.oa-page).is-file-focused .oa-conversation-work{grid-template-columns:minmax(0,1fr)!important}
 .oa-hub:not(.oa-page).is-file-focused .oa-thread{display:none}
-@media(max-width:1100px){.oa-hub:not(.oa-page).has-file-document .oa-conversation-work{grid-template-columns:minmax(0,1fr)!important}.oa-hub:not(.oa-page).has-file-document .oa-thread{display:none}}
+.oa-hub:not(.oa-page) .oa-main{container:talk/inline-size}
+.oa-hub:not(.oa-page) .cv-grip{display:none}
+/* The floating button of the assistant would sit on the buttons of the file. */
+body:has(.oa-hub:not(.oa-page).has-file-document) .pa-launcher{visibility:hidden}
+@container talk (max-width:719px){
+  .oa-hub:not(.oa-page).has-file-document .oa-conversation-work:has(>.oa-file-document){grid-template-columns:minmax(0,1fr)}
+  .oa-hub:not(.oa-page).has-file-document :is(.oa-thread,.oa-file-expand){display:none}
+}
 @media(hover:hover){
   .is-card>button:not([aria-pressed="true"]):hover,:is(.oa-file-tabs button:not([aria-selected="true"]),.fv-sheets button:not([aria-pressed="true"])):hover{background:var(--cv-hover)}
   .oa-file-ask:hover{background:var(--cv-sel)}
