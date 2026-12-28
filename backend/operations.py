@@ -185,6 +185,7 @@ class BrokerError(SourceError):
             'media_checksum_mismatch': 'O arquivo chegou incompleto ou foi alterado. Envie novamente.',
             'media_already_attached': 'Este anexo já pertence a uma mensagem. Selecione o arquivo novamente para outro envio.',
             'office_busy': 'Aguarde a execução atual terminar. Um dos perfis ainda está ocupado.',
+            'office_steer_refused': 'O agente não pode receber orientação agora. Seu texto continua aqui: tente de novo em instantes ou envie quando ele terminar.',
             'office_result_stale': 'O resultado da reunião mudou. Atualize antes de marcar como revisado.',
             'office_round_stale': 'A rodada da reunião mudou ou ainda está em execução. Atualize antes de encerrar.',
             'office_limit': 'O Office atingiu o limite de conversas ou execuções simultâneas.',

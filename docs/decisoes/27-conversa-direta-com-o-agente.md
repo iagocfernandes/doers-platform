@@ -6,9 +6,9 @@
 
 | | Entrega | Situação |
 | --- | --- | --- |
-| 1 | Resposta aparecendo enquanto é escrita e passos claros do trabalho | Publicada no painel de teste em 28/12/2026; falta provar com um agente real |
-| 2 | Escolher o esforço | Implementada; falta provar com um agente real |
-| 2b | Orientar o agente durante o trabalho | Planejada |
+| 1 | Resposta aparecendo enquanto é escrita e passos claros do trabalho | Publicada no painel de teste em 28/12/2026 e usada pelo titular com o Steve |
+| 2 | Escolher o esforço | Publicada em 28/12/2026 e aprovada pelo titular com o Steve |
+| 2b | Orientar o agente durante o trabalho | Implementada e provada com o Hermes real e um modelo de teste; falta publicar e provar com o Steve |
 | 3 | Painel de arquivos e código | Planejada |
 | 4 | Continuar em outra conversa | Planejada |
 
@@ -25,6 +25,18 @@ O esforço é uma lista igual à do Claude, por pedido do titular: Baixo, Médio
 - Com pouco espaço ao lado do menu lateral, a lista de esforço abre no lugar da de modelos, como no celular.
 - O nível fica preso a cada mensagem enviada: uma nova tentativa da mesma mensagem não muda de nível.
 
+## Orientar durante o trabalho
+
+- Enquanto o agente trabalha, o campo de mensagem vira "Oriente Steve enquanto trabalha". Vazio, o botão para a execução; com texto, envia a orientação.
+- A orientação aparece antes da resposta, com "Orientação enviada durante o trabalho". Quando o Hermes a aceita, os passos mostram "Recebeu sua orientação".
+- Usa o recurso nativo do Hermes (`/v1/runs/{id}/steer`), igual na versão em uso (0.23.1) e na 1.0.8.
+- **Se chega entre dois passos,** o agente a lê junto com o resultado do próximo passo e segue no mesmo trabalho.
+- **Se chega com a resposta já a caminho,** o próprio Hermes a responde em seguida, na mesma execução. O painel guarda as duas respostas, com a orientação entre elas. O Hermes só informa a última, então a primeira é lida do histórico da sessão. Se esse histórico não responder em 8 segundos, fica só a última.
+- **Parar depois de orientar:** na 0.23.1 o Hermes para a resposta e ainda começa a responder à orientação. O painel repete o pedido de parar até ele encerrar. A 1.0.8 já corrige isso.
+- Se o agente não puder receber (acabou de terminar, espera uma autorização ou está parando), o texto continua no campo.
+- Só texto: arquivos esperam a próxima mensagem. Até 20 orientações por resposta.
+- Vale na conversa com um agente. Canais ficam como estão.
+
 ## Como fica a conversa
 
 - A mensagem da pessoa fica à direita. A resposta ocupa toda a largura de leitura, sem moldura.
@@ -39,7 +51,7 @@ O esforço é uma lista igual à do Claude, por pedido do titular: Baixo, Médio
 | --- | --- |
 | Quem vê os passos e o texto ao vivo | Só quem criou a conversa, conferido a cada leitura. Canais continuam só com o rótulo geral |
 | Arquivos | Só as duas últimas partes do caminho, nunca o caminho do servidor |
-| Comandos | Só a primeira linha, sem o caminho do servidor. Se o programa fala com um serviço (`curl`, `ssh`, `mysql` e outros) ou o comando parece levar senha, chave ou token, aparece só o nome do programa |
+| Comandos | Só a primeira linha, sem o caminho do servidor. Se o comando é longo demais para conferir inteiro, se o programa fala com um serviço (`curl`, `ssh`, `mysql` e outros) ou o comando parece levar senha, chave ou token, aparece só o nome do programa |
 | Endereços | Sem o que vem depois de `?` ou `#`. Se o caminho parece uma chave ou é de webhook, só o domínio |
 | Ferramentas conectadas (Notion, Gmail e outras) | Só o nome da ferramenta, nunca o conteúdo da consulta |
 | O que parece senha, chave ou token nos outros passos | O detalhe não é mostrado |
@@ -58,6 +70,6 @@ Quem perde o acesso à empresa com a conversa aberta deixa de receber em até 45
 
 ## O que precisa ser provado
 
-- Um agente real escrevendo no painel de teste, passando pelo endereço público.
+- Orientar o Steve no meio de uma tarefa, entre dois passos e com a resposta já a caminho.
 - Interromper uma resposta real no meio.
 - Uma tarefa longa, com dezenas de passos.

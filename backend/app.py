@@ -1095,6 +1095,10 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
     async def office_stop(agent_id: str, run_id: str, request: Request, organization_id: Optional[str] = None):
         return await office_write('office_stop', agent_id, request, organization_id, run_id=run_id)
 
+    @app.post('/api/agents/{agent_id}/office/runs/{run_id}/steer')
+    async def office_steer(agent_id: str, run_id: str, request: Request, organization_id: Optional[str] = None):
+        return await office_write('office_steer', agent_id, request, organization_id, run_id=run_id)
+
     @app.post('/api/agents/{agent_id}/office/runs/{run_id}/approval')
     async def office_approval(agent_id: str, run_id: str, request: Request, organization_id: Optional[str] = None):
         return await office_write('office_approval', agent_id, request, organization_id, run_id=run_id)

@@ -105,6 +105,8 @@ class LiveTests(unittest.TestCase):
         for address, expected in (('https://hooks.slack.com/services/T0/B0/xYz9', 'https://hooks.slack.com'), ('file:///srv/a/b', ''),
                                   ('https://a.com/d/1AbCdEfGhIjKlMnOpQrStUvWx/edit', 'https://a.com'), ('https://u:SENHA@a.com/b', 'https://a.com/b')):
             self.assertEqual(detail_of('fetch', 'web_extract', address), expected)
+        secret = 'aB3dE5fG7hJ9kL1m'
+        self.assertEqual(detail_of('run', 'terminal', 'A=' + 'x' * 980 + ' node envia.js ' + secret), 'node')
         self.assertEqual(detail_of('find', 'search_files', 'AIzaSyA1b2C3d4E5f6G7h8I9'), '')
         self.assertEqual(detail_of('code', 'execute_code', 'x = 1'), '')
         self.assertEqual(detail_of('delegate', 'delegate_task', 'Entrar no painel com a senha X'), '')

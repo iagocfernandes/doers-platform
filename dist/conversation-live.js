@@ -23,6 +23,7 @@ export function lasting(seconds){const s=Math.max(0,Math.round(Number(seconds)||
 export function grouped(steps){const out=[];for(const step of steps){const last=out.at(-1);if(last&&step.state&&step.act===last.act&&step.state===last.state&&(step.detail||'')===(last.detail||'')&&step.state!=='running')last.times++;else out.push({...step,times:1});}return out;}
 function stepMarkup(step){
  if(step.act==='gap')return `<li class="is-gap"><p>Alguns passos anteriores não ficaram guardados.</p></li>`;
+ if(step.act==='steer')return `<li class="is-note">${icon('check')}<p>Recebeu sua orientação</p></li>`;
  if(!step.state)return `<li class="is-${step.act==='thought'?'thought':'note'}">${icon(step.act==='thought'?'spark':'chat')}<p>${step.act==='thought'?'<span class="oa-sr-only">Pensou: </span>':''}${esc(step.text||'')}</p></li>`;
  const [glyph,,,mono]=actOf(step),end=step.state==='failed'?'<i class="is-bad">Não funcionou</i>':step.state==='stopped'?'<i>Interrompido</i>':step.seconds>=1?`<i>${lasting(step.seconds)}</i>`:'';
  return `<li class="is-${esc(step.state)}">${icon(glyph)}<div><b>${esc(said(step,step.state==='running'))}</b>${step.detail?`<${mono?'code':'span'} title="${esc(step.detail)}">${esc(step.detail)}</${mono?'code':'span'}>`:''}${step.times>1?`<em>${step.times} vezes</em>`:''}${end}</div></li>`;

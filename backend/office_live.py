@@ -39,7 +39,7 @@ OLD_LABELS = {'Pesquisando fontes públicas': 'search', 'Consultando uma fonte p
 FILES = frozenset(('read', 'write', 'edit'))
 # Private addresses of the server say nothing to who reads and tell too much.
 SERVER_PATH = re.compile(r'(?<![\w./])/(?:[^\s/\'"`;|&<>()]+/)+')
-SERVER_ROOT = re.compile(r'(?<![\w./])(?:file://)?/(?:srv|home|root|opt|var|etc|tmp|private|Users)/(?:[^\s/\'"`;|&<>()]+/)*')
+SERVER_ROOT = re.compile(r'(?<![\w./])(?:file://)?/(?:srv|mnt|workspace|home|root|opt|var|etc|tmp|private|Users)/(?:[^\s/\'"`;|&<>()]+/)*')
 ADDRESS = re.compile(r'\b([a-z][a-z0-9+.-]{0,20})://([^\s\'"`<>|;)]*)', re.IGNORECASE)
 # These talk to a service or print what they receive: a password fits anywhere, so only the name shows.
 RISKY = re.compile(r'(?<![\w./-])(?:[\w./-]*/)?(curl|wget|https?|httpie|ssh|sshpass|scp|sftp|rsync|ftp|mysql\w*|mariadb\w*|psql|pg_\w+|mongo\w*|redis-cli|'
@@ -89,15 +89,18 @@ def address_of(value):
     return short(f'{match[1].lower()}://{host}' + (f'/{way}' if way and not keyish(way) and not re.search(r'webhook|hooks?\b', host + '/' + way) else ''))
 
 
-def command_of(value):
-    """The first line of a command, or just its name when the rest could carry a secret."""
+def command_of(value, cut=False):
+    """The first line of a command, or just its name when the rest could carry a secret.
+
+    A command cut in the middle may show half a secret, which no longer looks like one.
+    """
     lines = [line.strip() for line in value.strip().splitlines() if line.strip()]
     if not lines:
         return ''
     line = ASSIGNMENT.sub('', lines[0])
     risky, words = RISKY.search(line), line.split()
     name = words[0].rpartition('/')[2] if words else ''
-    if risky or SECRET_NAME.search(line) or INLINE.search(line) or keyish(line) or not short(line):
+    if cut or risky or SECRET_NAME.search(line) or INLINE.search(line) or keyish(line) or not short(line):
         name = risky[1] if risky else name
         return name if re.fullmatch(r'[a-z][a-z0-9_. -]{0,30}', name) and not keyish(name) else ''
     line = ADDRESS.sub(lambda found: address_of(found[0]) or found[2].rpartition('/')[2], line)
@@ -111,13 +114,14 @@ def detail_of(act, tool, preview):
         return re.sub(r'^mcp[ _]+', '', re.sub(r'[_.:]+', ' ', name)).strip()
     if act in ('plan', 'memory', 'tools', 'code') or not isinstance(preview, str):
         return ''
-    preview = preview.strip()[:MAX_PREVIEW]
+    preview = preview.strip()
+    cut, preview = len(preview) > MAX_PREVIEW, preview[:MAX_PREVIEW]
     if act == 'browse' and tool != 'browser_navigate':
         return ''
     if act in ('browse', 'fetch'):
         return address_of(preview)
     if act == 'run':
-        return command_of(preview)
+        return command_of(preview, cut)
     if keyish(preview):
         return ''
     if act in FILES:
@@ -174,6 +178,8 @@ class OfficeLive:
             self._detail(run, seq, act, detail_of(act, event.get('tool'), event.get('preview')))
         elif name == 'tool.completed':
             self._detail(run, seq, act_of(event.get('tool')), '', seconds_of(event.get('duration')))
+        elif name == 'run.steered':
+            self._detail(run, seq, 'steer', '')
         state = self.texts.get(run['id'])
         if state is None or seq <= state['seq']:
             return False
@@ -191,7 +197,7 @@ class OfficeLive:
                 self._remark(run, at, 'note', text)
         elif name == 'reasoning.available' and isinstance(event.get('text'), str) and state['shown']:
             self._remark(run, seq, 'thought', event['text'])
-        elif name.startswith(('run.', 'approval.')) and name != 'run.queued':
+        elif name.startswith(('run.', 'approval.')) and name not in ('run.queued', 'run.steered'):
             state['ended'] = state['ended'] or name.startswith('run.')
             return True
         return False
@@ -201,11 +207,11 @@ class OfficeLive:
             self.db.execute('INSERT OR IGNORE INTO office_run_step_details VALUES(?,?,?,?,?)', (run['id'], seq, act, detail, seconds))
 
     def _remark(self, run, seq, act, text):
-        text = SERVER_ROOT.sub('', self._presentable(text[:MAX_TEXT * 2]))[:MAX_NOTE]
+        text = SERVER_ROOT.sub('', self.presentable(text[:MAX_TEXT * 2]))[:MAX_NOTE]
         if text:
             self._detail(run, seq, act, text)
 
-    def _presentable(self, text):
+    def presentable(self, text):
         block = PROTOCOL.search(text)
         text = text[:block.start()] if block else text
         return clean(self.office.media.public_text(text)).strip()
@@ -229,7 +235,7 @@ class OfficeLive:
         rows = self.db.execute('''SELECT * FROM (
               SELECT a.seq,a.kind,a.label,a.tool_call_id AS call,d.act,d.detail,d.seconds FROM office_run_activity a
               LEFT JOIN office_run_step_details d ON d.run=a.run AND d.seq=a.seq WHERE a.run=:run
-              UNION ALL SELECT seq,act,'',NULL,act,detail,NULL FROM office_run_step_details WHERE run=:run AND act IN ('note','thought'))
+              UNION ALL SELECT seq,act,'',NULL,act,detail,NULL FROM office_run_step_details WHERE run=:run AND act IN ('note','thought','steer'))
             ORDER BY seq DESC LIMIT :limit''', {'run': run['id'], 'limit': MAX_STEPS * 2}).fetchall()[::-1]
         steps, waiting = [], {}
         for row in rows:
@@ -248,8 +254,8 @@ class OfficeLive:
                         step['seconds'] = row['seconds']
             elif row['kind'] in ('note', 'thought'):
                 steps.append({'seq': row['seq'], 'act': row['kind'], 'text': row['detail']})
-            elif row['kind'] == 'gap':
-                steps.append({'seq': row['seq'], 'act': 'gap'})
+            elif row['kind'] in ('gap', 'steer'):
+                steps.append({'seq': row['seq'], 'act': row['kind']})
         if run['status'] in ('completed', 'failed', 'cancelled', 'interrupted'):
             for step in steps:
                 if step.get('state') == 'running':
@@ -264,7 +270,7 @@ class OfficeLive:
         if not state['ended']:
             # A word still being written could be the first half of a key: wait for its end.
             text = text[:max(text.rfind(' '), text.rfind('\n')) + 1]
-        return SERVER_ROOT.sub('', self._presentable(text))[:MAX_TEXT]
+        return SERVER_ROOT.sub('', self.presentable(text))[:MAX_TEXT]
 
     def request(self, context, conversation_id, run_id):
         conversation = self.office._owned(context, conversation_id)
