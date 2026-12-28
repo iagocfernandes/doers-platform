@@ -46,7 +46,9 @@ class DoersPluginTests(unittest.TestCase):
                 except OSError:
                     return
                 with stream, stream.makefile('rb') as lines:
-                    self.asked.append(json.loads(lines.readline()))
+                    if not (line := lines.readline()):
+                        continue
+                    self.asked.append(json.loads(line))
                     stream.sendall(self.answer if isinstance(self.answer, bytes) else json.dumps(self.answer).encode() + b'\n')
         Thread(target=serve, daemon=True).start()
         self.session, self.event, self.child = {}, None, False
@@ -100,6 +102,35 @@ class DoersPluginTests(unittest.TestCase):
         for platform in ('', 'cli', 'slack', 'telegram', 'cron'):
             self.session = {'HERMES_SESSION_PLATFORM': platform}
             self.assertRefused(OFFICE)
+
+    def test_the_workspace_goes_to_the_panel_with_the_native_identity(self):
+        self.session = {'HERMES_SESSION_PLATFORM': 'api_server', 'HERMES_SESSION_PROFILE': 'agent-1'}
+        ask = lambda session=OFFICE, **args: json.loads(self.panel.workspace(args, session_id=session, task_id=None))  # noqa: E731
+        self.answer = {'data': {'criado': 'Guia'}}
+        page = {'titulo': 'Guia', 'texto': 'ação ' * 3200}
+        self.assertEqual(ask(acao='criar_pagina', parametros=page, profile_id='default'), {'criado': 'Guia'})
+        ask()
+        base = dict(operation='workspace_tool', organization_id=None, agent_id=None, session_id=OFFICE, profile_id='agent-1')
+        self.assertEqual(self.asked, [base | dict(action='criar_pagina', arguments=page), base | dict(action=None, arguments={})])
+        # Uma ação que este plugin não conhece também segue: quem responde é o serviço.
+        ask(acao='acao_futura')
+        self.assertEqual(self.asked[-1]['action'], 'acao_futura')
+        self.assertIn('grande demais', ask(acao='criar_pagina', parametros={'texto': 'x' * 400000})['erro'])
+        self.answer = {'error': {'code': 'interno-secreto'}}
+        self.assertEqual(ask(), {'erro': plugin.WORKSPACE_UNAVAILABLE})
+        self.answer = {'error': {'code': 'broker_unavailable'}}
+        self.assertEqual(ask(), {'erro': plugin.AGAIN})
+        self.answer = b''  # O painel reiniciou no meio do pedido.
+        self.assertEqual(ask(), {'erro': plugin.AGAIN})
+        for step, error, said in (('connect', TimeoutError, plugin.AGAIN), ('sendall', BrokenPipeError, plugin.AGAIN),
+                                  ('connect', ConnectionRefusedError, plugin.WORKSPACE_UNAVAILABLE)):
+            with self.subTest(step=step, error=error), patch.object(plugin.socket.socket, step, side_effect=error):
+                self.assertEqual(ask(), {'erro': said})
+        known = len(self.asked)
+        self.assertEqual(ask('outra'), {'erro': plugin.WORKSPACE_UNAVAILABLE})
+        self.session = {'HERMES_SESSION_PLATFORM': 'whatsapp'}
+        self.assertEqual(ask(), {'erro': plugin.WORKSPACE_UNAVAILABLE})
+        self.assertEqual(len(self.asked), known)
 
     def test_service_errors_are_translated_without_details(self):
         self.session = {'HERMES_SESSION_PLATFORM': 'api_server'}
@@ -185,11 +216,11 @@ class DoersPluginTests(unittest.TestCase):
         for context, scoped in ((Context(), None), (ScopedContext(), plugin.PLATFORMS)):
             plugin.register(context)
             self.assertEqual([(t['name'], t['toolset'], t.get('default_platforms')) for t in context.tools],
-                             [(plugin.NAME, plugin.TOOLSET, scoped)])
+                             [(plugin.NAME, plugin.TOOLSET, scoped), (plugin.WORKSPACE, plugin.TOOLSET, scoped)])
             self.assertEqual(context.hooks, ['pre_gateway_dispatch', 'on_session_end'])
         self.assertTrue(plugin.available())
         with patch.dict('os.environ', clear=True):
-            self.assertFalse(plugin.available())
+            self.assertFalse(plugin.available() or plugin.panel_available())
 
 
 if __name__ == '__main__':

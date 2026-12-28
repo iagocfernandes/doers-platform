@@ -11,8 +11,9 @@ export const workHash=(kind,id)=>`#work/${PLACE[kind]}/${id}`;
 export const workLink=(kind,id)=>location.origin+location.pathname+workHash(kind,id);
 export const refOf=(kind,id)=>kind+':'+id;
 export const splitRef=ref=>{const at=ref.indexOf(':');return {kind:ref.slice(0,at),id:ref.slice(at+1)};};
-/** The item an address of this panel opens. Another panel's address, or a file inside a page, is only a link. */
+/** The item an address of this panel opens. Agents write only the end of it, as they do not know where the panel is. Another panel's address, or a file inside a page, is only a link. */
 export function workRef(value){
+ const own=ADDRESS.exec(String(value).trim());if(own)return refOf(KIND[own[1]],own[2]);
  const here=globalThis.location;if(!here)return '';
  let url;try{url=new URL(String(value).trim());}catch{return '';}
  const found=url.origin===here.origin&&(url.pathname===here.pathname||url.pathname==='/')?ADDRESS.exec(url.hash):null;
@@ -35,7 +36,7 @@ export function workAnchor(ref,label=''){
  const {kind,id}=splitRef(ref),named=label&&!workRef(label);
  return `<a class="oa-link wc-link" data-work-ref="${esc(ref)}"${named?' data-named':''} href="${workHash(kind,id)}">${esc(named?label:placeText(kind))}</a>`;
 }
-const SOLE=/^\s*(?:\[([^[\]\n]+)\]\((https?:\/\/[^\s()<>]+)\)|<?(https?:\/\/[^\s<>]+?)>?)\s*$/i;
+const SOLE=/^\s*(?:\[([^[\]\n]+)\]\(((?:https?:\/\/|#work\/)[^\s()<>]+)\)|<?((?:https?:\/\/|#work\/)[^\s<>]+?)>?)\s*$/i;
 /** A link alone in its line becomes a card. Anything else stays as text. */
 export function cardLine(line){
  const found=SOLE.exec(line);if(!found)return '';

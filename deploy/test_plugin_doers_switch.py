@@ -185,6 +185,79 @@ class SwitchTest(unittest.TestCase):
             self.sut.install()
         self.assertEqual(self.files(), self.before)
 
+    def older(self):
+        """Todos os agentes com uma versão anterior do plugin, com um arquivo que a nova não tem."""
+        self.sut.install()
+        for home in self.sut.homes().values():
+            self.write(home / 'plugins/doers-painel/__init__.py', 'versao = 1\n')
+            self.write(home / 'plugins/doers-painel/extra/antigo.txt', 'x')
+        return self.files()
+
+    def test_interrupted_swap_leaves_nothing_where_hermes_looks_for_plugins(self):
+        self.older()
+        rename, calls = switch.Path.rename, []
+
+        def stop(path, target):
+            calls.append(path)
+            if len(calls) == 2:
+                raise KeyboardInterrupt
+            return rename(path, target)
+        with mock.patch.object(switch.Path, 'rename', stop), self.assertRaises(KeyboardInterrupt):
+            self.sut.swap(self.sut.homes(), self.sut.files)
+        left = [name for name in self.files() if switch.TEMPORARY in name]
+        self.assertTrue(left)
+        self.assertFalse([name for name in left if 'plugins/' + switch.TEMPORARY in name])
+        self.sut.swap(self.sut.homes(), self.sut.files)
+        self.assertFalse([name for name in self.files() if switch.TEMPORARY in name])
+
+    def test_update_changes_only_the_plugin_and_can_be_undone(self):
+        with self.assertRaises(switch.Stop):
+            self.quiet(self.sut.update)  # Ainda não instalado.
+        before = self.older()
+        with self.assertRaises(switch.Stop):
+            self.sut.undo_update()
+        self.sut.update()
+        self.assertEqual(self.sut.state(), 'plugin')
+        after, inside = self.files(), lambda name: 'plugins/doers-painel' in name
+        self.assertEqual({k: v for k, v in after.items() if not inside(k)}, {k: v for k, v in before.items() if not inside(k)})
+        self.assertFalse(any('antigo' in name or switch.TEMPORARY in name for name in after))
+        with self.assertRaises(switch.Stop):
+            self.sut.update()
+        self.sut.undo_update()
+        self.assertEqual(self.files(), before)
+        self.sut.update()
+        self.sut.undo()  # Desinstalar continua valendo depois de atualizar.
+        self.assertEqual(self.files(), self.before)
+
+    def test_update_that_fails_midway_puts_the_old_version_back(self):
+        before, real = self.older(), Path.rename
+        for failing in range(4):
+            count = iter(range(100))
+
+            def fragile(path, target, count=count, failing=failing):
+                if next(count) == failing:
+                    raise OSError('disco cheio')
+                return real(path, target)
+            with self.subTest(failing=failing), mock.patch.object(switch.Path, 'rename', fragile), self.assertRaises(OSError):
+                self.quiet(self.sut.update)
+            self.assertEqual(self.files(), before)
+
+    def test_update_refuses_links_mixed_versions_and_a_running_gateway(self):
+        before = self.older()
+        folder = self.sut.home / 'profiles/agente/plugins/doers-painel'
+        self.write(folder / '__init__.py', 'versao = 0\n')
+        with self.assertRaises(switch.Stop):
+            self.sut.update()
+        self.write(folder / '__init__.py', 'versao = 1\n')
+        (folder / 'atalho').symlink_to(self.sut.home / 'config.yaml')
+        with self.assertRaises(switch.Stop):
+            self.sut.update()
+        (folder / 'atalho').unlink()
+        self.sut.real = True
+        with mock.patch.object(switch.subprocess, 'run', return_value=mock.Mock(stdout='active\n')), self.assertRaises(switch.Stop):
+            self.sut.update()
+        self.assertEqual(self.files(), before)
+
     def test_activation_changes_only_the_list(self):
         for text in (CONFIG, '', 'a: 1\n', 'a: 1', 'plugins:\n  enabled:\n  - um\n'):
             with self.subTest(text=text):

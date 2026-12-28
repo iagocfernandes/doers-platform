@@ -1,4 +1,4 @@
-"""Serve connected read actions only to an active, authenticated Office turn."""
+"""Serve connected read actions and the workspace tool only to an active, authenticated Office turn."""
 from functools import cache, partial
 import json
 import os
@@ -21,7 +21,11 @@ def descriptors():
 
 
 class OfficeConnectedTools:
-    def __init__(self, database, resolve_client, member_access=None):
+    # A consultation may wait for an outside service; the workspace is here and does not wait behind it.
+    side_operations = frozenset(('workspace_tool',))
+
+    def __init__(self, database, resolve_client, member_access=None, workspace=None):
+        self.workspace = workspace
         self.database = Path(database).resolve().as_uri() + '?mode=ro'
         self.resolve_client = resolve_client
         self.member_access = member_access
@@ -45,6 +49,10 @@ class OfficeConnectedTools:
         return rows[0]
 
     def request(self, operation, organization_id, agent_id, *, session_id, profile_id=None, **kwargs):
+        if operation == 'workspace_tool' and self.workspace is not None:
+            if set(kwargs) != {'action', 'arguments'}:
+                raise BrokerError('invalid_change', 400)
+            return self.workspace.request(organization_id, agent_id, session_id=session_id, profile_id=profile_id, **kwargs)
         execute = operation == 'integration_read_execute'
         if (organization_id is not None or agent_id is not None or
                 operation not in ('integration_read_tools', 'integration_read_execute') or
