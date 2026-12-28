@@ -92,13 +92,12 @@ export async function readWord(buffer){
  const styles=new Map(kids(stylePage?.documentElement,'style').map(style=>[attribute(style,'styleId'),style])),pictures=new Map();
  const traits=once(id=>{const style=styles.get(id),list=kid(kid(style,'pPr'),'numPr');return {name:(value(style,'name')||'').toLowerCase(),above:value(style,'basedOn'),number:value(list,'numId'),level:value(list,'ilvl')};});
  const named=(id,deep=0)=>{if(!styles.has(id)||deep>MAX_DEPTH)return '';const {name,above}=traits(id);return /^(heading \d|title|subtitle)$/.test(name)?name:named(above,deep+1);};
- const lists=new Map(kids(listPage?.documentElement,'abstractNum').map(item=>[attribute(item,'abstractNumId'),kids(item,'lvl')])),numbers=new Map(kids(listPage?.documentElement,'num').map(item=>[attribute(item,'numId'),lists.get(value(item,'abstractNumId'))||[]]));
- const shape=once(key=>{const [number,level]=JSON.parse(key);return value((numbers.get(number)||[]).find(item=>attribute(item,'ilvl')===level),'numFmt')||'bullet';});
+ const lists=new Map(kids(listPage?.documentElement,'abstractNum').map(item=>[attribute(item,'abstractNumId'),new Map(kids(item,'lvl').slice(0,9).map(level=>[attribute(level,'ilvl'),value(level,'numFmt')]))])),numbers=new Map(kids(listPage?.documentElement,'num').map(item=>[attribute(item,'numId'),lists.get(value(item,'abstractNumId'))]));
  const listed=paragraph=>{
   const own=kid(kid(paragraph,'pPr'),'numPr'),from=own?{number:value(own,'numId'),level:value(own,'ilvl')}:traits(value(kid(paragraph,'pPr'),'pStyle')),number=from.number;
-  if(!number||number==='0')return null;
+  if(!number||number==='0'||number.length>12)return null;
   const level=Math.min(8,Number(from.level)||0);
-  return {level,tag:['bullet','none'].includes(shape(JSON.stringify([number,String(level)])))?'ul':'ol'};
+  return {level,tag:['bullet','none'].includes(numbers.get(number)?.get(String(level))||'bullet')?'ul':'ol'};
  };
  async function picture(node,alt){
   const link=links.get(attribute(node,'embed')||''),type=PICTURES[(link?.target||'').split('.').pop().toLowerCase()];if(!link||link.outside||!type)return '';

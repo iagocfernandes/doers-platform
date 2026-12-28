@@ -75,7 +75,9 @@ test('what is repeated by reference has a limit too: links, descriptions and sty
  const drawing=`<w:p><w:r><w:drawing><wp:docPr descr="${'d'.repeat(100000)}"/>${'<a:blip r:embed="pic"/>'.repeat(60000)}</w:drawing></w:r></w:p>`;
  const drawn=(await readWord(word(drawing,{links:[['pic','image','media/a.png']],more:{'word/media/a.png':'png'}}))).html;assert.ok(drawn.length>1e5&&drawn.length<3e6,'pictures: '+drawn.length);
  const styled=await readWord(word(p('a','<w:pStyle w:val="Big"/>').repeat(3000),{links:[['s','styles','styles.xml']],more:{'word/styles.xml':`<w:styles ${W}><w:style w:styleId="Big">${'<w:x/>'.repeat(300000)}<w:name w:val="heading 2"/></w:style></w:styles>`}}));
- assert.ok(styled.html.startsWith('<h2>a</h2><h2>'));assert.ok(performance.now()-started<40000);
+ assert.ok(styled.html.startsWith('<h2>a</h2><h2>'));
+ const many=Array.from({length:3000},(_,index)=>index+1),listed=await readWord(word(many.map(id=>p('a',`<w:numPr><w:numId w:val="${id}"/></w:numPr>`)).join(''),{links:[['n','numbering','numbering.xml']],more:{'word/numbering.xml':`<w:numbering ${W}><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl>${'<w:lvl w:ilvl="x"/>'.repeat(200000)}</w:abstractNum>${many.map(id=>`<w:num w:numId="${id}"><w:abstractNumId w:val="1"/></w:num>`).join('')}</w:numbering>`}}));
+ assert.ok(listed.html.startsWith('<ol><li>a</li><li>a'));assert.equal((await readWord(word(p('a',`<w:numPr><w:numId w:val="${'1'.repeat(2e6)}"/></w:numPr>`)))).html,'<p>a</p>');assert.ok(performance.now()-started<40000);
 });
 test('a large sheet opens at its beginning instead of being refused',async()=>{
  const line=row=>`<row r="${row+1}">${Array.from({length:25},(_,column)=>`<c t="s"><v>${row*25+column}</v></c>`).join('')}</row>`,rows=Array.from({length:8000},(_,row)=>line(row)).join('');
