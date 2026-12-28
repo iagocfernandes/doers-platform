@@ -258,7 +258,7 @@ class MarkdownTests(unittest.TestCase):
 
     def test_nothing_written_disappears(self):
         for text, said in (('## Curso de C#', 'Curso de C#'), ('## Fim ##', 'Fim'), ('```rm -rf``` apaga tudo\nfim', 'rm -rf apaga tudo\nfim'),
-                           ('``` isto é texto', '``` isto é texto'), ('|a|b|\n|-|-|\n|1|2|3 extra|', 'a | b | \n1 | 2 | 3 extra'), ('https://x.test/_next_/*a*', 'https://x.test/_next_/*a'),
+                           ('``` isto é texto', '``` isto é texto'), ('|a|b|\n|-|-|\n|1|2|3 extra|', 'a | b\n1 | 2 | 3 extra'), ('use ``x`y`` ok', 'use x`y ok'), ('https://x.test/_next_/*a*', 'https://x.test/_next_/*a'),
                            ('2**10 ou 3**2', '2**10 ou 3**2'), ('__init__ e *.py e *.js', '__init__ e *.py e *.js'), ('**https://x.test/a**, **a *b* c**', 'https://x.test/a, a b c'),
                            ('***a*** **b _c** d_', 'a b _c d_'), ('5 * 3 * 2 ** 2', '5 * 3 * 2 ** 2'), ('~~a **b~~ c**', 'a **b c**')):
             with self.subTest(text=text):
@@ -274,7 +274,7 @@ class MarkdownTests(unittest.TestCase):
         size = 32000
         worst = ['# a' + ' ' * size + 'b', '# a' + ' ' * size + '#', '- a\n' + '\n' * size + '  b', ' ' * size + '|\n' + ' ' * size + '|x', '---' + ' ' * size + 'b', '| ' * (size // 2) + '\n' + '|-' * (size // 2),
                  ' ' * size + '- a', '- [ ]' + ' ' * size, '1.' + ' ' * size, '`' * size, '\\' * size, '#work/pages/' * (size // 12)]
-        worst += [piece * (size // len(piece)) for piece in ('**a ', '~~a ', '*a ', '_a ', '***a ', '[a](', '[a](b(c)', '[', '> ', '- ', ' - a\n', 'a**', '**a** ', '`a', '``a', 'https://', 'a|', '|a\n|-\n', '```\n', '- a\n\n', '- a\n  - b\n')]
+        worst += [piece * (size // len(piece)) for piece in ('**a ', '~~a ', '*a ', '_a ', '***a ', '[a](', '[a](b(c)', '[', '> ', '- ', ' - a\n', 'a**', '**a** ', '`a', '``a', 'https://', 'a|', '|a\n|-\n', '```\n', '``a`b ', '``a`', '- a\n\n', '- a\n  - b\n')]
         start = time.process_time()
         for text in worst:
             from_markdown(text)

@@ -50,7 +50,7 @@ SCHEMA = {
 WORKSPACE_UNAVAILABLE = 'O Espaço de trabalho não está disponível nesta conversa. Ele funciona nas conversas e nos canais do painel da Doers.'
 # Sem resposta, o item pode ter sido criado. O serviço reconhece a mesma chamada no mesmo pedido.
 AGAIN = 'O painel não respondeu a tempo. Repita uma vez exatamente a mesma chamada: ela não cria nada duas vezes. Se falhar de novo, conte à pessoa que pode ter ficado pela metade.'
-WORKSPACE_ERRORS = {'too_large': 'O pedido é grande demais. Divida em partes.', 'timeout': AGAIN, 'broker_unavailable': AGAIN}
+WORKSPACE_ERRORS = {'too_large': 'O pedido é grande demais. Divida em partes.', 'no_answer': AGAIN, 'broker_unavailable': AGAIN}
 WORKSPACE_SCHEMA = {
     'name': WORKSPACE,
     'description': (
@@ -69,6 +69,7 @@ class Refused(Exception):
 
 def _request(path, payload, timeout, limit=MAX_REQUEST):
     """Um pedido e uma resposta, em uma linha de JSON cada, por um socket local."""
+    connected = False
     try:
         frame = json.dumps(payload, separators=(',', ':'), allow_nan=False, ensure_ascii=limit == MAX_REQUEST).encode() + b'\n'
         if len(frame) > limit:
@@ -76,13 +77,17 @@ def _request(path, payload, timeout, limit=MAX_REQUEST):
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
             connection.settimeout(timeout)
             connection.connect(path)
+            connected = True
             connection.sendall(frame)
             with connection.makefile('rb') as response:
                 raw = response.readline(MAX_RESPONSE + 1)
-        value = json.loads(raw) if raw.endswith(b'\n') else None
-    except TimeoutError:
-        raise Refused('timeout') from None
-    except (OSError, ValueError, TypeError, RecursionError):
+        if not raw.endswith(b'\n'):
+            raise Refused('no_answer')
+        value = json.loads(raw)
+    except OSError as error:
+        # Depois de conectar, o serviço pode ter recebido o pedido e feito a sua parte.
+        raise Refused('no_answer' if connected or isinstance(error, TimeoutError) else 'unavailable') from None
+    except (ValueError, TypeError, RecursionError):
         raise Refused('unavailable') from None
     if isinstance(value, dict) and isinstance(value.get('error'), dict):
         raise Refused(str(value['error'].get('code')))

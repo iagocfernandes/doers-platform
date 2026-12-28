@@ -15,7 +15,7 @@ CHECK = re.compile(r'\[([ xX])\] +(\S.*)$')
 DASHES = re.compile(r':?-+:?')
 # Only the short address, the one the cards of this panel have: a complete one may be of another place.
 PAGE = re.compile(r' *(?:\[[^\[\]]+\]\(#work/pages/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\)|#work/pages/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})) *$')
-TOKEN = re.compile(r'\\(?P<plain>[\\`*_~\[\]()#|>+.!-])|(?P<ticks>`{1,3})(?P<code>[^`]+)(?P=ticks)(?!`)'
+TOKEN = re.compile(r'\\(?P<plain>[\\`*_~\[\]()#|>+.!-])|(?P<ticks>`{2,3})(?P<inner>[^`]+(?:`[^`]+)*)(?P=ticks)(?!`)|`(?P<code>[^`]+)`(?!`)'
                    r'|\[(?P<label>[^\[\]]+)\]\((?P<url>[^\s()]+(?:\([^\s()]*\)[^\s()]*)*)\)'
                    r'|(?P<address>https?://[^\s<>]+)|(?P<mark>\*{1,3}|~~|_+)')
 MARKS = {'***': ('bold', 'italic'), '**': ('bold',), '*': ('italic',), '_': ('italic',), '~~': ('strike',)}
@@ -30,8 +30,8 @@ def inline(value):
         position, kind = match.end(), match.lastgroup
         if kind == 'plain':
             pieces.append((match['plain'], ()))
-        elif match['code'] is not None:
-            pieces.append((match['code'], ('code',)))
+        elif code := match['code'] or match['inner']:
+            pieces.append((code, ('code',)))
         elif match['url'] is not None:
             pieces.append((match['label'] if match['label'] == match['url'] else f"{match['label']} ({match['url']})", ()))
         elif match['address'] is not None:
@@ -85,7 +85,7 @@ def cells(line):
 
 def table(rows):
     """One table, or several with the same header when there are more rows than a page accepts in one."""
-    width = min(max(map(len, rows)), MAX_CELLS)
+    width = min(len(rows[0]), MAX_CELLS)  # A longer row keeps what is left over in its last cell.
     rows = [row + [''] * (width - len(row)) if len(row) <= width else [*row[:width - 1], ' | '.join(row[width - 1:])] for row in rows]
     line = lambda row, kind: {'type': 'tableRow', 'content': [{'type': kind, 'content': [paragraph([cell])]} for cell in row]}
     body = rows[1:] or [[''] * width]

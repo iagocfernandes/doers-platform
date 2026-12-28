@@ -46,7 +46,9 @@ class DoersPluginTests(unittest.TestCase):
                 except OSError:
                     return
                 with stream, stream.makefile('rb') as lines:
-                    self.asked.append(json.loads(lines.readline()))
+                    if not (line := lines.readline()):
+                        continue
+                    self.asked.append(json.loads(line))
                     stream.sendall(self.answer if isinstance(self.answer, bytes) else json.dumps(self.answer).encode() + b'\n')
         Thread(target=serve, daemon=True).start()
         self.session, self.event, self.child = {}, None, False
@@ -118,8 +120,12 @@ class DoersPluginTests(unittest.TestCase):
         self.assertEqual(ask(), {'erro': plugin.WORKSPACE_UNAVAILABLE})
         self.answer = {'error': {'code': 'broker_unavailable'}}
         self.assertEqual(ask(), {'erro': plugin.AGAIN})
-        with patch.object(plugin.socket.socket, 'connect', side_effect=TimeoutError):
-            self.assertEqual(ask(), {'erro': plugin.AGAIN})
+        self.answer = b''  # O painel reiniciou no meio do pedido.
+        self.assertEqual(ask(), {'erro': plugin.AGAIN})
+        for step, error, said in (('connect', TimeoutError, plugin.AGAIN), ('sendall', BrokenPipeError, plugin.AGAIN),
+                                  ('connect', ConnectionRefusedError, plugin.WORKSPACE_UNAVAILABLE)):
+            with self.subTest(step=step, error=error), patch.object(plugin.socket.socket, step, side_effect=error):
+                self.assertEqual(ask(), {'erro': said})
         known = len(self.asked)
         self.assertEqual(ask('outra'), {'erro': plugin.WORKSPACE_UNAVAILABLE})
         self.session = {'HERMES_SESSION_PLATFORM': 'whatsapp'}
