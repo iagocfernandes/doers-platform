@@ -339,6 +339,25 @@ test('on a phone a thread over the channel does not mark the channel as read',as
  ui.one('.ch-back').click();await settle();await ui.wake();assert.deepEqual(ui.sent('channel_read')[0].body,{seq:9});
  ui.close();
 });
+test('a topic fills the area and comes back; Esc undoes one thing at a time, and nothing written is lost',async()=>{
+ const ui=await open({route:at(MARKETING,ROOT)}),pane=ui.one('.cv-channel'),wide=()=>pane.classList.contains('is-side-wide');
+ pane.getBoundingClientRect=()=>({width:1100});
+ assert.ok(ui.one('.ch-thread .cv-grip'));const field=ui.write('thread','quase pronto');
+ ui.one('.ch-thread .ch-expand').click();await settle();
+ assert.ok(wide());assert.equal(ui.one('.ch-thread .ch-expand').getAttribute('aria-label'),'Voltar ao lado do canal');
+ await ui.wake();assert.ok(wide(),'an update keeps it');assert.equal(ui.one('.ch-thread textarea'),field);assert.equal(field.value,'quase pronto');
+ ui.press(field,'Escape');await settle();assert.ok(!wide());assert.equal(ui.one('.ch-thread:not(.ch-routines)').hidden,false);
+ ui.one('.ch-thread .ch-expand').click();ui.one('.ch-thread .ch-close').click();await settle();
+ assert.ok(!wide());assert.equal(ui.one('.ch-thread:not(.ch-routines)').hidden,true);
+ ui.view.route(at(MARKETING,ROOT));await settle();assert.ok(!wide(),'the next one opens beside');ui.close();
+});
+test('with the topic over the channel, what arrives in the channel stays as news',async()=>{
+ const ui=await open({route:at(MARKETING,ROOT)});ui.one('.cv-channel').getBoundingClientRect=()=>({width:1100});
+ ui.one('.ch-thread .ch-expand').click();await settle();const before=ui.sent('channel_read').filter(({body})=>!body.thread_id).length;
+ ui.service.channels=ui.service.channels.map(item=>({...item,unread:true}));const view=ui.service.view;ui.service.view=(...given)=>{const seen=view(...given);seen.channel.last_seq=12;return seen;};
+ await ui.wake();assert.equal(ui.sent('channel_read').filter(({body})=>!body.thread_id).length,before);
+ ui.one('.ch-thread .ch-expand').click();await ui.wake();assert.deepEqual(ui.sent('channel_read').filter(({body})=>!body.thread_id).at(-1).body,{seq:12});ui.close();
+});
 test('a name inside an address or code neither calls nor is marked',async()=>{
  const service=company();service.posts=[post(PLAIN,1,'Veja https://x.test/@Ana e `@Ana`',{mentions:['ana']})];
  const ui=await open({route:at(MARKETING),service});

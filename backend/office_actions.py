@@ -1084,6 +1084,7 @@ class OfficeActions:
         work = self.live.work(list(metadata.values()))
         completed_runs = {identifier for identifier, run in metadata.items() if run['status'] == 'completed'}
         steers = self.steering.shown(row['id'])
+        refused = {m['id']: files for m in messages if m['role'] == 'assistant' and (files := self.media.refused(m['id']))}
         participants = json.loads(row['profiles'])
 
         def evidence(message):
@@ -1109,6 +1110,7 @@ class OfficeActions:
                  'created_at': iso(row['created']), 'updated_at': iso(row['updated']),
                  'messages': [{'id': m['id'], 'role': m['role'], 'profile_id': m['profile'], 'text': visible_output(m['text'], m['run'] in completed_runs),
                                'created_at': iso(m['created']), 'run_id': m['run'], 'attachments': self.media.for_message(m['id']),
+                               **({'refused_files': refused[m['id']]} if m['id'] in refused else {}),
                               **evidence(m),
                                'phase': metadata[m['run']]['phase'] if m['run'] in metadata else None,
                                'round_id': metadata[m['run']]['round'] if m['run'] in metadata else m['id'],
@@ -1609,7 +1611,7 @@ class OfficeActions:
             message = self.db.execute('SELECT id FROM office_messages WHERE run=?', (run['id'],)).fetchone()
             message_id = message['id'] if message else str(uuid4())
             if status == 'completed':
-                self.media.capture_outputs(run, message_id)
+                self.media.capture_outputs(run, message_id, output)
             self.db.execute('UPDATE office_runs SET status=?,output=?,approval=NULL,error=?,updated=? WHERE id=?', (status, delivered, error, now, run['id']))
             if status == 'completed':
                 conversation = self.db.execute('SELECT * FROM office_conversations WHERE id=?', (run['conversation'],)).fetchone()
@@ -1617,7 +1619,7 @@ class OfficeActions:
                 if conversation['kind'] == CHANNEL:
                     self.channels.finish(run, public_output, len(self.media.for_message(message_id)))
             self.steering.finish(run, earlier, delivered, now)
-            if public_output or self.media.for_message(message_id):
+            if public_output or self.media.for_message(message_id) or self.media.refused(message_id):
                 self.db.execute('INSERT OR IGNORE INTO office_messages VALUES(?,?,?,?,?,?,?)',
                                 (message_id, run['conversation'], 'assistant', run['profile'],
                                  self.steering.kept(run, public_output, delivered) if earlier else public_output, now, run['id']))

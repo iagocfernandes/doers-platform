@@ -1,20 +1,141 @@
-/* Authorized attachment reader, sharing the same conversation/document arrangement. */
-.oa-hub.has-file-document .oa-conversation-work{display:grid;grid-template-columns:minmax(320px,1fr) minmax(320px,1fr);min-width:0}
-.oa-hub .oa-file-document{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;border-left:1px solid var(--oa-line,#ededed);background:#fff}
-.oa-hub .oa-file-document .oa-document-bar{min-height:48px;padding:8px 16px}
-.oa-hub .oa-file-document .oa-document-bar>span{min-width:0}.oa-file-document .oa-document-bar strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.oa-hub .oa-file-body{flex:1;min-height:0;overflow:auto;padding:32px;overscroll-behavior:contain;font-size:15px;line-height:1.75}
-.oa-file-body .oa-document-paper{max-width:760px;margin:auto}.oa-file-body h3{font-size:22px;font-weight:600;line-height:1.35;margin:0 0 24px;overflow-wrap:anywhere}
-.oa-file-body p{margin:0 0 16px}.oa-file-body img{display:block;max-width:100%;height:auto;margin:auto;object-fit:contain}
-.oa-file-body .oa-file-text{font:14px/1.75 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-width:100%;margin:0}
-.oa-file-body .oa-file-notice{font-size:13px;color:#777}
-.oa-file-document .oa-document-footer{padding:12px 16px;gap:8px;flex-wrap:wrap}.oa-file-document .oa-document-footer button{font-size:12px;min-height:32px}
-.oa-hub.is-file-focused .oa-conversation-work{grid-template-columns:minmax(0,1fr)}
-.oa-hub.is-file-focused .oa-thread{display:none}
-@media(max-width:1100px){.oa-hub.has-file-document .oa-conversation-work{grid-template-columns:minmax(0,1fr)}.oa-hub.has-file-document .oa-thread{display:none}.oa-hub .oa-file-document{border-left:0}}
-@media(max-width:700px){.oa-hub .oa-file-body{padding:24px 20px}.oa-file-document .oa-document-footer>span{display:none}}
+/* Files of a conversation: the cards and pictures in it, and the panel that opens beside it. Contract: docs/specs/guia-de-interface.md. */
+.oa-media-files{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(260px,100%),1fr));gap:8px;margin:10px 0 12px}
+.oa-media-attachment.is-card{display:block;margin:0;padding:0;border:0;background:none}
+.is-card>:is(button,div){display:flex;align-items:center;gap:12px;box-sizing:border-box;width:100%;min-height:64px;padding:9px 14px 9px 10px;border:1px solid var(--cv-line);border-radius:16px;background:var(--cv-bg);color:var(--cv-ink);font:inherit;text-align:left;cursor:pointer;transition:background .14s,border-color .14s,transform .16s var(--cv-spring)}
+.is-card>div{cursor:default;opacity:.7}
+.is-card>button[aria-pressed="true"]{border-color:transparent;background:var(--cv-sel)}
+.is-card>*>span:last-child{display:grid;min-width:0}
+.is-card strong{overflow:hidden;font-size:15px;font-weight:580;line-height:1.35;text-overflow:ellipsis;white-space:nowrap}
+.is-card small{color:var(--cv-sub);font-size:13px;line-height:1.4}
+.oa-file-badge{flex:none;display:grid;place-items:center;width:44px;height:44px;border-radius:11px;background:#5b5b63;color:#fff;font-size:13px;font-weight:700;line-height:1}
+.oa-file-badge.is-pdf{background:#c8372d}.oa-file-badge:is(.is-sheet,.is-csv){background:#1b7a43}.oa-file-badge.is-word{background:#2b5fc0}.oa-file-badge.is-slides{background:#b9501c}
+.oa-media-pictures{display:grid;gap:8px;margin:10px 0 12px}
+.oa-media-pictures.is-many{grid-template-columns:repeat(2,minmax(0,1fr))}
+.oa-media-attachment.is-picture{display:block;min-width:0;margin:0;padding:0;border:0;background:none}
+/* The place is reserved before the picture arrives, so that the text never jumps. */
+.is-picture>button{display:grid;place-items:center;box-sizing:border-box;width:fit-content;min-width:120px;max-width:100%;min-height:80px;padding:0;border:0;border-radius:18px;overflow:hidden;background:var(--cv-fill);color:var(--cv-sub);font:inherit;font-size:14px;cursor:zoom-in;transition:transform .2s var(--cv-spring)}
+.is-picture>button:not(.is-loaded){width:min(320px,100%);height:min(320px,56vw);padding:14px;overflow-wrap:anywhere}
+.is-picture img{display:block;max-width:100%;height:min(320px,56vw);object-fit:cover}
+.is-many .is-picture>button{width:100%;height:auto;aspect-ratio:4/3}.is-many .is-picture img{width:100%;height:100%}
+.is-picture>button[aria-pressed="true"]{outline:3px solid var(--cv-focus);outline-offset:2px}
+:is(.is-card,.is-picture)>button:active{transform:scale(.985);transition-duration:.06s}
+:is(.is-card,.is-picture)>button:focus-visible{outline:3px solid var(--cv-focus);outline-offset:2px}
+.oa-refused{margin:10px 0 12px;padding:12px 16px;border-radius:14px;background:var(--cv-warm-bg);color:var(--cv-ink);font-size:14.5px;line-height:1.5}
+.oa-refused>strong{color:var(--cv-warm-ink);font-weight:620}
+html .oa-hub .oa-refused ul{margin:2px 0 0;padding:0;list-style:none}
+html .oa-hub .oa-refused li{margin:0;font-size:14.5px;line-height:1.5;overflow-wrap:anywhere}
+.oa-refused b{font-weight:600}
 
-.oa-file-run{display:contents}.oa-hub .oa-file-run .oa-composer-stop{width:32px;min-width:32px;padding:8px;font-size:0;display:inline-grid}.oa-hub .oa-file-run .oa-composer-stop>span{width:10px;height:10px}
+/* The panel */
+.oa-hub.has-file-document .oa-conversation-work:has(>.oa-file-document){display:grid;grid-template-columns:minmax(320px,1fr) minmax(320px,1fr);min-width:0}
+.oa-hub .oa-file-document{position:relative;display:flex;flex-direction:column;min-width:0;min-height:0;border-left:1px solid var(--cv-line);background:var(--cv-bg);color:var(--cv-ink)}
+.oa-file-document.is-opening{animation:fv-in .34s var(--cv-spring)}
+@keyframes fv-in{from{opacity:0;transform:translateX(28px)}}
+.oa-file-head{flex:none;display:flex;align-items:center;gap:2px;min-height:64px;padding:8px 12px 8px 20px}
+.oa-file-head>div{flex:1;min-width:0;margin-right:8px}
+.oa-file-head h2{margin:0;overflow:hidden;color:var(--cv-ink);font-size:16px;font-weight:640;letter-spacing:-.01em;line-height:1.3;text-overflow:ellipsis;white-space:nowrap}
+.oa-file-head p{margin:0;color:var(--cv-sub);font-size:13px;line-height:1.4}
+.oa-file-document [hidden]{display:none!important}
+.oa-file-document button{font-family:inherit;cursor:pointer}
+.oa-file-document button:focus-visible,.oa-file-body:focus-visible,.fv-grid:focus-visible,.fv-table:focus-visible{outline:3px solid var(--cv-focus);outline-offset:-2px}
+.oa-file-tabs,.fv-sheets{flex:none;display:flex;gap:4px;padding:0 14px 10px;overflow-x:auto;scrollbar-width:none}
+:is(.oa-file-tabs,.fv-sheets) button{flex:none;max-width:240px;min-height:36px;padding:0 13px;border:0;border-radius:11px;overflow:hidden;background:none;color:var(--cv-sub);font-size:14px;font-weight:540;text-overflow:ellipsis;white-space:nowrap;transition:background .14s,color .14s}
+.oa-file-tabs button[aria-selected="true"],.fv-sheets button[aria-pressed="true"]{background:var(--cv-sel);color:var(--cv-ink)}
+.oa-file-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;border-top:1px solid var(--cv-line);scrollbar-width:thin;scrollbar-color:var(--cv-sel) transparent;font-size:15px;line-height:1.6}
+.oa-file-body>img{display:block;box-sizing:border-box;max-width:100%;max-height:100%;margin:auto;padding:20px;border-radius:34px;object-fit:contain}
+.oa-file-notice,.fv-note{margin:0;padding:22px 24px;color:var(--cv-sub);font-size:15px;line-height:1.5}
+.fv-note{max-width:760px;margin:auto;padding:0 24px 18px;font-size:13px;text-align:center}
+.oa-file-text{margin:0;padding:22px 24px;font:14px/1.7 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.fv-text{max-width:740px;margin:auto;padding:22px 24px 32px;overflow-wrap:anywhere}
+.fv-text h4{margin:20px 0 6px;font-size:18px;font-weight:640;letter-spacing:-.01em;line-height:1.3}.fv-text h4:first-child{margin-top:0;font-size:22px}.fv-text p{margin:0 0 12px}
+.oa-file-foot{flex:none;display:flex;align-items:center;gap:8px;padding:10px 14px max(10px,env(safe-area-inset-bottom));border-top:1px solid var(--cv-line)}
+.oa-file-ask{display:inline-flex;align-items:center;gap:8px;min-height:40px;padding:0 14px;border:0;border-radius:12px;background:var(--cv-fill);color:var(--cv-ink);font-size:14px;font-weight:560;transition:background .14s,transform .16s var(--cv-spring)}
+.oa-file-ask svg{width:18px;height:18px;color:var(--cv-sub)}
+.oa-file-ask:active{transform:scale(.97);transition-duration:.06s}
+.oa-file-run{display:contents}
+.oa-file-run .oa-composer-stop{display:inline-grid;place-items:center;width:40px;min-width:40px;height:40px;padding:0;font-size:0}
 
-:where(html[data-color-scheme="dark"]) .oa-hub .oa-file-document,:where(html[data-color-scheme="dark"]) .oa-file-document .oa-document-bar,:where(html[data-color-scheme="dark"]) .oa-file-document .oa-document-footer,:where(html[data-color-scheme="dark"]) .oa-file-body .oa-document-paper{background:var(--app-surface);border-color:var(--app-border);color:var(--app-text)}
-:where(html[data-color-scheme="dark"]) .oa-file-body .oa-file-notice{color:var(--app-muted)}
+/* A document is paper in both themes, as in any reader. */
+.fv-paper,.fv-page{background:#fff;color:#1c1c1e;box-shadow:0 0 0 1px rgb(0 0 0/8%),0 8px 26px rgb(0 0 0/10%)}
+.fv-paper{box-sizing:border-box;max-width:820px;margin:18px auto;padding:clamp(22px,8%,64px);border-radius:6px;font-size:15px;line-height:1.6;overflow-wrap:anywhere}
+.oa-file-body:has(>.fv-paper){padding-inline:18px}
+.fv-paper :is(h1,h2,h3,h4){margin:1.3em 0 .4em;color:#1c1c1e;font-weight:680;letter-spacing:-.015em;line-height:1.25}
+.fv-paper h1{font-size:25px}.fv-paper h2{font-size:20px}.fv-paper h3{font-size:17px}.fv-paper h4{font-size:15px}
+.fv-paper>:first-child{margin-top:0}.fv-paper p{margin:0 0 .75em}.fv-paper .is-sub{color:#5b5b63;font-size:17px}
+.fv-paper .is-center{text-align:center}.fv-paper .is-right{text-align:right}
+.fv-paper :is(ul,ol){margin:0 0 .75em;padding-left:1.5em}.fv-paper :is(ul,ol) :is(ul,ol){margin:0}.fv-paper li{margin:.2em 0}
+.fv-paper a{color:#0b62d0}.fv-paper img{display:block;max-width:100%;height:auto;margin:.6em 0}.fv-box{display:block;margin:.4em 0;padding:.5em .8em;border:1px solid #d9d9de}
+.fv-table{margin:0 0 1em;overflow-x:auto}.fv-table table{border-collapse:collapse;min-width:100%}.fv-table td{padding:7px 11px;border:1px solid #d9d9de;vertical-align:top}.fv-table td p:last-child{margin:0}
+.fv-pages{display:grid;gap:16px;box-sizing:border-box;max-width:940px;margin:auto;padding:18px}
+.fv-page{position:relative;overflow:hidden;border-radius:3px}
+.fv-page canvas{display:block;width:100%;height:100%}
+.fv-words{position:absolute;inset:0;overflow:clip;line-height:1;text-align:initial;-webkit-text-size-adjust:none;text-size-adjust:none;transform-origin:0 0;--min-font-size:1;--text-scale-factor:calc(var(--total-scale-factor)*var(--min-font-size))}
+.fv-words :is(span,br){position:absolute;color:transparent;white-space:pre;cursor:text;transform-origin:0 0}
+.fv-words .markedContent{display:contents}
+.fv-words>:not(.markedContent),.fv-words .markedContent span:not(.markedContent){--font-height:0;--scale-x:1;--rotate:0deg;font-size:calc(var(--text-scale-factor)*var(--font-height));transform:rotate(var(--rotate)) scaleX(var(--scale-x))}
+.fv-words ::selection{background:rgb(11 98 208/28%);color:transparent}
+
+/* A workbook. The letters, the numbers and the tabs stay in sight while the cells move. */
+.oa-file-body:has(.fv-grid){display:flex;flex-direction:column;overflow:hidden}
+.fv-sheets{padding:10px 14px}
+.fv-sheet{flex:1;min-height:0;display:flex;flex-direction:column}
+.fv-grid{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--cv-sel) transparent}
+.fv-grid table{width:max-content;border-collapse:separate;border-spacing:0;font-size:14px;line-height:1.4;font-variant-numeric:tabular-nums}
+.fv-grid :is(th,td){height:32px;box-sizing:border-box;padding:5px 12px;border-right:1px solid var(--cv-line);border-bottom:1px solid var(--cv-line);text-align:left}
+.fv-grid td{min-width:88px;max-width:320px;white-space:pre-wrap;overflow-wrap:break-word;vertical-align:top}
+.fv-grid .is-number{text-align:right;white-space:nowrap}.fv-grid .is-bold{font-weight:640}
+.fv-grid th{position:sticky;z-index:1;background:var(--cv-fill);color:var(--cv-sub);font-size:13px;font-weight:500;text-align:center}
+.fv-grid thead th{top:0}.fv-grid tbody th,.fv-grid thead th:first-child{left:0;min-width:44px;padding-inline:8px}.fv-grid thead th:first-child{z-index:2}
+.fv-sheet .fv-note,.oa-file-body>.fv-grid~.fv-note{flex:none;margin:0 auto;padding:10px 24px}
+
+/* The edge between the two columns, for a file and for a topic. */
+.cv-grip{position:absolute;top:0;bottom:0;left:-7px;z-index:6;width:13px;cursor:col-resize;touch-action:none;outline:0}
+.cv-grip::after{content:"";position:absolute;top:0;bottom:0;left:5px;width:3px;border-radius:2px;background:var(--cv-blue-ink);opacity:0;transition:opacity .14s}
+.cv-grip:is(:focus-visible,.is-held)::after{opacity:1}
+body:has(.cv-grip.is-held){cursor:col-resize;-webkit-user-select:none;user-select:none}
+
+.cv-chat{container:chat/inline-size}
+@media(min-width:761px){
+  .oa-hub.oa-page{--cv-list:320px}.oa-hub.oa-page:is(.is-docked,.is-list-away){--cv-list:0px}
+  .oa-hub.oa-page.has-file-document .oa-workspace{grid-template-columns:320px minmax(0,1fr) clamp(340px,var(--cv-side,42%),max(340px,calc(100% - 380px - var(--cv-list))))}
+  .oa-hub.oa-page.has-file-document:is(.is-docked,.is-list-away) .oa-workspace{grid-template-columns:minmax(0,1fr) clamp(340px,var(--cv-side,42%),max(340px,calc(100% - 380px)))}
+  .oa-hub.oa-page.has-file-document.is-file-focused .oa-workspace{grid-template-columns:320px minmax(0,1fr)}
+  .oa-hub.oa-page.has-file-document.is-file-focused:is(.is-docked,.is-list-away) .oa-workspace{grid-template-columns:minmax(0,1fr)}
+  .oa-page.is-file-focused .oa-main,.oa-page.is-file-focused .cv-grip{display:none}
+  .oa-page.is-file-focused .oa-file-document{border-left:0}
+  /* No room for two columns: the file takes the place of the conversation. */
+  @container chat (max-width:719px){
+    .oa-hub.oa-page.has-file-document:is(.is-docked,.is-list-away) .oa-workspace{grid-template-columns:minmax(0,1fr)}
+    .oa-page.has-file-document:is(.is-docked,.is-list-away) :is(.oa-main,.cv-grip,.oa-file-expand){display:none}
+  }
+  @container chat (max-width:1039px){
+    .oa-hub.oa-page.has-file-document:not(.is-docked,.is-list-away) .oa-workspace{grid-template-columns:320px minmax(0,1fr)}
+    .oa-page.has-file-document:not(.is-docked,.is-list-away) :is(.oa-main,.cv-grip,.oa-file-expand){display:none}
+  }
+}
+@media(max-width:760px){
+  .oa-page .oa-file-document{position:absolute;inset:0;z-index:4;border:0}
+  .oa-page.has-file-document.is-sidebar-collapsed .oa-main{display:none}
+  .oa-page:not(.is-sidebar-collapsed) .oa-file-document,.oa-page .oa-file-document :is(.cv-grip,.oa-file-expand){display:none}
+  .oa-file-head{padding:max(8px,env(safe-area-inset-top)) 6px 8px 16px}
+  :is(.oa-file-tabs,.fv-sheets) button,.oa-file-ask{min-height:44px}
+  .oa-file-run .oa-composer-stop{width:44px;min-width:44px;height:44px}
+  .oa-file-body:has(>.fv-paper){padding-inline:10px}.fv-pages{gap:10px;padding:10px}
+}
+/* The Office keeps its own window: half and half, or one at a time. */
+.oa-hub:not(.oa-page).is-file-focused .oa-conversation-work{grid-template-columns:minmax(0,1fr)!important}
+.oa-hub:not(.oa-page).is-file-focused .oa-thread{display:none}
+.oa-hub:not(.oa-page) .oa-main{container:talk/inline-size}
+.oa-hub:not(.oa-page) .cv-grip{display:none}
+/* The floating button of the assistant would sit on the buttons of the file. */
+body:has(.oa-hub:not(.oa-page).has-file-document) .pa-launcher{visibility:hidden}
+@container talk (max-width:719px){
+  .oa-hub:not(.oa-page).has-file-document .oa-conversation-work:has(>.oa-file-document){grid-template-columns:minmax(0,1fr)}
+  .oa-hub:not(.oa-page).has-file-document :is(.oa-thread,.oa-file-expand){display:none}
+}
+@media(hover:hover){
+  .is-card>button:not([aria-pressed="true"]):hover,:is(.oa-file-tabs button:not([aria-selected="true"]),.fv-sheets button:not([aria-pressed="true"])):hover{background:var(--cv-hover)}
+  .oa-file-ask:hover{background:var(--cv-sel)}
+  .cv-grip:hover::after{opacity:.55}
+}
+@media(prefers-reduced-motion:reduce){.oa-file-document.is-opening{animation:none}}

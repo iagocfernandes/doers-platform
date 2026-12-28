@@ -656,3 +656,15 @@ Ensaio P0 no commit exato: [52212427740](https://github.com/iagocfernandes/doers
 **Prova no navegador,** feita pelo titular na própria conta, com o Steve real: escolheu o esforço e pediu um problema de preços com várias restrições. Resultado: "Funcionou".
 
 **Ainda não comprovado nesta release:** parar uma resposta real, tarefa longa com dezenas de passos, celular físico e leitor de tela.
+
+## Vigésima segunda publicação, 28/12/2026
+
+Release `779c2880849bcb57da3ee5bf561b7c768c513ef2`, entre 04:04 e 04:05:36 UTC (01:05 em Brasília), no painel de teste da Doers. Substitui `2256924`. Permite [orientar o agente durante o trabalho](../../decisoes/27-conversa-direta-com-o-agente.md) (PR #176). Nenhuma migration no Supabase; uma tabela nova na base local das conversas.
+
+Ensaio P0 no commit exato: [52220703181](https://github.com/iagocfernandes/doers-platform/actions/runs/52220703181), aprovado.
+
+**A troca:** concluída, sem volta automática. Dos contêineres do servidor, só o do painel de teste mudou; os das outras organizações e o painel de produção seguiram com o mesmo identificador e o mesmo horário de início. Conversas, modelos e Skills iguais; os três serviços ativos com o código do commit. Os 130 arquivos conferidos da tela têm o mesmo SHA-256 do commit. Sem login, o endereço de orientar recusa.
+
+**Prova no navegador,** feita pelo titular na própria conta, com o Steve real: "Funcionou". O retorno não detalhou quais dos três roteiros sugeridos foram feitos.
+
+**Ainda não comprovado nesta release:** parar uma resposta real, orientação com a resposta já a caminho, tarefa longa com dezenas de passos, celular físico e leitor de tela.

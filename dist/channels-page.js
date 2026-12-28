@@ -1,6 +1,7 @@
 import {richText} from './office-actions-ui.js';
 import {hydrateAgentPortraits} from './agent-portrait.js';
 import {createRoutines,spokenSchedule} from './channel-routines.js';
+import {expandIcon,expandLabel,grip} from './side-panel.js';
 import {escapeHTML as esc,icon} from './ui.js';
 
 const list=value=>Array.isArray(value)?value:[];
@@ -58,7 +59,7 @@ function above(old,posts,more,before){
 export function createChannels({pane,ask,kit,onRoute,onChange}){
  const {face,nameOf,idOf,hour,dayLabel,keepPortraits}=kit;
  const rooms=new Map(),drafts=new Map(),acting=new Set(),whole=new Set(),events=new AbortController(),{signal}=events;
- let people=[],channels=[],archived=[],enabled=false,here=null,ticket=0,applied=0,timer=0,offline=false,gone=false,settings='',removing='',disposed=false,known=null,made=null,makeKey=null,makeProblem='';
+ let people=[],channels=[],archived=[],enabled=false,here=null,ticket=0,applied=0,timer=0,offline=false,gone=false,settings='',removing='',wide=false,disposed=false,known=null,made=null,makeKey=null,makeProblem='';
  const agent=pid=>people.find(person=>idOf(person)===pid)||{id:pid,name:pid==='default'?'Agente principal':'Agente'};
  const room=()=>here&&rooms.get(here.id),thread=()=>here?.thread&&room()?.threads.get(here.thread);
 
@@ -150,18 +151,18 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
   const open=here&&rooms.get(here.id);
   if(!open||document.hidden||!channels.find(item=>item.id===here.id)?.unread)return;
   // The channel and each thread are read apart: an answer still closed in its thread stays new.
-  const {last_seq:seq}=open.channel,topic=thread(),covered=(here.thread||here.routine)&&pane.getBoundingClientRect().width<SIDE;
+  const {last_seq:seq}=open.channel,topic=thread(),covered=(here.thread||here.routine)&&(wide||pane.getBoundingClientRect().width<SIDE);
   // Only what is in sight counts: not a channel under its thread, nor the end of one read further up.
   const marks=[...(covered||!atEnd(columns.room)?[]:[[open,{seq}]]),...(topic&&atEnd(columns.thread)&&open.unread.includes(here.thread)?[[topic,{seq,thread_id:here.thread}]]:[])];
   for(const [place,body] of marks)if(place.read!==seq){place.read=seq;void call('channel_read',{channel_id:here.id,body}).then(()=>onChange(),()=>{place.read=0;});}
  }
 
  /* Drawing */
- pane.innerHTML='<div class="ch-room"></div><div class="ch-thread" hidden></div><section class="ch-thread ch-routines" aria-label="Rotinas" hidden></section><p class="oa-sr-only" role="status" data-ch-said></p>';
+ pane.innerHTML=`<div class="ch-room"></div><div class="ch-thread" hidden></div><section class="ch-thread ch-routines" aria-label="Rotinas" hidden></section><p class="oa-sr-only" role="status" data-ch-said></p>`;
  const say=text=>{pane.querySelector('[data-ch-said]').textContent=text;};
  const columns=Object.fromEntries(['room','thread'].map(side=>{
   const el=pane.querySelector('.ch-'+side),label=side==='thread'?'Responder no tópico':'Escrever no canal';
-  el.innerHTML=`<div class="ch-head"></div><div class="ch-scroll" tabindex="-1"><div class="ch-flow"></div></div><p class="ch-problem" role="alert" hidden></p><form class="ch-compose" data-side="${side}" hidden><div class="ch-chips"></div><textarea rows="1" maxlength="8000" aria-label="${label}" aria-describedby="ch-hint-${side}"></textarea><div class="ch-tools"><button type="button" class="cv-icon" data-ch="mention" aria-label="Chamar um agente" title="Chamar um agente"><span aria-hidden="true">@</span></button><button type="submit" class="ch-send" aria-label="Enviar">${icon('arrow')}</button></div></form><p class="ch-hint" id="ch-hint-${side}"></p>`;
+  el.innerHTML=`${side==='thread'?grip:''}<div class="ch-head"></div><div class="ch-scroll" tabindex="-1"><div class="ch-flow"></div></div><p class="ch-problem" role="alert" hidden></p><form class="ch-compose" data-side="${side}" hidden><div class="ch-chips"></div><textarea rows="1" maxlength="8000" aria-label="${label}" aria-describedby="ch-hint-${side}"></textarea><div class="ch-tools"><button type="button" class="cv-icon" data-ch="mention" aria-label="Chamar um agente" title="Chamar um agente"><span aria-hidden="true">@</span></button><button type="submit" class="ch-send" aria-label="Enviar">${icon('arrow')}</button></div></form><p class="ch-hint" id="ch-hint-${side}"></p>`;
   const part=selector=>el.querySelector(selector);
   return [side,{side,el,head:part('.ch-head'),scroll:part('.ch-scroll'),flow:part('.ch-flow'),problem:part('.ch-problem'),form:part('form'),chips:part('.ch-chips'),field:part('textarea'),send:part('.ch-send'),hint:part('.ch-hint'),place:'',menu:null}];
  }));
@@ -255,6 +256,7 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
   return items;
  }
  const button=(name,label,symbol,extra='')=>`<button type="button" class="cv-icon ${extra}" data-ch="${name}" data-key="${name}" aria-label="${label}" title="${label}">${symbol}</button>`;
+ const expand=()=>button('side-wide',expandLabel(wide,'do canal'),expandIcon(wide),'ch-expand');
  function head(title,detail,{back,end=''}){return `<header class="cv-header">${back}<div class="cv-heading"><h1>${esc(title)}</h1><p>${esc(detail)}</p></div>${end}</header>`;}
  const back=`<button type="button" class="cv-icon cv-show-list" data-cv="list-show" aria-label="Mostrar conversas" title="Mostrar conversas">${kit.LIST_ICON}</button>`+button('leave','Voltar para a lista',kit.BACK_ICON,'cv-back');
 
@@ -270,7 +272,8 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
  }
  function drawRoom(){
   const column=columns.room,open=room(),channel=open?.channel;
-  pane.classList.toggle('has-thread',!!(here.thread||here.routine));
+  wide=wide&&!!(here.thread||here.routine);
+  pane.classList.toggle('has-thread',!!(here.thread||here.routine));pane.classList.toggle('is-side-wide',wide);
   if(here.id==='novo'){
    put(column.head,head('Novo canal','Todas as pessoas da empresa vão ver',{back}));
    flow(column,[['new',form(column)]]);compose(column,false);return;
@@ -294,7 +297,7 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
  function drawThread(){
   const column=columns.thread,open=thread(),channel=room()?.channel;
   column.el.hidden=!here.thread||gone;if(column.el.hidden)return;
-  put(column.head,head('Tópico',channel?'# '+channel.name:'',{back:button('close-thread','Voltar para o canal',kit.BACK_ICON,'ch-back'),end:button('close-thread','Fechar tópico',icon('close'),'ch-close')}));
+  put(column.head,head('Tópico',channel?'# '+channel.name:'',{back:button('close-thread','Voltar para o canal',kit.BACK_ICON,'ch-back'),end:expand()+button('close-thread','Fechar tópico',icon('close'),'ch-close')}));
   if(!open){flow(column,[['loading',skeleton]]);compose(column,false);return;}
   const answers=open.posts.length,items=[['root-'+open.root.id,article(open.root)]],calls=open.calls.filter(run=>DONE.includes(run.status)),active=open.calls.filter(run=>!DONE.includes(run.status));
   const after=id=>calls.filter(run=>run.post_id===id).map(run=>['run-'+run.run_id,running(run)]);
@@ -414,7 +417,7 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
   paint();
  }
  /* Routines, in the place where a thread opens. */
- const routines=createRoutines({el:pane.querySelector('.ch-routines'),kit,put,head,button,byMouse:()=>byMouse(),said:say,text:richText,ask,
+ const routines=createRoutines({el:pane.querySelector('.ch-routines'),kit,put,head,button,expand,byMouse:()=>byMouse(),said:say,text:richText,ask,
   act:async(action,payload)=>{try{return await call(action,{channel_id:here?.id,...payload});}finally{void refresh();}},
   go:(target,{channel=here.id,...options}={})=>{go(channelRoute(channel,target),options);if(here.thread)focusThread();else routines.focus();}});
  routines.watch(()=>{
@@ -429,6 +432,7 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
   if(what==='leave')onRoute('');
   else if(what==='open')go(channelRoute(here.id,post),{focus:true,replace:!!here.thread});
   else if(what==='close-thread')closeThread();
+  else if(what==='side-wide')widen(!wide);
   else if(what==='routines'){if(here.routine)closeRoutines();else{go(channelRoute(here.id,'rotinas'),{replace:!!here.thread});routines.focus();}}
   else if(what==='routine'){go(channelRoute(here.id,'rotina-'+target.dataset.routine),{replace:!!here.thread});routines.focus();}
   else if(what==='close-routines')closeRoutines();
@@ -479,7 +483,7 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
    column.field.setAttribute('aria-activedescendant',options[next].id);return;
   }
   if(event.target===column?.field&&event.key==='Enter'&&!event.shiftKey&&!event.altKey&&!event.isComposing&&event.keyCode!==229){event.preventDefault();if(!event.repeat)void send(column);return;}
-  if(event.key==='Escape'&&(here?.thread||here?.routine)){event.preventDefault();event.stopPropagation();if(here.thread)closeThread();else closeRoutines();}
+  if(event.key==='Escape'&&(here?.thread||here?.routine)){event.preventDefault();event.stopPropagation();if(wide&&pane.getBoundingClientRect().width>=SIDE)widen(false);else if(here.thread)closeThread();else closeRoutines();}
  };
  const submit=event=>{
   event.preventDefault();
@@ -492,6 +496,8 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
  pane.addEventListener('pointerdown',event=>{if(event.target.closest('.ch-menu'))event.preventDefault();},{signal});
  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&(here||enabled))void refresh();},{signal});
 
+ /** The topic, or the routines, over the whole area and back. The list of conversations stays. */
+ function widen(next){wide=next;paint();}
  function closeThread(){const post=here.thread;go(channelRoute(here.id),{back:true});pane.querySelector(`[data-key="open-${CSS.escape(post)}"]`)?.focus({preventScroll:true});}
  function closeRoutines(){go(channelRoute(here.id),{back:true});pane.querySelector('[data-key="routines"]')?.focus({preventScroll:true});}
  const byMouse=()=>!!window.matchMedia?.('(pointer: fine)').matches;
@@ -512,7 +518,7 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
   open,
   active:()=>!!here,
   current:()=>here?.id||'',
-  close(){if(!here)return;here=null;for(const column of Object.values(columns))column.place='';schedule();},
+  close(){if(!here)return;here=null;wide=false;for(const column of Object.values(columns))column.place='';schedule();},
   enable(value){if(enabled===value)return;enabled=value;if(value&&!here)void refresh();else onChange();},
   update(next){people=next;if(here)paint();},
   /** The channels in the list, above the agents. */

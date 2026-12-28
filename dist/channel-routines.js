@@ -1,5 +1,6 @@
 // Routines of a channel: the list, one routine, and the form that creates or edits it.
 // The routine runs in the agent. Its report arrives in the channel as a message, and the team answers in the thread.
+import {grip} from './side-panel.js';
 import {escapeHTML as esc,icon} from './ui.js';
 
 const ZONE='America/Sao_Paulo',MAX_PROMPT=8000,MAX_NAME=80,TEST_EVERY=3000;
@@ -40,9 +41,9 @@ const upper=text=>text.charAt(0).toLocaleUpperCase('pt-BR')+text.slice(1);
  * The panel beside the channel. `view()` says what is open: {channel, routine, routines, canManage, channels, people, loading}.
  * `act` runs a change and gives the answer, or throws; `go` changes the address inside the channel.
  */
-export function createRoutines({el,kit,act,ask,go,put,head,button,said,byMouse,text}){
+export function createRoutines({el,kit,act,ask,go,put,head,button,expand=()=>'',said,byMouse,text}){
  const {face,nameOf,idOf}=kit;
- el.innerHTML='<div class="ch-head"></div><div class="ch-scroll" tabindex="-1"><div class="ch-flow"></div></div>';
+ el.innerHTML=grip+'<div class="ch-head"></div><div class="ch-scroll" tabindex="-1"><div class="ch-flow"></div></div>';
  const [top,scroll,body]=['.ch-head','.ch-scroll','.ch-flow'].map(selector=>el.querySelector(selector));
  const busy=new Set(),keys=new Map(),flips=new Map(),trials=new Map();
  let view=()=>null,form=null,draft=null,place='',sure='',sureTimer=0,problem='',made='',testTimer=0,disposed=false;
@@ -116,7 +117,7 @@ ${preview}${alert(form.problem)}<div class="ch-stack"><button type="submit" clas
   if(writes&&!form.profile_id&&now.people.length)form.profile_id=idOf(now.people[0]);
   const title=writes?editing?'Editar rotina':'Nova rotina':routine==='rotinas'?'Rotinas':'Rotina',target=writes&&now.channels.find(item=>item.id===form.channel_id)||channel;
   const back=routine==='rotinas'?button('close-routines','Voltar para o canal',kit.BACK_ICON,'ch-back'):`<button type="button" class="cv-icon" data-rt="up" data-value="${up}" data-key="routine-up" aria-label="Voltar" title="Voltar">${kit.BACK_ICON}</button>`;
-  put(top,head(title,(routine==='rotinas'?'Publicam':'Publica')+' em #'+target.name,{back,end:button('close-routines','Fechar rotinas',icon('close'),'ch-close')}));
+  put(top,head(title,(routine==='rotinas'?'Publicam':'Publica')+' em #'+target.name,{back,end:expand()+button('close-routines','Fechar rotinas',icon('close'),'ch-close')}));
   put(body,loading?'<div class="ch-loading" role="status"><span class="oa-sr-only">Abrindo as rotinas…</span><i></i><i></i></div>':writes?drawForm(now):routine==='rotinas'?drawList(now):one?drawOne(one,now):`<div class="ch-box"><b>Esta rotina não está mais aqui</b><p>Ela foi excluída ou passou para outro canal.</p></div>`);
   if(form)fill();
   if(place!==key){scroll.scrollTop=0;place=key;}

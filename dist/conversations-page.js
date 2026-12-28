@@ -2,6 +2,7 @@ import {mountOfficeActions} from './office-actions-ui.js';
 import {channelPlace,createChannels} from './channels-page.js';
 import {hydrateAgentPortraits,renderAgentPortrait} from './agent-portrait.js';
 import {modelEvidenceMarkup} from './message-content.js';
+import {watchEdges} from './side-panel.js';
 import {escapeHTML as esc,icon} from './ui.js';
 
 const list=value=>Array.isArray(value)?value:[];
@@ -13,6 +14,7 @@ const BUSY=new Set(['waiting_approval','waiting_for_approval','awaiting_approval
 const SUGGESTIONS=['O que você pode fazer por mim?','Me ajude a organizar as prioridades da semana','Quero te ensinar como fazemos algo aqui'];
 const ABOUT_ICON='<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M15 4v16"/></svg>';
 const LIST_ICON='<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>';
+const FILES_ICON='<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg>';
 const BACK_ICON='<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m14 5-7 7 7 7"/></svg>';
 
 const date=value=>{const day=new Date(value);return value&&!Number.isNaN(day.valueOf())?day:null;};
@@ -65,7 +67,7 @@ function lastAnswerModel(conversation){
 }
 
 // Controls that a repaint replaces, so the keyboard stays where the person left it.
-const HELD=['data-cv','data-cv-area','data-agent-new','data-cv-fold','data-cv-rest','data-channel','data-oa'];
+const HELD=['data-cv','data-cv-area','data-agent-new','data-cv-fold','data-cv-rest','data-channel','data-oa','data-files-open'];
 function hold(roots){
  const find=selector=>roots.map(root=>root.querySelector(selector)).find(Boolean),active=document.activeElement,panel=find('.cv-about'),scroll=panel?.scrollTop||0;
  const attribute=roots.some(root=>root.contains(active))&&HELD.find(name=>active.hasAttribute(name));
@@ -150,7 +152,7 @@ function createLayout({chat,listHost,docked,userName,onRoute,onAbout,onList,team
  // With the list put away, a decision that waits in another conversation or meeting still shows here.
  // The list is read one kind at a time; open meetings come along with every reading.
  const others=view=>view.all.some(item=>item.id!==view.conversationId&&awaits(item));
- const header=(view,title,detail,portrait)=>`<header class="cv-header"><button type="button" class="cv-icon cv-show-list" data-cv="list-show" aria-label="Mostrar conversas${others(view)?'. Outra conversa precisa da sua decisão':''}" title="Mostrar conversas">${LIST_ICON}${others(view)?'<span class="cv-dot"></span>':''}</button><button type="button" class="cv-icon cv-back" data-oa="sidebar-open" aria-label="Voltar para a lista">${BACK_ICON}</button>${portrait}<div class="cv-heading"><h1 id="oa-title">${esc(title)}</h1><p>${esc(detail)}</p></div><button type="button" class="cv-icon" data-cv="about" aria-label="Sobre a conversa" title="Sobre a conversa" aria-controls="cv-about" aria-expanded="false">${ABOUT_ICON}</button></header>`;
+ const header=(view,title,detail,portrait)=>`<header class="cv-header"><button type="button" class="cv-icon cv-show-list" data-cv="list-show" aria-label="Mostrar conversas${others(view)?'. Outra conversa precisa da sua decisão':''}" title="Mostrar conversas">${LIST_ICON}${others(view)?'<span class="cv-dot"></span>':''}</button><button type="button" class="cv-icon cv-back" data-oa="sidebar-open" aria-label="Voltar para a lista">${BACK_ICON}</button>${portrait}<div class="cv-heading"><h1 id="oa-title">${esc(title)}</h1><p>${esc(detail)}</p></div><button type="button" class="cv-icon" data-files-open aria-label="Arquivos desta conversa" title="Arquivos desta conversa" aria-expanded="false" hidden>${FILES_ICON}</button><button type="button" class="cv-icon" data-cv="about" aria-label="Sobre a conversa" title="Sobre a conversa" aria-controls="cv-about" aria-expanded="false">${ABOUT_ICON}</button></header>`;
  return {
   listHost,docked,onRoute,hour,hold,sift,fold,
   pieces:['.cv-new','.cv-filter','.cv-rows','.cv-header','.cv-about','.oa-delivery','.oa-live-support','.oa-messages','.oa-feedback','.oa-document'],
@@ -191,6 +193,7 @@ export function mountConversations(host,{listHost=null,route='',selectedProfile=
  let aboutOpen=roomy.matches&&preference!=='closed';
  const docked=()=>!!listHost&&!narrow.matches&&!document.body.classList.contains('sidebar-collapsed');
  host.innerHTML='<div class="cv-page"><div class="cv-notices"></div><div class="cv-body"><div class="cv-chat"></div><div class="cv-channel" hidden></div></div></div>';
+ watchEdges(host,{signal});
  const chat=host.querySelector('.cv-chat'),pane=host.querySelector('.cv-channel'),shell=host.querySelector('.cv-page');
  // Open or closed is written after each repaint, so that toggling never makes the panel look changed.
  const about={sync(){
