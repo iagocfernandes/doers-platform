@@ -448,11 +448,11 @@ test('without other models the conversation goes on, and the field says what is 
  assert.equal(asked,first+1);assert.equal(ui.one('.oa-model-pick>span').textContent,'Forte 2');assert.equal(ui.one('[name="chat-model"]').disabled,false);ui.close();
 });
 test('leaving while the models load does not leave the choice locked',async()=>{
- let answer,asked=0;const ui=await open({route:'c1',failOn:'fora',extra:{onModels:()=>{asked++;return new Promise(resolve=>{answer=resolve;});}}});
- const give=async()=>{answer({connection:{model:'m-forte'},models:[{id:'m-forte',name:'Forte 2'}]});await settle();};
- assert.equal(ui.one('[name="chat-model"]').disabled,true);const first=answer;ui.view.route('c2');ui.view.route('c1');first({models:[]});await settle();await give();
- for(let i=0;i<3&&ui.one('[name="chat-model"]').disabled;i++){ui.one('[data-oa="reload"]').click();await settle();await give();}
- assert.equal(ui.one('[name="chat-model"]').disabled,false);assert.ok(asked<6);ui.close();
+ const gives=[],slow=(action,payload)=>payload.conversation_id==='x'?new Promise(()=>{}):null;
+ const ui=await open({route:'c1',answer:slow,extra:{onModels:()=>new Promise(resolve=>gives.push(resolve))}}),list={connection:{model:'m-forte'},models:[{id:'m-forte',name:'Forte 2'}]};
+ assert.equal(ui.one('[name="chat-model"]').disabled,true);ui.view.route('x');await settle();
+ gives.forEach(give=>give(list));await settle();ui.view.route('c1');await settle();gives.forEach(give=>give(list));await settle();
+ assert.equal(ui.one('[name="chat-model"]').disabled,false);assert.equal(ui.one('.oa-model-pick>span').textContent,'Forte 2');ui.close();
 });
 test('in the office, a text goes back only with the agent it was written for',async()=>{
  const host=document.querySelector('#page'),calls=[],rows=[conversation('c1','default','Oi',DAY)];
