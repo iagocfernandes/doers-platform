@@ -116,6 +116,10 @@ class DoersPluginTests(unittest.TestCase):
         self.assertIn('grande demais', ask(acao='criar_pagina', parametros={'texto': 'x' * 400000})['erro'])
         self.answer = {'error': {'code': 'interno-secreto'}}
         self.assertEqual(ask(), {'erro': plugin.WORKSPACE_UNAVAILABLE})
+        self.answer = {'error': {'code': 'broker_unavailable'}}
+        self.assertEqual(ask(), {'erro': plugin.AGAIN})
+        with patch.object(plugin.socket.socket, 'connect', side_effect=TimeoutError):
+            self.assertEqual(ask(), {'erro': plugin.AGAIN})
         known = len(self.asked)
         self.assertEqual(ask('outra'), {'erro': plugin.WORKSPACE_UNAVAILABLE})
         self.session = {'HERMES_SESSION_PLATFORM': 'whatsapp'}

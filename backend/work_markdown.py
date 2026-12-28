@@ -1,43 +1,73 @@
-"""Text with the usual marks, as an agent writes it, turned into the blocks of a page."""
+"""Text with the usual marks, as an agent writes it, turned into the blocks of a page.
+
+Every step reads the text a fixed number of times: this runs inside the panel, and a long line must not hold it.
+What is not a mark stays as written, so nothing the agent wrote disappears; only the language of a code block does.
+"""
 import re
 
 MAX_LISTS = 4  # Deeper lists would pass the depth a page accepts.
 MAX_CELLS = 20
-UUID = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
-FENCE = re.compile(r'\s*(```|~~~)')
-HEADING = re.compile(r'\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$')
-RULE = re.compile(r'\s{0,3}([-*_])(?:\s*\1){2,}\s*$')
-QUOTE = re.compile(r'\s{0,3}>\s?(.*)$')
-ITEM = re.compile(r'(\s*)([-*+]|\d{1,4}[.)])\s+(.*)$')
-CHECK = re.compile(r'\[([ xX])\]\s+(.*)$')
-TABLE = re.compile(r'\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$')
-PAGE = re.compile(rf'\s*(?:\[[^\[\]\n]+\]\(\S*#work/pages/({UUID})\)|\S*#work/pages/({UUID}))\s*$')
-INLINE = re.compile(r'\\(?P<plain>[\\`*_~\[\]()#|>+.!-])|`(?P<code>[^`]+)`|\[(?P<label>[^\[\]\n]+)\]\((?P<url>[^\s()]+(?:\([^\s()]*\)[^\s()]*)*)\)'
-                    r'|\*\*(?=\S)(?P<bold>.+?)(?<=\S)\*\*|~~(?=\S)(?P<strike>.+?)(?<=\S)~~'
-                    r'|(?<![\w*])\*(?=[^\s*])(?P<star>[^*]+?)(?<=\S)\*(?![\w*])|(?<!\w)_(?=[^\s_])(?P<line>[^_]+?)(?<=\S)_(?!\w)')
+FENCE = re.compile(r' *(`{3,}|~{3,}) *[\w+#.-]*$')
+HEADING = re.compile(r' {0,3}(#{1,6}) +(\S.*)$')
+QUOTE = re.compile(r' {0,3}> ?(.*)$')
+ITEM = re.compile(r' *([-*+]|\d{1,4}[.)]) +(\S.*)$')
+CHECK = re.compile(r'\[([ xX])\] +(\S.*)$')
+DASHES = re.compile(r':?-+:?')
+# Only the short address, the one the cards of this panel have: a complete one may be of another place.
+PAGE = re.compile(r' *(?:\[[^\[\]]+\]\(#work/pages/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\)|#work/pages/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})) *$')
+TOKEN = re.compile(r'\\(?P<plain>[\\`*_~\[\]()#|>+.!-])|(?P<ticks>`{1,3})(?P<code>[^`]+)(?P=ticks)(?!`)'
+                   r'|\[(?P<label>[^\[\]]+)\]\((?P<url>[^\s()]+(?:\([^\s()]*\)[^\s()]*)*)\)'
+                   r'|(?P<address>https?://[^\s<>]+)|(?P<mark>\*{1,3}|~~|_+)')
+MARKS = {'***': ('bold', 'italic'), '**': ('bold',), '*': ('italic',), '_': ('italic',), '~~': ('strike',)}
 
 
-def inline(value, marks=()):
+def inline(value):
     """Text nodes of one line. A page has no mark for links, so the address stays readable beside its words."""
-    found, last = [], 0
-
-    def add(text, kinds=marks):
-        if text:
-            found.append({'type': 'text', 'text': text} | ({'marks': [{'type': kind} for kind in kinds]} if kinds else {}))
-    for match in INLINE.finditer(value):
-        add(value[last:match.start()])
-        last, kind = match.end(), match.lastgroup
+    pieces, marks, position = [], [], 0  # (text, own marks), and (piece, mark, may open, may close)
+    while match := TOKEN.search(value, position):
+        if match.start() > position:
+            pieces.append((value[position:match.start()], ()))
+        position, kind = match.end(), match.lastgroup
         if kind == 'plain':
-            add(match['plain'])
-        elif kind == 'code':
-            add(match['code'], (*marks, 'code') if 'code' not in marks else marks)
-        elif kind == 'url':
-            add(match['label'] if match['label'] == match['url'] else f"{match['label']} ({match['url']})")
+            pieces.append((match['plain'], ()))
+        elif match['code'] is not None:
+            pieces.append((match['code'], ('code',)))
+        elif match['url'] is not None:
+            pieces.append((match['label'] if match['label'] == match['url'] else f"{match['label']} ({match['url']})", ()))
+        elif match['address'] is not None:
+            address = match['address'].rstrip('*_~.,;:!?)"\'')
+            position = match.start() + len(address)
+            pieces.append((address, ()))
         else:
-            mark = {'star': 'italic', 'line': 'italic'}.get(kind, kind)
-            found.extend(inline(match[kind], marks if mark in marks else (*marks, mark)))
-    add(value[last:])
-    return found
+            before, after = value[match.start() - 1:match.start()], value[position:position + 1]
+            if match['mark'] in MARKS:
+                marks.append((len(pieces), match['mark'], bool(after.strip()) and not before.isalnum(), bool(before.strip()) and not after.isalnum()))
+            pieces.append((match['mark'], ()))
+    pieces.append((value[position:], ()))
+    # Each mark has at most one start waiting. The end of one drops the starts that came after it: they stay as text.
+    opened, starts, ends = [], {}, {}
+    for index, mark, opens, closes in marks:
+        waiting = next((n for n, (_, kind) in enumerate(opened) if kind == mark), None)
+        if closes and waiting is not None and index > opened[waiting][0] + 1:
+            starts[opened[waiting][0]] = ends[index] = mark
+            del opened[waiting:]
+        elif opens:
+            if waiting is not None:
+                del opened[waiting]
+            opened.append((index, mark))
+    found, active = [], []
+    for index, (text, own) in enumerate(pieces):
+        if index in starts:
+            active.append(starts[index])
+        elif index in ends:
+            active.remove(ends[index])
+        elif text:
+            kinds = list(dict.fromkeys([kind for mark in active for kind in MARKS[mark]] + list(own)))
+            if found and found[-1][1] == kinds:
+                found[-1][0].append(text)
+            else:
+                found.append(([text], kinds))
+    return [{'type': 'text', 'text': ''.join(texts)} | ({'marks': [{'type': kind} for kind in kinds]} if kinds else {}) for texts, kinds in found]
 
 
 def paragraph(lines, kind='paragraph', **attrs):
@@ -48,13 +78,15 @@ def paragraph(lines, kind='paragraph', **attrs):
 
 
 def cells(line):
-    return [cell.strip().replace('\\|', '|') for cell in re.split(r'(?<!\\)\|', re.sub(r'(?<!\\)\|$', '', line.strip().removeprefix('|')))]
+    line = line.strip().removeprefix('|')
+    line = line[:-1] if line.endswith('|') and not line.endswith('\\|') else line
+    return [cell.strip().replace('\\|', '|') for cell in re.split(r'(?<!\\)\|', line)]
 
 
 def table(rows):
     """One table, or several with the same header when there are more rows than a page accepts in one."""
-    width = len(rows[0])
-    rows = [(row + [''] * width)[:width] for row in rows]
+    width = min(max(map(len, rows)), MAX_CELLS)
+    rows = [row + [''] * (width - len(row)) if len(row) <= width else [*row[:width - 1], ' | '.join(row[width - 1:])] for row in rows]
     line = lambda row, kind: {'type': 'tableRow', 'content': [{'type': kind, 'content': [paragraph([cell])]} for cell in row]}
     body = rows[1:] or [[''] * width]
     return [{'type': 'table', 'content': [line(rows[0], 'tableHeader'), *(line(row, 'tableCell') for row in body[start:start + MAX_CELLS - 1])]}
@@ -62,89 +94,110 @@ def table(rows):
 
 
 def starts_table(lines, index):
-    return ('|' in lines[index] and index + 1 < len(lines) and '|' in lines[index + 1] and TABLE.match(lines[index + 1]) is not None
-            and len(cells(lines[index])) == len(cells(lines[index + 1])) <= MAX_CELLS)
+    if '|' not in lines[index] or index + 1 == len(lines) or '|' not in lines[index + 1]:
+        return False
+    rule = cells(lines[index + 1])
+    return all(DASHES.fullmatch(cell) for cell in rule) and len(rule) == len(cells(lines[index]))
+
+
+def is_rule(line):
+    signs = ''.join(line.split())
+    return len(signs) >= 3 and signs[0] in '-*_' and not signs.strip(signs[0]) and indent(line) < 4
 
 
 def starts_block(lines, index):
     line = lines[index]
-    return any(shape.match(line) for shape in (FENCE, HEADING, RULE, QUOTE, ITEM, PAGE)) or starts_table(lines, index)
+    return is_rule(line) or any(shape.match(line) for shape in (FENCE, HEADING, QUOTE, ITEM, PAGE)) or starts_table(lines, index)
 
 
-def items(lines, index, level):
-    """The list that starts here, with what is written under each item, and the line after it."""
-    indent = lambda line: len(line) - len(line.lstrip())
-    base, order = indent(lines[index]), ITEM.match(lines[index])[2]
-    kind = 'taskList' if not order[0].isdigit() and CHECK.match(ITEM.match(lines[index])[3]) else 'orderedList' if order[0].isdigit() else 'bulletList'
-    content = []
-    while index < len(lines):
+def indent(line):
+    return len(line) - len(line.lstrip())
+
+
+def list_kind(found):
+    return 'orderedList' if found[1][0].isdigit() else 'taskList' if CHECK.match(found[2]) else 'bulletList'
+
+
+def items(lines, written, index, level):
+    """The list that starts here, with what is written under each item, and the line after it.
+
+    `written` has, for each line, the first one from it on that is not empty.
+    """
+    base, first = indent(lines[index]), ITEM.match(lines[index])
+    kind, content, end = list_kind(first), [], len(lines)
+    while index < end:
         found = ITEM.match(lines[index])
-        if not found or indent(lines[index]) > base + 1 or indent(lines[index]) < base or RULE.match(lines[index]):
-            break
-        check = CHECK.match(found[3])
-        if kind != ('taskList' if check and not found[2][0].isdigit() else 'orderedList' if found[2][0].isdigit() else 'bulletList'):
+        if not found or not base <= indent(lines[index]) <= base + 1 or is_rule(lines[index]) or list_kind(found) != kind:
             break
         index += 1
         under = []
-        while index < len(lines):
-            line, after = lines[index], next((n for n in range(index, len(lines)) if lines[n].strip()), None)
-            if after is None or indent(lines[after]) <= base + (after == index and bool(ITEM.match(line))):
+        while index < end and written[index] < end:
+            line = lines[written[index]]
+            # Right below, one space more is still the same list; after an empty line, any space belongs to the item.
+            if indent(line) <= base + (written[index] == index and ITEM.match(line) is not None):
                 break
-            under.append(line)
-            index += 1
-        while index < len(lines) and not lines[index].strip():
-            after = next((n for n in range(index, len(lines)) if lines[n].strip()), None)
-            if after is None or not ITEM.match(lines[after]) or indent(lines[after]) != base:
-                break
-            index = after
+            under += lines[index:written[index] + 1]
+            index = written[index] + 1
+        if index < end and written[index] < end and ITEM.match(lines[written[index]]) and indent(lines[written[index]]) == base:
+            index = written[index]
         least = min((indent(line) for line in under if line.strip()), default=0)
         under = [line[least:] for line in under]
-        text = check[2] if kind == 'taskList' else found[3]
-        below = [] if not any(line.strip() for line in under) else (
-            blocks(under, level + 1) if level < MAX_LISTS else [paragraph([line for line in under if line.strip()])])
-        content.append({'type': 'taskItem' if kind == 'taskList' else 'listItem', 'content': [paragraph([text]), *below]} |
-                       ({'attrs': {'checked': check[1] != ' '}} if kind == 'taskList' else {}))
-    start = int(order[:-1]) if kind == 'orderedList' else 1
+        check = CHECK.match(found[2]) if kind == 'taskList' else None
+        below = [] if not under else blocks(under, level + 1) if level < MAX_LISTS else [paragraph([line for line in under if line.strip()])]
+        content.append({'type': 'taskItem' if check else 'listItem', 'content': [paragraph([check[2] if check else found[2]]), *below]} |
+                       ({'attrs': {'checked': check[1] != ' '}} if check else {}))
+    start = int(first[1][:-1]) if kind == 'orderedList' else 1
     return {'type': kind, 'content': content} | ({'attrs': {'start': start}} if start > 1 else {}), index
 
 
+def heading(found):
+    words = found[2].rstrip()
+    bare = words.rstrip('#')  # Closing signs come after a space: "C#" is a name.
+    words = bare.rstrip() if bare.endswith(' ') else words
+    return paragraph([words], 'heading', level=min(len(found[1]), 3))
+
+
 def blocks(lines, level=1):
-    found, index = [], 0
-    while index < len(lines):
+    found, index, end = [], 0, len(lines)
+    written = [end] * end
+    for n in range(end - 1, -1, -1):
+        written[n] = n if lines[n].strip() else written[n + 1] if n + 1 < end else end
+    until = lambda start, stop: next((n for n in range(start, end) if stop(n)), end)  # noqa: E731
+    while index < end:
         line = lines[index]
         if not line.strip():
-            index += 1
+            index = written[index]
         elif fence := FENCE.match(line):
-            end = next((n for n in range(index + 1, len(lines)) if lines[n].strip().startswith(fence[1])), len(lines))
-            code = [[{'type': 'text', 'text': row, 'marks': [{'type': 'code'}]}] if row else [] for row in lines[index + 1:end]]
+            close = until(index + 1, lambda n: lines[n].strip().startswith(fence[1]) and not lines[n].strip().strip(fence[1][0]))
+            code = [[{'type': 'text', 'text': row, 'marks': [{'type': 'code'}]}] if row else [] for row in lines[index + 1:close]]
             found += [paragraph(code)] if code else []
-            index = end + 1
+            index = close + 1
         elif page := PAGE.match(line):
             found.append({'type': 'workspacePageLink', 'attrs': {'pageId': page[1] or page[2]}})
             index += 1
-        elif heading := HEADING.match(line):
-            found.append(paragraph([heading[2]], 'heading', level=min(len(heading[1]), 3)))
+        elif title := HEADING.match(line):
+            found.append(heading(title))
             index += 1
-        elif RULE.match(line):
+        elif is_rule(line):
             found.append({'type': 'horizontalRule'})
             index += 1
         elif starts_table(lines, index):
-            end = next((n for n in range(index + 2, len(lines)) if '|' not in lines[n]), len(lines))
-            found += table([cells(row) for row in (line, *lines[index + 2:end])])
-            index = end
+            close = until(index + 2, lambda n: '|' not in lines[n])
+            found += table([cells(row) for row in (line, *lines[index + 2:close])])
+            index = close
         elif QUOTE.match(line):
-            end = next((n for n in range(index, len(lines)) if not QUOTE.match(lines[n])), len(lines))
-            inside = [QUOTE.match(row)[1] for row in lines[index:end]]
+            close = until(index, lambda n: not QUOTE.match(lines[n]))
+            inside = [QUOTE.match(row)[1] for row in lines[index:close]]
             inside = blocks(inside, level + 1) if level < MAX_LISTS else [paragraph(inside)]
             found += [{'type': 'blockquote', 'content': inside}] if inside else []
-            index = end
+            index = close
         elif ITEM.match(line):
-            block, index = items(lines, index, level)
+            block, index = items(lines, written, index, level)
             found.append(block)
         else:
-            end = next((n for n in range(index + 1, len(lines)) if not lines[n].strip() or starts_block(lines, n)), len(lines))
-            found.append(paragraph(lines[index:end]))
-            index = end
+            close = until(index + 1, lambda n: not lines[n].strip() or starts_block(lines, n))
+            found.append(paragraph(lines[index:close]))
+            index = close
     return found
 
 

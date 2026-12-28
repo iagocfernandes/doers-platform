@@ -32,7 +32,7 @@ COMPANY, PERSON = 'empresa', 'so_quem_pediu'
 MAX_FOUND = 20
 MAX_RECORDS = 100
 # How much text one search opens, newest first, after looking at every title.
-MAX_SCAN = 2_000_000
+MAX_SCAN, OPEN_COST = 2_000_000, 200
 CARD = 'Para mostrar o item na conversa, escreva o valor de "cartao" sozinho em uma linha da resposta, sem mudar o endereço.'
 HINT = ('Para procurar, ler ou criar páginas e bases de dados no Espaço de trabalho deste painel, use a ferramenta doers_espaco_de_trabalho, se ela existir '
         'neste agente. Crie só quando pedirem ou quando a entrega pedida for uma página ou base, e mostre o cartão que ela devolver. '
@@ -228,7 +228,7 @@ class Call:
         return entry
 
     def search(self, wanted, kinds):
-        """Items whose title has every word, then the ones whose text has them, the newest first in each group."""
+        """Items whose title has every word, then the ones whose text has them, the newest first in each group, and if some were left closed."""
         # A title as saved, and the text a second look opens. Records are pages too.
         sources = {
             'page': [('''SELECT page.id,page.title,page.updated,page.document AS body,NULL AS data FROM office_workspace_pages page
@@ -248,19 +248,20 @@ class Call:
         titled = [(kind, item_id) for _, kind, item_id, title in rows if all(word in plain(title) for word in wanted)]
         if not wanted or len(titled) > MAX_FOUND:
             return titled, False
-        known, size, inside = set(titled), 0, []
-        for kind, sql, params in every:
-            for row in self.db.execute(f'SELECT * FROM ({sql}) ORDER BY updated DESC', params):
-                if (kind, row['id']) in known:
-                    continue
-                size += len(row['body'] or '') + len(row['data'] or '')
-                if size > MAX_SCAN:
-                    break
-                data = json.loads(row['data'] or 'null')
-                seen = ' '.join((row['title'], data if isinstance(data, str) else self.said(data), plain_text(json.loads(row['body'] or 'null'))))
-                if all(word in plain(seen) for word in wanted):
-                    inside.append((row['updated'], kind, row['id']))
-        return titled + [(kind, item_id) for _, kind, item_id in sorted(inside, reverse=True)], size > MAX_SCAN
+        known, size = set(titled), 0
+        for _, kind, item_id, title in rows:
+            if (kind, item_id) in known:
+                continue
+            if size > MAX_SCAN:
+                return titled, True
+            row = next(row for sql, params in sources[kind] for row in self.db.execute(f'SELECT data,body FROM ({sql}) WHERE id=?', (*params, item_id)))
+            # Opening an item costs something even when it is empty.
+            size += len(row['body'] or '') + len(row['data'] or '') + OPEN_COST
+            data = json.loads(row['data'] or 'null')
+            seen = plain(' '.join((title, data if isinstance(data, str) else self.said(data), plain_text(json.loads(row['body'] or 'null')))))
+            if all(word in seen for word in wanted):
+                titled.append((kind, item_id))
+        return titled, False
 
     @staticmethod
     def said(data):

@@ -286,7 +286,7 @@ class Switch:
                 need(folder.is_dir() and PLUGIN in active(read(home / 'config.yaml'), profile), f'o plugin não está instalado em {profile}')
                 need(not any(path.is_symlink() for path in folder.rglob('*')), f'há um link no plugin de {profile}')
                 found.append(self.contents(folder))
-                for path in (home / 'plugins', folder, *(p for p in folder.rglob('*') if p.is_dir())):
+                for path in (home, home / 'plugins', folder, *(p for p in folder.rglob('*') if p.is_dir())):
                     self.open_to_agent(path)
         need(all(files == found[0] for files in found), 'os agentes têm versões diferentes do plugin')
         return homes, found[0]
@@ -295,21 +295,23 @@ class Switch:
         return sha(json.dumps({name: sha(raw) for name, raw in files.items()}, sort_keys=True).encode())
 
     def swap(self, homes, files):
-        """Troca o plugin agente por agente. A pasta nova fica pronta ao lado antes de a antiga sair."""
+        """Troca o plugin agente por agente. A pasta nova fica pronta antes de a antiga sair.
+
+        As pastas de passagem ficam fora de `plugins`, onde o Hermes carregaria uma sobra."""
         with self.agent():
             for home in homes.values():
                 folder = home / 'plugins' / PLUGIN
-                self.sweep(home / 'plugins')
-                fresh = Path(tempfile.mkdtemp(dir=home / 'plugins', prefix=TEMPORARY))
+                self.sweep(home)
+                fresh = Path(tempfile.mkdtemp(dir=home, prefix=TEMPORARY))
                 for name, raw in files.items():
                     (fresh / name).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                     (fresh / name).write_bytes(raw)
                     (fresh / name).chmod(0o600)
-                old = home / 'plugins' / (TEMPORARY + 'antigo')
+                old = home / (TEMPORARY + 'antigo')
                 if folder.is_dir():
                     folder.rename(old)
                 fresh.rename(folder)
-                self.sweep(home / 'plugins')
+                self.sweep(home)
 
     def update(self):
         self.stopped()
@@ -338,6 +340,7 @@ class Switch:
         with self.agent():
             homes = self.homes()
             for home in homes.values():
+                self.open_to_agent(home)
                 self.open_to_agent(home / 'plugins')
         old = {name: text.encode() for name, text in saved['antes'].items()}
         self.swap(homes, old)

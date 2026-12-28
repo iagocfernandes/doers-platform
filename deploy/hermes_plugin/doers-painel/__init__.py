@@ -48,6 +48,9 @@ SCHEMA = {
 }
 
 WORKSPACE_UNAVAILABLE = 'O Espaço de trabalho não está disponível nesta conversa. Ele funciona nas conversas e nos canais do painel da Doers.'
+# Sem resposta, o item pode ter sido criado. O serviço reconhece a mesma chamada no mesmo pedido.
+AGAIN = 'O painel não respondeu a tempo. Repita uma vez exatamente a mesma chamada: ela não cria nada duas vezes. Se falhar de novo, conte à pessoa que pode ter ficado pela metade.'
+WORKSPACE_ERRORS = {'too_large': 'O pedido é grande demais. Divida em partes.', 'timeout': AGAIN, 'broker_unavailable': AGAIN}
 WORKSPACE_SCHEMA = {
     'name': WORKSPACE,
     'description': (
@@ -77,6 +80,8 @@ def _request(path, payload, timeout, limit=MAX_REQUEST):
             with connection.makefile('rb') as response:
                 raw = response.readline(MAX_RESPONSE + 1)
         value = json.loads(raw) if raw.endswith(b'\n') else None
+    except TimeoutError:
+        raise Refused('timeout') from None
     except (OSError, ValueError, TypeError, RecursionError):
         raise Refused('unavailable') from None
     if isinstance(value, dict) and isinstance(value.get('error'), dict):
@@ -188,7 +193,7 @@ class Panel:
             result = _request(path, dict(self._panel_turn(session_id, task_id), operation='workspace_tool', action=args.get('acao') or None,
                                          arguments=args.get('parametros') or {}), 30, MAX_WORKSPACE_REQUEST)
         except Refused as error:
-            result = {'erro': 'O pedido é grande demais. Divida em partes.' if str(error) == 'too_large' else WORKSPACE_UNAVAILABLE}
+            result = {'erro': WORKSPACE_ERRORS.get(str(error), WORKSPACE_UNAVAILABLE)}
         return json.dumps(result, ensure_ascii=False)
 
     def _channel(self, session_id, task_id):

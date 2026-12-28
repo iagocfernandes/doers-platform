@@ -193,6 +193,23 @@ class SwitchTest(unittest.TestCase):
             self.write(home / 'plugins/doers-painel/extra/antigo.txt', 'x')
         return self.files()
 
+    def test_interrupted_swap_leaves_nothing_where_hermes_looks_for_plugins(self):
+        self.older()
+        rename, calls = switch.Path.rename, []
+
+        def stop(path, target):
+            calls.append(path)
+            if len(calls) == 2:
+                raise KeyboardInterrupt
+            return rename(path, target)
+        with mock.patch.object(switch.Path, 'rename', stop), self.assertRaises(KeyboardInterrupt):
+            self.sut.swap(self.sut.homes(), self.sut.files)
+        left = [name for name in self.files() if switch.TEMPORARY in name]
+        self.assertTrue(left)
+        self.assertFalse([name for name in left if 'plugins/' + switch.TEMPORARY in name])
+        self.sut.swap(self.sut.homes(), self.sut.files)
+        self.assertFalse([name for name in self.files() if switch.TEMPORARY in name])
+
     def test_update_changes_only_the_plugin_and_can_be_undone(self):
         with self.assertRaises(switch.Stop):
             self.quiet(self.sut.update)  # Ainda não instalado.

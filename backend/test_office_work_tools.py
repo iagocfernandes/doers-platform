@@ -1,5 +1,6 @@
 """The agent finds, reads and creates in the Espaço de trabalho with the access of who asked, never more."""
 import json
+import time
 import unittest
 from unittest.mock import Mock, patch
 from uuid import uuid4
@@ -84,8 +85,10 @@ class DirectToolTests(Tool, unittest.TestCase):
         self.assertIn('Nada encontrado', self.use('procurar', texto='diretoria xyz')['aviso'])
         with patch.object(tools, 'MAX_FOUND', 2):
             self.assertIn('mais resultados', self.use('procurar', texto='reembolso')['aviso'])
+        # With little room, the newest texts are the ones opened, whatever their kind.
         with patch.object(tools, 'MAX_SCAN', 1):
-            self.assertIn('não foram abertos', self.use('procurar', texto='reembolso')['aviso'])
+            found = self.use('procurar', texto='reembolso')
+            self.assertEqual((self.titles(found)[2:], 'mais antigos' in found['aviso']), (['Hotel'], True))
 
     def test_reads_an_item_by_its_card(self):
         page = self.page('Guia', 'Chegar às 8h')
@@ -252,6 +255,31 @@ class MarkdownTests(unittest.TestCase):
                          ['heading', 'paragraph', 'bulletList', 'orderedList', 'taskList', 'blockquote', 'horizontalRule', 'paragraph', 'workspacePageLink'])
         self.assertIsNone(from_markdown(' \n '))
         self.assertEqual(plain_text(from_markdown('a **b** _c_ ~~d~~ `e*` [f](https://g.test) 2*3*4 nome_do_campo')), 'a b c d e* f (https://g.test) 2*3*4 nome_do_campo')
+
+    def test_nothing_written_disappears(self):
+        for text, said in (('## Curso de C#', 'Curso de C#'), ('## Fim ##', 'Fim'), ('```rm -rf``` apaga tudo\nfim', 'rm -rf apaga tudo\nfim'),
+                           ('``` isto é texto', '``` isto é texto'), ('|a|b|\n|-|-|\n|1|2|3 extra|', 'a | b | \n1 | 2 | 3 extra'), ('https://x.test/_next_/*a*', 'https://x.test/_next_/*a'),
+                           ('2**10 ou 3**2', '2**10 ou 3**2'), ('__init__ e *.py e *.js', '__init__ e *.py e *.js'), ('**https://x.test/a**, **a *b* c**', 'https://x.test/a, a b c'),
+                           ('***a*** **b _c** d_', 'a b _c d_'), ('5 * 3 * 2 ** 2', '5 * 3 * 2 ** 2'), ('~~a **b~~ c**', 'a **b c**')):
+            with self.subTest(text=text):
+                self.assertEqual(plain_text(document(from_markdown(text))), said + ('*' if said.endswith('*a') else ''))
+        wide = '|'.join(f'c{n}' for n in range(30))
+        said = plain_text(document(from_markdown(f'{wide}\n{"|".join(["-"] * 30)}\n{wide}')))
+        self.assertEqual([said.count(f'c{n}') for n in range(10, 30)], [2] * 20)
+        page = '11111111-1111-4111-8111-111111111111'
+        self.assertEqual(plain_text(from_markdown(f'[Outro](https://outro.test/#work/pages/{page})')), f'Outro (https://outro.test/#work/pages/{page})')
+        self.assertEqual(from_markdown('**a *b***x')['content'][0]['content'], [{'type': 'text', 'text': '**a *b***x'}])
+
+    def test_no_text_holds_the_panel(self):
+        size = 32000
+        worst = ['# a' + ' ' * size + 'b', '# a' + ' ' * size + '#', '- a\n' + '\n' * size + '  b', ' ' * size + '|\n' + ' ' * size + '|x', '---' + ' ' * size + 'b', '| ' * (size // 2) + '\n' + '|-' * (size // 2),
+                 ' ' * size + '- a', '- [ ]' + ' ' * size, '1.' + ' ' * size, '`' * size, '\\' * size, '#work/pages/' * (size // 12)]
+        worst += [piece * (size // len(piece)) for piece in ('**a ', '~~a ', '*a ', '_a ', '***a ', '[a](', '[a](b(c)', '[', '> ', '- ', ' - a\n', 'a**', '**a** ', '`a', '``a', 'https://', 'a|', '|a\n|-\n', '```\n', '- a\n\n', '- a\n  - b\n')]
+        start = time.process_time()
+        for text in worst:
+            from_markdown(text)
+        # Milliseconds each. The old shapes took from seconds to hours.
+        self.assertLess(time.process_time() - start, 10)
 
     def test_deep_lists_and_long_tables_fit_what_a_page_accepts(self):
         deep = '\n'.join('  ' * level + f'- n{level}' for level in range(12))
