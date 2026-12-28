@@ -618,3 +618,17 @@ Ensaio P0 no commit exato: [52182822899](https://github.com/iagocfernandes/doers
 **Achado de acabamento,** corrigido no PR #172 e ainda não publicado: o aviso "A primeira publicação sai amanhã" continuava na tela depois de a rotina já ter publicado.
 
 **Ainda não comprovado:** a publicação no horário marcado, sem ninguém pedir; "sem novidade" e falha com um agente real; contas de operador e só leitura; duas pessoas reais no mesmo canal; celular físico e leitor de tela.
+
+## Décima nona publicação, 27/12/2026
+
+Release `2fc67a75594fc4d21a32de5a7019a505799a9f9a`, entre 23:40:46 e 23:41:58 UTC, no painel de teste da Doers. Substitui `ca0fdad`. Traz a [retirada de Reuniões](../../decisoes/26-conversas-e-canais.md) (PR #172). Só a tela mudou: nenhum código de servidor e nenhuma migration.
+
+Ensaio P0 no commit exato: [52188612677](https://github.com/iagocfernandes/doers-platform/actions/runs/52188612677), aprovado. Um disparo anterior não chegou a começar, por falha de rede na consulta ao GitHub.
+
+**A troca:** concluída, sem volta automática. Dos contêineres do servidor, só o do painel de teste mudou; os das outras organizações e o painel de produção seguiram com o mesmo identificador e o mesmo horário de início. Conversas, modelos e Skills iguais; os três serviços ativos com o código do commit. Os 122 arquivos conferidos da tela têm o mesmo SHA-256 do commit.
+
+**Prova no navegador,** feita pelo titular na própria conta: a lista de Conversas sem as abas, com Canais, Agentes e "Reuniões antigas" recolhida no fim, e uma conversa com o Steve aberta.
+
+**O que o titular apontou:** as reuniões antigas também podem sair, e a escolha de modelo não estava à vista (ela ficava no painel "Sobre a conversa", fechado). As duas mudanças vão no PR seguinte.
+
+**Ainda não comprovado nesta release:** leitura de uma reunião antiga no painel publicado, escritório 3D sem a sala, celular físico, leitor de tela e contas de operador ou só leitura.
