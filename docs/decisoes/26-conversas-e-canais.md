@@ -58,15 +58,15 @@ Canais privados ficam fora desta fila, mas precisam existir antes de alguém tra
 | Quem abre | Todas as pessoas da empresa, inclusive quem só lê | O canal é de todos, e o painel do arquivo diz isso |
 | Quem envia | Quem pode escrever no canal: botão, colar, arrastar ou gravar áudio. O texto é opcional | Igual à conversa privada |
 | O que o agente recebe | Os arquivos do tópico que ele ainda não recebeu, começando pelos do pedido: até 10 arquivos e 40 MB por vez | Quem chama o agente depois não precisa enviar de novo |
-| O que o agente entrega | Até 5 arquivos e 20 MB por resposta, como na conversa. Aparecem no tópico | Uma regra só |
+| O que o agente entrega | Só o arquivo que a resposta cita como entrega, até 5 e 20 MB por vez. Aparece no tópico | A empresa inteira lê o canal: um rascunho deixado na pasta não pode aparecer |
 | Rotina | Cada rotina tem uma pasta própria. Só o arquivo citado na resposta é publicado | A pasta é a mesma em todas as execuções; um rascunho ou um arquivo antigo não sai por engano |
 | Teste de rotina | Diz os nomes dos arquivos que sairiam. Nada é guardado | O teste não publica |
-| Remover a mensagem | O arquivo sai junto e o conteúdo é apagado. O que um agente já leu continua na conversa dele | Remover precisa valer também para o anexo |
+| Remover a mensagem | O arquivo sai junto, e o painel apaga o conteúdo e as cópias que entregou aos agentes. O que um agente já leu, ou copiou para outro lugar, continua com ele | Remover precisa valer também para o anexo |
 | Espaço | Conta no limite de quem enviou ou chamou. Na rotina, de quem a criou | Os limites atuais continuam valendo |
 | Onde abre | Por cima do tópico, com abas só dos arquivos daquela mensagem. Voltar devolve o tópico como estava | A pessoa não perde o lugar |
 | "Pedir mudança" | Volta ao tópico com o nome do arquivo escrito e o agente que o fez já chamado. Nada é enviado sozinho | O pedido chega a quem fez |
 
-Um arquivo de canal só abre pelo endereço do canal, e um arquivo privado nunca abre por ele. Os arquivos que agentes já tinham entregue em canais, e que o canal só anunciava, passam a abrir. Uma rotina criada antes desta entrega aprende a pasta quando o texto dela é editado.
+Um arquivo de canal só abre pelo endereço do canal, e um arquivo privado nunca abre por ele. Quem perde o acesso ao canal com um arquivo aberto deixa de vê-lo na leitura seguinte. Os arquivos que agentes entregaram em canais antes desta entrega continuam fechados, porque não há como saber quais eram rascunho; é só pedir de novo. Uma rotina criada antes desta entrega aprende a pasta quando o texto dela é editado.
 
 ## Rotinas
 

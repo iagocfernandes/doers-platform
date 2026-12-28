@@ -29,7 +29,7 @@ from backend.memory_view import MemoryView, MemoryError, NODE_ID, SECTIONS as ME
 from backend.office_view import OfficeView
 from backend.agent_profiles import PROFILE
 from backend.profile_config_lock import profile_config_lock
-from backend.agent_admin import (MAX_ROUTINES, PROCESS_ID, NativeSkillConfig, native_cron_create, native_cron_remove, native_cron_run,
+from backend.agent_admin import (MAX_ROUTINES, MAX_STORED_PROMPT, PROCESS_ID, NativeSkillConfig, native_cron_create, native_cron_remove, native_cron_run,
                                  toggled_skills, validate_process_activation, validate_routine_create,
                                  validate_routine_remove)
 from backend.agent_learnings import (ENTRY_ID, SKILL_NAME, Learnings, NativeSkillHistory, people, skill_of,
@@ -376,7 +376,7 @@ class ControlBroker:
             if not isinstance(job_id, str) or not JOB_ID.fullmatch(job_id):
                 raise ValueError('id')
             actor = str(UUID(actor))
-            validate_change(change)
+            validate_change(change, MAX_STORED_PROMPT)
         except (ValueError, TypeError, AttributeError):
             raise BrokerError('invalid_change', 400) from None
         digest = hashlib.sha256(json.dumps([organization_id, agent_id, job_id, actor, change] + ([profile_id] if profile_id is not None else []), sort_keys=True).encode()).hexdigest()
@@ -489,7 +489,7 @@ class ControlBroker:
             if set(kwargs) != ({'actor_id', 'change'} if create else {'job_id', 'actor_id', 'change'}):
                 raise ValueError('fields')
             actor = str(UUID(kwargs['actor_id']))
-            change = validate_routine_create(kwargs['change']) if create else validate_routine_remove(kwargs['change'])
+            change = validate_routine_create(kwargs['change'], MAX_STORED_PROMPT) if create else validate_routine_remove(kwargs['change'])
             if not create and (not isinstance(kwargs['job_id'], str) or not JOB_ID.fullmatch(kwargs['job_id'])):
                 raise ValueError('id')
         except (ValueError, TypeError, AttributeError, KeyError):

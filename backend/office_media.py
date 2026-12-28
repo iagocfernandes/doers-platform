@@ -10,6 +10,7 @@ import shlex
 import re
 import time
 import zipfile
+from contextlib import suppress
 from pathlib import Path
 from itertools import islice
 from uuid import UUID, uuid4
@@ -324,11 +325,32 @@ class OfficeMedia:
             raise BrokerError('not_found', 404)
         return row
 
-    def erase(self, post):
-        for row in self.db.execute("SELECT id FROM office_media WHERE message=? AND storage_scope='channel'", (post,)).fetchall():
+    def erase(self, post, runs=()):
+        """Empty the files of a message. Returns the copies the agents worked with: `runs` are the requests of the topic."""
+        copies = []
+        for row in self.db.execute("SELECT id,filename,sha256,native_ref FROM office_media WHERE message=? AND storage_scope='channel'", (post,)).fetchall():
+            copies += [(run, 'inbox', row['id'] + Path(row['filename']).suffix.lower(), row['sha256']) for run in runs]
+            if row['native_ref']:
+                source = row['native_ref'].removesuffix(':' + row['filename']).split(':')
+                copies.append((source[1] if source[0] == 'routine' else source[0], 'outbox', row['filename'], row['sha256']))
             self.db.execute('DELETE FROM office_media_chunks WHERE media=?', (row['id'],))
             self.db.execute("UPDATE office_media SET status='discarded',received=0,filename='removido',native_ref=NULL WHERE id=?", (row['id'],))
         self.db.execute('DELETE FROM office_media_refused WHERE message=?', (post,))
+        return copies
+
+    def drop_copies(self, copies):
+        """Only the very same content is taken away: a routine may have written a newer file under that name."""
+        for folder, box, name, digest in copies:
+            with suppress(OSError):
+                directory = self._directory_fd(self.root / folder / box)
+                try:
+                    descriptor = os.open(name, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0), dir_fd=directory)
+                    with os.fdopen(descriptor, 'rb') as stream:
+                        same = stat.S_ISREG(os.fstat(stream.fileno()).st_mode) and hashlib.sha256(stream.read(MAX_FILE_SIZE + 1)).hexdigest() == digest
+                    if same:
+                        os.unlink(name, dir_fd=directory)
+                finally:
+                    os.close(directory)
 
     def refused(self, message):
         """What the agent tried to deliver in this answer and did not arrive, with the reason."""
@@ -496,10 +518,11 @@ class OfficeMedia:
 
     def capture_outputs(self, run, message, output=''):
         _, outbox = self.run_directories(run['id'])
-        context = self.db.execute('SELECT organization,agent,actor FROM office_conversations WHERE id=?', (run['conversation'],)).fetchone()
+        context = self.db.execute('SELECT organization,agent,actor,kind FROM office_conversations WHERE id=?', (run['conversation'],)).fetchone()
         if context is None:
             return
-        self._capture(run['id'], context, run['conversation'], message, output, outbox)
+        # The whole company reads a channel, so a draft left in the folder stays there: only what is named is delivered.
+        self._capture(run['id'], context, run['conversation'], message, output, outbox, only_named=context['kind'] == 'channel')
 
     def capture_routine(self, routine, execution, actor, message, output):
         """Every run of a routine delivers in the same folder, so only what this one names is its delivery."""
@@ -516,7 +539,7 @@ class OfficeMedia:
         directory = self._directory_fd(outbox)
         try:
             with os.scandir(directory) as entries:
-                names = sorted(entry.name for entry in islice(entries, 5000 if only_named else 100))
+                names = sorted(entry.name for entry in islice(entries, 50000 if only_named else 100))
             # Hermes names each delivery: what it only used on the way is not news to the person.
             named = self._named(output or '', names)
             # What was named comes first: a draft never takes the place of the delivery.

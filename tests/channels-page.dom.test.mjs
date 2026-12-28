@@ -477,6 +477,22 @@ test('a file of the channel opens without a topic, and leaves with its message o
  ui.all('.cv-row[data-channel]')[1].click();await settle();assert.equal(ui.one('.oa-file-document'),null);assert.equal(ui.one('.cv-channel').classList.contains('has-file-document'),false);
  ui.close();
 });
+test('an open file leaves with the access to the channel',async()=>{
+ for(const status of [403,404]){
+  const service=withFiles(),ui=await open({route:at(MARKETING,ROOT),service});
+  await click(ui,'[data-media-preview="csv"]');assert.ok(ui.one('.fv-grid'));
+  service.failing={action:'channel_get',message:'Sem acesso.',status};await ui.wake();
+  assert.equal(ui.one('.oa-file-document'),null,String(status));assert.equal(ui.one('.fv-grid'),null);
+  ui.close();
+ }
+});
+test('a file that finished while the settings were open is ready on the way back',async()=>{
+ const service=company(),hold=gate(),ui=await open({route:at(MARKETING),service,role:'owner'}),field=ui.write('room','Segue');
+ service.wait=action=>action==='upload'?hold.closed:null;await bring(field,'drop',[new File(['abc'],'a.txt')]);
+ await click(ui,'[data-ch="settings"]');hold.open();await settle();await click(ui,'[data-ch="settings"]');
+ assert.match(ui.one('.ch-room .oa-media-chip').textContent,/Pronto/);assert.equal(ui.one('.ch-room .ch-send').disabled,false);
+ ui.close();
+});
 test('a change is asked to the agent that made the file, in its topic',async()=>{
  const service=withFiles();service.replies[0].profile_id='default';const ui=await open({route:at(MARKETING,ROOT),service});ui.write('thread','Oi');
  await click(ui,'[data-media-preview="pdf"]');await click(ui,'[data-file-action="ask"]');

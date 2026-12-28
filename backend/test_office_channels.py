@@ -65,10 +65,13 @@ class ChannelTests(unittest.TestCase):
         part = self.ask('file', user, role, **{'channel_id': self.channel, 'attachment_id': file} | kwargs)
         return part['attachment']['name'], base64.b64decode(part['data_base64'])
 
+    def folder(self, index=-1):
+        return Path(re.search(r'neste diretório: (.+?)\. Não', self.submitted()[index][4]['instructions'])[1])
+
     def deliver(self, *files, text='Pronto', index=-1):
         """The agent saves in the folder it was given and names each file, as the real one does."""
         self.office.tick()
-        folder = Path(re.search(r'neste diretório: (.+?)\. Não', self.submitted()[index][4]['instructions'])[1])
+        folder = self.folder(index)
         for name, data in files:
             (folder / name).write_bytes(data)
         self.native.complete(text + ''.join(f'\nMEDIA:"{folder / name}"' for name, _ in files))
@@ -427,17 +430,46 @@ class ChannelTests(unittest.TestCase):
         self.assertEqual(self.submitted(), [], 'the request that carried it never starts')
         self.assertNotIn('salários', '\n'.join(self.office.db.iterdump()))
 
-    def test_an_answer_from_before_the_channel_had_files_opens_after_an_update(self):
+    def test_a_draft_the_agent_does_not_name_never_reaches_the_company(self):
+        root = self.post('Resuma', mentions=['default'])['post_id']
+        self.office.tick()
+        folder = self.folder()
+        for name in ('resumo.txt', 'base bruta.csv', 'anotações.md'):
+            (folder / name).write_text('x')
+        self.native.complete(f'Pronto\nMEDIA:{folder}/resumo.txt')
+        self.office.tick()
+        answer = self.view(USER_B, 'viewer', thread_id=root)['thread']['posts'][0]
+        self.assertEqual(([f['name'] for f in answer['attachments']], answer['refused']), (['resumo.txt'], []))
+        self.assertNotIn('base bruta', '\n'.join(self.office.db.iterdump()))
+
+    def test_an_answer_from_before_the_channel_had_files_stays_closed(self):
         root = self.post('Relatório', mentions=['default'])['post_id']
         self.deliver(('antigo.txt', b'ok'))
+        file = self.view(thread_id=root)['thread']['posts'][0]['attachments'][0]['id']
         old, db = str(uuid4()), self.office.db
         db.execute('UPDATE office_channel_posts SET id=? WHERE run IS NOT NULL', (old,))
         db.execute("UPDATE office_media SET storage_scope='chat',conversation=(SELECT id FROM office_conversations)")
-        self.assertEqual(self.view(thread_id=root)['thread']['posts'][0]['refused'][0]['reason'], 'outside')
         db.close()
         self.office = OfficeActions(self.config, self.path, native=self.native)
-        file, = self.view(thread_id=root)['thread']['posts'][0]['attachments']
-        self.assertEqual(self.open(file['id']), ('antigo.txt', b'ok'))
+        answer = self.view(thread_id=root)['thread']['posts'][0]
+        self.assertEqual((answer['attachments'], answer['refused'][0]['reason']), ([], 'outside'))
+        self.refused('not_found', self.open, file)
+
+    def test_removing_takes_away_the_copies_the_agents_worked_with(self):
+        file = self.upload('salários.csv', mime='text/csv', data=b'a,b')
+        root = self.post('Segue', mentions=['default'], attachment_ids=[file])['post_id']
+        self.deliver(('resumo.md', b'# Ok'))
+        first = self.folder()
+        self.post('E agora?', mentions=['default'], thread=root)
+        self.office.tick()
+        self.native.complete('Nada muda')
+        self.office.tick()
+        root_folder = first.parent.parent
+        self.assertEqual((first.parent / 'inbox' / f'{file}.csv').read_bytes(), b'a,b')
+        answer = self.view(thread_id=root)['thread']['posts'][0]['id']
+        for post in (root, answer):
+            self.ask('remove', USER_A, 'owner', channel_id=self.channel, post_id=post)
+        self.assertEqual([p.name for p in root_folder.rglob('*') if p.is_file()], [])
 
     def test_long_channels_come_in_pages(self):
         for index in range(33):

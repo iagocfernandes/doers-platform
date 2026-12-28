@@ -315,11 +315,13 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
   compose(column,!!channel?.can_write);
  }
  function compose(column,writing){
-  column.form.hidden=!writing;const channel=room()?.channel;
+  const returning=column.form.hidden;column.form.hidden=!writing;const channel=room()?.channel;
   column.hint.textContent=writing||!channel||channel.archived||settings||gone||here.id==='novo'?'':'Você pode ler este canal. Para escrever, peça acesso ao responsável.';
   if(!writing){column.problem.hidden=true;return;}
   const value=draft(column.side),place=placeOf(column.side),called=calledIn(value),names=called.map(pid=>nameOf(agent(pid)));
   if(column.place!==place){column.place=place;column.field.value=value.text;closeMenu(column);fit(column);media.render();}
+  // What happened to a file while the field was away shows when it is back.
+  else if(returning)media.render();
   column.field.placeholder=column.side==='thread'?'Responder no tópico':'Escrever em #'+channel.name;
   put(column.chips,[...(value.called||[])].map(pid=>`<button type="button" class="ch-chip" data-ch="uncall" data-agent="${esc(pid)}" data-key="chip-${esc(pid)}" aria-label="Não chamar ${esc(nameOf(agent(pid)))}">${face(agent(pid),'is-small')}<span>@${esc(nameOf(agent(pid)))}</span>${icon('close')}</button>`).join(''));
   const answer=names.length>1?'vão responder':'vai responder';
@@ -352,7 +354,9 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
    }
    void hydrateAgentPortraits(pane);
    // A file of a message that was removed closes with it.
-   if(files.isOpen()&&owner(files.current())?.removed)files.close();
+   // So does any file, when the channel is no longer there for this person.
+   if(gone)kept.clear();
+   if(files.isOpen()&&(gone||owner(files.current())?.removed))files.close();
    files.sync();media.switchContext();media.pictures();
   }
   onChange();

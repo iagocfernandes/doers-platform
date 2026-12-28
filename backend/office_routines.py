@@ -11,7 +11,7 @@ import threading
 import time
 from uuid import UUID, uuid4, uuid5
 
-from backend.agent_admin import MAX_PROMPT, validate_prompt, validate_routine_create
+from backend.agent_admin import validate_prompt, validate_routine_create
 from backend.office_media import MAX_ATTACHMENTS
 from backend.office_view import iso
 from backend.operations import BrokerError
@@ -148,7 +148,6 @@ class OfficeRoutines:
             self._agent(context, body['profile_id'])
             self._room(channel)
         self._valid(validate_routine_create, change)
-        self._valid(validate_prompt, change['prompt'], MAX_PROMPT)
         profile, now = body['profile_id'], time.time()
         # Known before the routine exists, and the same when the request is tried again.
         routine = step(':'.join((*context, key)), 'routine')
@@ -181,7 +180,7 @@ class OfficeRoutines:
                     self._room(target)
         if change:
             if 'prompt' in change:
-                self._valid(validate_prompt, change['prompt'], MAX_PROMPT)
+                self._valid(validate_prompt, change['prompt'])
                 change['prompt'] = self._asked(row['id'], change['prompt'])
             self._control('mutate', context, row['profile'], job_id=row['job'], actor_id=context[2],
                           change=change | {'revision': body['revision'], 'idempotency_key': step(body['idempotency_key'], 'mutate')})
@@ -224,7 +223,7 @@ class OfficeRoutines:
     # A test is a real run of the same agent, in the same conditions, that only who asked can read.
     def test(self, context, body):
         fields(body, ('profile_id', 'prompt'))
-        self._valid(validate_prompt, body['prompt'], MAX_PROMPT)
+        self._valid(validate_prompt, body['prompt'])
         with self.lock:
             key, digest, existing = self.office._replay(context, body)
             if existing is None:

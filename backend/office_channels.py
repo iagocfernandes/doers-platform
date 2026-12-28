@@ -65,11 +65,6 @@ class OfficeChannels:
               place TEXT NOT NULL, actor TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY(place,actor));
         ''')
         self.routines = OfficeRoutines(office)
-        # Before the channel had files, an answer kept them under another message. They open in the channel now.
-        for row in self.db.execute('''SELECT p.id,p.channel,m.id AS message FROM office_channel_posts p JOIN office_messages m ON m.run=p.run
-                WHERE p.removed IS NULL AND p.files>0 AND m.id<>p.id''').fetchall():
-            self.db.execute("UPDATE office_media SET message=?,conversation=?,storage_scope='channel' WHERE message=? AND storage_scope='chat'", (row['id'], row['channel'], row['message']))
-            self.db.execute('UPDATE OR IGNORE office_media_refused SET message=? WHERE message=?', (row['id'], row['message']))
 
     # The panel resolves role and names from the caller's own session; this private socket trusts only the panel.
     def request(self, operation, context, role=None, **kwargs):
@@ -387,8 +382,9 @@ class OfficeChannels:
 
         def erase():
             self.db.execute("UPDATE office_channel_posts SET text='',files=0,removed=? WHERE id=? AND removed IS NULL", (time.time(), row['id']))
-            self.office.media.erase(row['id'])
-        self._transaction(erase)
+            runs = self.db.execute('SELECT run FROM office_channel_calls WHERE thread=?', (row['thread'] or row['id'],)).fetchall()
+            return self.office.media.erase(row['id'], [call['run'] for call in runs])
+        self.office.media.drop_copies(self._transaction(erase))
         self._drop(channel['id'])
         return self.view(context, role, channel['id'], thread_id=row['thread'])
 
@@ -415,7 +411,8 @@ class OfficeChannels:
         files = [{key: file[key] for key in ('id', 'name', 'mime_type', 'size')} for file in self.office.media.for_message(row['id'])]
         refused = self.office.media.refused(row['id'])
         if row['files'] and not files and not refused:
-            refused = [{'name': 'Arquivo', 'reason': 'outside'}]  # From before the channel kept files.
+            # From before the channel kept files. Nobody knows which of them the agent meant for everyone, so they stay closed.
+            refused = [{'name': 'Arquivo', 'reason': 'outside'}]
         return {'id': row['id'], 'seq': row['seq'], 'author_id': row['author'], 'author_name': row['author_name'], 'profile_id': row['profile'],
                 'text': clean(row['text'])[:12000], 'mentions': json.loads(row['mentions']), 'attachments': files, 'refused': refused, 'routine_id': row['routine'], 'created_at': iso(row['created']),
                 'removed': row['removed'] is not None, 'can_remove': row['removed'] is None and (role == OWNER or role in WRITERS and row['author'] == context[2])}
