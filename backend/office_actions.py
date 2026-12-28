@@ -41,7 +41,7 @@ from backend.office_workspace_pages import OfficeWorkspacePages
 from backend.office_workspace_access import OfficeWorkspaceAccess
 from backend.office_work_deliveries import OfficeWorkDeliveries, MAX_TEXT as MAX_DELIVERY_TEXT
 from backend.office_work_proposals import MAX_WORK_OUTPUT, ACTION_START, ordinary_chat, work_instructions, work_proposal, work_action
-from backend.provider_service import MODEL, public_model_pair
+from backend.provider_service import EFFORTS, MODEL, public_model_pair
 
 TERMINAL = frozenset(('completed', 'failed', 'cancelled', 'interrupted'))
 STATUSES = TERMINAL | {'queued', 'running', 'waiting_for_approval', 'stopping', 'unknown'}
@@ -657,6 +657,10 @@ class OfficeActions:
               run TEXT PRIMARY KEY, instructions TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS office_conversation_models (
               conversation TEXT PRIMARY KEY, model TEXT NOT NULL, provider TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS office_conversation_efforts (
+              conversation TEXT PRIMARY KEY, effort TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS office_run_efforts (
+              run TEXT PRIMARY KEY, effort TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS office_run_models (
               run TEXT PRIMARY KEY, model TEXT NOT NULL, provider TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS office_run_defaults (
@@ -794,6 +798,9 @@ class OfficeActions:
         return key, digest, existing
 
     def _model_selection(self, body, model_context, kind):
+        # The level is one of Hermes' own; null goes back to the agent's configuration.
+        if 'effort' in body and (kind != 'chat' or body['effort'] is not None and body['effort'] not in EFFORTS):
+            raise BrokerError('invalid_change', 400)
         if 'model' not in body:
             if model_context is not None:
                 raise BrokerError('invalid_change', 400)
@@ -814,10 +821,14 @@ class OfficeActions:
             if model_context is not None:
                 self.db.execute('INSERT INTO office_conversation_models VALUES(?,?,?)',
                                 (conversation, model_context['model'], model_context['provider']))
+        if 'effort' in body:
+            self.db.execute('DELETE FROM office_conversation_efforts WHERE conversation=?', (conversation,))
+            if body['effort'] is not None:
+                self.db.execute('INSERT INTO office_conversation_efforts VALUES(?,?)', (conversation, body['effort']))
 
     def create(self, context, body, chat_work_context=None, model_context=None, default_context=None):
         authority = self.chat_work.validate_authority(context, chat_work_context)
-        if not isinstance(body, dict) or set(body) - {'kind', 'profile_ids', 'message', 'title', 'idempotency_key', 'attachment_ids', 'purpose', 'work_page', 'model'}:
+        if not isinstance(body, dict) or set(body) - {'kind', 'profile_ids', 'message', 'title', 'idempotency_key', 'attachment_ids', 'purpose', 'work_page', 'model', 'effort'}:
             raise BrokerError('invalid_change', 400)
         profiles, kind = body.get('profile_ids'), body.get('kind')
         self._model_selection(body, model_context, kind)
@@ -870,7 +881,7 @@ class OfficeActions:
         # Archived profiles retain their transcript, but cannot enqueue new work.
         if not set(json.loads(conversation['profiles'])) <= self.bindings[context[:2]]:
             raise BrokerError('profile_archived', 409)
-        if not isinstance(body, dict) or not {'message', 'idempotency_key'} <= set(body) or set(body) - {'message', 'idempotency_key', 'attachment_ids', 'work_page', 'model'}:
+        if not isinstance(body, dict) or not {'message', 'idempotency_key'} <= set(body) or set(body) - {'message', 'idempotency_key', 'attachment_ids', 'work_page', 'model', 'effort'}:
             raise BrokerError('invalid_change', 400)
         self._model_selection(body, model_context, conversation['kind'])
         ids = body.get('attachment_ids', [])
@@ -937,6 +948,7 @@ class OfficeActions:
                 pair = public_model_pair(default_context.get('provider'), default_context.get('model'))
                 if scope == (*context, profile) and pair:
                     self.db.execute('INSERT INTO office_run_defaults VALUES(?,?,?)', (run_id, pair['model'], pair['provider']))
+            self.db.execute('INSERT INTO office_run_efforts SELECT ?,effort FROM office_conversation_efforts WHERE conversation=?', (run_id, conversation))
             self.chat_work.save_authority(run_id, authority)
             run_ids.append(run_id)
         self.db.execute('UPDATE office_conversations SET status=?,updated=? WHERE id=?', ('queued', now, conversation))
@@ -1099,6 +1111,8 @@ class OfficeActions:
                  'history_limited': more}
         selection = self.db.execute('SELECT model FROM office_conversation_models WHERE conversation=?', (row['id'],)).fetchone()
         entry['model_override'] = selection['model'] if selection else None
+        level = self.db.execute('SELECT effort FROM office_conversation_efforts WHERE conversation=?', (row['id'],)).fetchone()
+        entry['effort_override'] = level['effort'] if level else None
         action_count = self.db.execute('SELECT count(*) FROM office_chat_work_actions WHERE conversation=?', (row['id'],)).fetchone()[0]
         entry['work_actions_limited'] = action_count > len(entry['work_actions'])
         if row['kind'] == 'meeting':
@@ -1440,9 +1454,12 @@ class OfficeActions:
                             context = self.db.execute('SELECT instructions FROM office_work_turn_context WHERE run=?', (run['id'],)).fetchone()
                         instructions += '\n' + context['instructions']
                     selection = self.db.execute('SELECT model,provider FROM office_run_models WHERE run=?', (run['id'],)).fetchone()
-                    model_options = dict(selection) if selection else {}
+                    choices = dict(selection) if selection else {}
+                    level = self.db.execute('SELECT effort FROM office_run_efforts WHERE run=?', (run['id'],)).fetchone()
+                    if level:
+                        choices['model_options'] = {'reasoning': {'enabled': True, 'effort': level['effort']}}
                 answer = self.native.request(run['profile'], 'POST', body={'input': native_input, 'session_id': run['native_session'],
-                                                                         'instructions': instructions, **model_options}, key='office:' + run['id'])
+                                                                         'instructions': instructions, **choices}, key='office:' + run['id'])
                 native_run = answer.get('run_id')
                 if not _matches_profile(answer, run['profile']):
                     raise BrokerError(UNVERIFIED)

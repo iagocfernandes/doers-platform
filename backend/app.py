@@ -27,7 +27,7 @@ from backend.office_computer_control import ACTIONS as COMPUTER_ACTIONS, validat
 from backend.office_work import MAX_OFFSET as WORK_MAX_OFFSET
 from backend.office_workspace_access import WorkspaceAccess
 from backend.operations import BrokerError, JOB_ID, validate_change, OperationClient
-from backend.provider_service import (ProviderClient, validate_body as validate_provider_body, disabled as provider_disabled,
+from backend.provider_service import (EFFORTS, ProviderClient, validate_body as validate_provider_body, disabled as provider_disabled,
                                       MODEL, EXCLUSIVE_RPC, PUBLIC_READS, provider_profile, validate_provider_scope,
                                       public_model_pair)
 from backend.platform import Settings, SupabaseGateway, HermesBindings, bearer_token, catalog_payload, failure, canonical_id, GUSTAVO_ORGANIZATION_ID
@@ -939,6 +939,8 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
                             row.get('id') == model for row in catalog.get('models', [])):
                         raise failure(400, 'model_unavailable', 'Este modelo não está disponível na conexão deste perfil.')
                     kwargs['model_context'] = {'model': model, 'provider': provider}
+            if 'effort' in body and (not single_chat or body['effort'] is not None and body['effort'] not in EFFORTS):
+                raise failure(400, 'invalid_change', 'Escolha um nível de esforço da lista.')
             role = await run_in_threadpool(member_role, user, token, org_id)
             members, directory_available = [], True
             if role in ('owner', 'operator'):

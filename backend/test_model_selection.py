@@ -59,6 +59,19 @@ class NativeModelTests(unittest.TestCase):
         self.assertEqual(fetch.call_args.args, ('https://api.openai.com/v1/models', 'PRIVATE_API_KEY'))
         self.assertNotIn('PRIVATE', json.dumps(self.events))
 
+    def test_usual_effort_is_what_hermes_resolves_and_is_only_said_when_known(self):
+        config, resolved = self.config, {}
+        native = types.SimpleNamespace(resolve_reasoning_config=lambda cfg: resolved['value'])
+        with patch.dict(sys.modules, {'hermes_constants': native}):
+            for provider, value, expected in (('openai-codex', None, 'medium'), ('openrouter', None, None),
+                                              ('openrouter', {'enabled': True, 'effort': 'xhigh'}, 'xhigh'),
+                                              ('openai-codex', {'enabled': False}, None)):
+                resolved['value'] = value
+                self.assertEqual(worker.default_effort(config, provider), expected)
+        event = {'event': 'result', 'provider': 'openai', 'method': 'api_key', 'status': 'configured', 'model': 'm', 'models': [{'id': 'm'}]}
+        self.assertEqual(NativeProviderAdapter._result(event | {'effort': 'high'})['effort'], 'high')
+        self.assertNotIn('effort', NativeProviderAdapter._result(event | {'effort': 'ultra'}))
+
     def test_unavailable_or_cancelled_model_does_not_write(self):
         with patch.object(worker, '_get_json', return_value={'data': [{'id': 'after'}]}):
             with self.assertRaises(worker.WorkerError):
@@ -81,6 +94,7 @@ class NativeModelTests(unittest.TestCase):
         self.auth.resolve_codex_runtime_credentials.assert_not_called()
         self.assertEqual(self.events[0]['models'], [{'id': 'native-choice', 'name': 'native-choice'}])
         self.assertNotIn('PRIVATE', json.dumps(self.events))
+        self.assertIsNone(self.events[0]['effort'])  # An older Hermes does not say it.
         catalog.return_value = []
         with patch.dict(sys.modules, {'hermes_cli': types.ModuleType('hermes_cli'),
                 'hermes_cli.codex_models': types.SimpleNamespace(_fetch_models_from_api=catalog)}):
@@ -642,6 +656,37 @@ class ConversationModelTests(unittest.TestCase):
         self.office.bindings[(ORG_A, AGENT_A)] = frozenset(('default', 'bia'))
         self.assertNotIn('model_evidence', self.detail(ids['ana'])['messages'][-1])
 
+    def test_effort_goes_to_hermes_survives_restart_and_null_follows_the_agent(self):
+        sent = lambda: [call for call in self.native.calls if call[1] == 'POST'][-1][4]
+        body = {'kind': 'chat', 'profile_ids': ['ana'], 'message': 'Test', 'effort': 'max', 'idempotency_key': str(uuid4())}
+        cid = self.request('office_create', body=body)['conversation_id']
+        self.complete()
+        self.assertEqual(sent()['model_options'], {'reasoning': {'enabled': True, 'effort': 'max'}})
+        self.assertNotIn('model', sent())
+        self.office.db.close()
+        self.office = OfficeActions(self.config, self.path, self.native)
+        self.assertEqual(self.detail(cid)['effort_override'], 'max')
+        later = lambda **extra: self.request('office_message', conversation_id=cid,
+                                             body={'message': 'Next', 'idempotency_key': str(uuid4())} | extra)
+        later()
+        self.complete()
+        self.assertEqual(sent()['model_options']['reasoning']['effort'], 'max')
+        later(effort=None)
+        self.complete()
+        self.assertNotIn('model_options', sent())
+        self.assertIsNone(self.detail(cid)['effort_override'])
+        for wrong in ('ultra', 'none', '', ['low'], True):
+            with self.assertRaises(BrokerError):
+                later(effort=wrong)
+        self.assertIsNone(self.detail(cid)['effort_override'])
+
+    def test_effort_of_a_queued_message_does_not_change_when_it_is_sent_again(self):
+        body = {'kind': 'chat', 'profile_ids': ['ana'], 'message': 'Test', 'effort': 'low', 'idempotency_key': str(uuid4())}
+        cid = self.request('office_create', body=body)['conversation_id']
+        self.office.db.execute('UPDATE office_conversation_efforts SET effort=? WHERE conversation=?', ('max', cid))
+        self.office.tick()
+        self.assertEqual(self.native.calls[-1][4]['model_options']['reasoning']['effort'], 'low')
+
     def test_override_survives_restart_resumed_session_and_null_reset(self):
         body, result = self.create()
         cid = result['conversation_id']
@@ -833,13 +878,19 @@ class ModelApiTests(unittest.TestCase):
         self.addCleanup(fixture.tearDown)
         (fixture.source / 'hermes_cli' / 'codex_models.py').write_text(
             "def _fetch_models_from_api(access_token, base_url): return ['model-a', 'model-b', 'model-c']\n")
+        constants = fixture.source / 'hermes_constants.py'
+        constants.write_text((constants.read_text() if constants.exists() else '') + '''
+def resolve_reasoning_config(cfg):
+    level = cfg.get('agent', {}).get('reasoning_effort')
+    return {'enabled': True, 'effort': level} if level else None
+''')
         homes = {'default': fixture.home, named: fixture.home / 'profiles' / named}
         homes[named].mkdir(mode=0o700, parents=True)
         for pid, home in homes.items():
             (home / 'auth.json').write_text(json.dumps({'providers': {'openai-codex': {
                 'tokens': {'access_token': 'PRIVATE_' + pid, 'refresh_token': 'PRIVATE_' + pid}}}}))
             (home / 'config.yaml').write_text(json.dumps({'model': {'provider': 'openai-codex', 'default': 'model-a'},
-                                                         'keep': pid}))
+                                                         'keep': pid} | ({'agent': {'reasoning_effort': 'high'}} if pid == named else {})))
         credentials = {pid: (home / 'auth.json').read_bytes() for pid, home in homes.items()}
 
         def upstream(request):
@@ -857,8 +908,8 @@ class ModelApiTests(unittest.TestCase):
                     saved = json.loads((homes[profile] / 'config.yaml').read_text())['model']
                     self.runs[answer['run_id']]['runtime'] = {'provider': '', 'model': '', 'route_source': 'global'}
                     with closing(sqlite3.connect(homes[profile] / 'state.db')) as db:
-                        db.execute('CREATE TABLE session_admissions(admission_id,request_id,principal_id,status,outcome)')
-                        db.execute('CREATE TABLE state_meta(key,value)')
+                        db.execute('CREATE TABLE IF NOT EXISTS session_admissions(admission_id,request_id,principal_id,status,outcome)')
+                        db.execute('CREATE TABLE IF NOT EXISTS state_meta(key,value)')
                         db.execute("INSERT INTO session_admissions VALUES('one',?,'api','terminal','completed')", (answer['run_id'],))
                         db.execute("INSERT INTO state_meta VALUES('gateway.admission.result.v1.one',?)", (json.dumps(
                             {'result': {'provider': saved['provider'], 'model': saved['default']}}),))
@@ -915,6 +966,8 @@ class ModelApiTests(unittest.TestCase):
         with patch.object(OperationClient, 'request', lambda _self, operation, org, agent, **kwargs:
                           json.loads(json.dumps(broker.request(operation, org, agent, **kwargs)))):
             self.assertEqual(reload(), {'default': 'model-a', named: 'model-a'})
+            # The Codex subscription answers at medium when the profile says nothing.
+            self.assertEqual({pid: call('GET', 'provider/models', pid)['effort'] for pid in homes}, {'default': 'medium', named: 'high'})
             save(named, 'model-b')
             self.assertEqual(reload(), {'default': 'model-a', named: 'model-b'})
             save('default', 'model-c')
@@ -932,13 +985,23 @@ class ModelApiTests(unittest.TestCase):
                 self.assertEqual(conversation['runs'][0]['status'], 'completed')
                 self.assertEqual((reply['profile_id'], reply['run_id']), (pid, conversation['runs'][0]['id']))
                 self.assertEqual(reply['model_evidence'], dict(selected=None, profile_default=pair, effective=pair))
-        for _, method, _, _, payload, key in runs.calls:
-            if method == 'POST' and key:
-                self.assertFalse({'model', 'provider'} & payload.keys())
+            for _, method, _, _, payload, key in runs.calls:
+                if method == 'POST' and key:
+                    self.assertFalse({'model', 'provider', 'model_options'} & payload.keys())
+            asked = dict(kind='chat', profile_ids=[named], message='Teste', effort='max', idempotency_key=str(uuid4()))
+            cid = call('POST', 'office/conversations', json=asked)['conversation_id']
+            self.assertEqual(call('GET', 'office/conversations/' + cid)['conversations'][0]['effort_override'], 'max')
+            office.tick()
+            self.assertEqual(runs.calls[-1][4]['model_options'], {'reasoning': {'enabled': True, 'effort': 'max'}})
+            refused = client.post(base + 'office/conversations', params={'organization_id': ORG_A}, headers=self.origin_headers,
+                                  json=asked | {'effort': 'ultra', 'idempotency_key': str(uuid4())})
+            self.assertEqual((refused.status_code, len(runs.calls[-1])), (400, 6))
+            self.assertIn('esforço', refused.text)
         for pid, home in homes.items():
             self.assertEqual((home / 'auth.json').read_bytes(), credentials[pid])
             self.assertEqual(json.loads((home / 'config.yaml').read_text()),
-                             {'model': {'provider': 'openai-codex', 'default': expected[pid]}, 'keep': pid})
+                             {'model': {'provider': 'openai-codex', 'default': expected[pid]}, 'keep': pid}
+                             | ({'agent': {'reasoning_effort': 'high'}} if pid == named else {}))
 
     def test_unavailable_or_mismatched_snapshot_keeps_chat_without_attestation(self):
         client = types.SimpleNamespace(supports_profiles=True, request=Mock())

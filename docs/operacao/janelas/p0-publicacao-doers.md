@@ -632,3 +632,15 @@ Ensaio P0 no commit exato: [52188612677](https://github.com/iagocfernandes/doers
 **O que o titular apontou:** as reuniões antigas também podem sair, e a escolha de modelo não estava à vista (ela ficava no painel "Sobre a conversa", fechado). As duas mudanças vão no PR seguinte.
 
 **Ainda não comprovado nesta release:** leitura de uma reunião antiga no painel publicado, escritório 3D sem a sala, celular físico, leitor de tela e contas de operador ou só leitura.
+
+## Vigésima publicação, 28/12/2026
+
+Release `44e0f34858b790c1740a1ba472fa49ac48c65fd3`, às 02:12 UTC (23:12 de 27/12 em Brasília), no painel de teste da Doers. Substitui `2fc67a7`. Traz o modelo no campo de mensagem e a saída das reuniões antigas da lista (PR #173) e a [conversa ao vivo](../../decisoes/27-conversa-direta-com-o-agente.md) (PR #174). Nenhuma migration no Supabase; uma tabela nova na base local das conversas.
+
+Ensaio P0 no commit exato: [52206813339](https://github.com/iagocfernandes/doers-platform/actions/runs/52206813339), aprovado.
+
+**A troca:** concluída, sem volta automática. Dos contêineres do servidor, só o do painel de teste mudou; os das outras organizações e o painel de produção seguiram com o mesmo identificador e o mesmo horário de início. Conversas, modelos e Skills iguais; os três serviços ativos com o código do commit. Os 124 arquivos conferidos da tela têm o mesmo SHA-256 do commit. Sem login, o endereço da resposta ao vivo recusa.
+
+**O que o titular apontou no primeiro uso:** faltava escolher o esforço. No print dele havia também uma linha atrás do campo de mensagem, que era a marca de foco da área de leitura. As duas correções vão no PR seguinte.
+
+**Ainda não comprovado nesta release:** a resposta de um agente real chegando ao vivo pelo endereço público, parar uma resposta real, tarefa longa com dezenas de passos, celular físico e leitor de tela.

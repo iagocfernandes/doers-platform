@@ -29,6 +29,8 @@ from fastapi import HTTPException
 
 MAX_REQUEST = 16384
 MODEL = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,159}\Z')
+# The levels a person may choose, by the names Hermes gives them.
+EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max')
 TERMINAL = {'succeeded', 'failed', 'cancelled', 'expired'}
 ERRORS = {
     'provider_unavailable': 'A conexão do provedor está temporariamente indisponível.',
@@ -313,6 +315,8 @@ class ProviderBroker:
                     raise ProviderError(code if code in ('model_unavailable', 'catalog_unavailable') else 'catalog_unavailable', 503) from None
                 result = self._snapshot(key, actor)
                 result.update(models=models, model_scope='profile')
+                if catalog.get('effort') in EFFORTS:
+                    result['effort'] = catalog['effort']
                 result['capabilities']['models'] = operator
                 if not operator:
                     result['capabilities'].update(subscription=False, api_key=False)
@@ -522,6 +526,8 @@ class ProviderClient(OperationClient):
             if 'models' in result:
                 safe['models'] = safe_models(result['models'])
                 safe['model_scope'] = 'profile'
+                if result.get('effort') in EFFORTS:
+                    safe['effort'] = result['effort']
             if 'models' in result.get('capabilities', {}):
                 safe['capabilities']['models'] = result['capabilities']['models'] is True
             if 'attempt' in result:

@@ -572,7 +572,8 @@ def main():
         class FixtureProvider:
             def request(self, operation, organization_id, agent_id, **kwargs):
                 pid=kwargs.get('profile_id','default')
-                return {'enabled':True,'profile_id':pid,'connection':{'provider':'openai-codex','method':'subscription','model':'fixture-model-'+pid,'status':'authenticated' if pid=='default' else 'inherited_pending','credential_scope':'own' if pid=='default' else 'inherited','inheritance_status':'none' if pid=='default' else 'pending','inference_verified':False,'requires_new_session':False},'capabilities':{'subscription':False,'api_key':False}}
+                listed={'effort':'high','model_scope':'profile','models':[{'id':m,'name':m} for m in ('fixture-model-'+pid,'fixture-model-rapido','fixture-model-forte')]} if operation=='models' else {}
+                return listed|{'enabled':True,'profile_id':pid,'connection':{'provider':'openai-codex','method':'subscription','model':'fixture-model-'+pid,'status':'authenticated' if pid=='default' else 'inherited_pending','credential_scope':'own' if pid=='default' else 'inherited','inheritance_status':'none' if pid=='default' else 'pending','inference_verified':False,'requires_new_session':False},'capabilities':{'subscription':False,'api_key':False}}
         fixture_bindings=HermesBindings(entries=bindings)
         fixture_bindings._providers={(e['organization_id'],e['agent_id']):FixtureProvider() for e in bindings}
         app.mount('/',create_app(settings=settings,gateway=SupabaseGateway(settings,transport=httpx.MockTransport(upstream)),bindings=fixture_bindings,operations=FixtureOperations(bindings),office_operations=fixture_office))

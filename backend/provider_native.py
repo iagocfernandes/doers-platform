@@ -221,9 +221,11 @@ class NativeProviderAdapter:
             result['credential_scope'] = event['credential_scope']
             result['inheritance_status'] = 'pending' if event.get('inheritance_status') == 'pending' else 'none'
         if 'models' in event:
-            from backend.provider_service import safe_models
+            from backend.provider_service import EFFORTS, safe_models
             try:
                 result['models'] = safe_models(event['models'])
             except ValueError:
                 raise NativeProviderError('native_protocol_error') from None
+            if event.get('effort') in EFFORTS:
+                result['effort'] = event['effort']
         return result
