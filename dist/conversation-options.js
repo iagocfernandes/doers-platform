@@ -73,7 +73,7 @@ export function createConversationOptions({conversation,agentName,keep,signal}){
  function ask(id){
   const item=conversation(id);if(!item)return;
   clearTimeout(noteTimer);note?.remove();note=null;question?.remove();const dialog=question=document.createElement('dialog');dialog.className='cv-confirm';dialog.setAttribute('aria-labelledby','cv-confirm-title');dialog.setAttribute('aria-describedby','cv-confirm-text');
-  dialog.innerHTML=`<h2 id="cv-confirm-title">Excluir esta conversa?</h2><p class="cv-confirm-name">${esc(item.title||'Conversa')}</p><p id="cv-confirm-text">As mensagens e os arquivos dela são apagados e não dá para desfazer. As tarefas criadas e o que ${esc(agentName(item))} aprendeu continuam.</p><div><button type="button" data-cv-answer="no">Cancelar</button><button type="button" class="is-danger" data-cv-answer="yes">Excluir</button></div>`;
+  dialog.innerHTML=`<h2 id="cv-confirm-title">Excluir esta conversa?</h2><p class="cv-confirm-name">${esc(item.title||'Conversa')}</p><p id="cv-confirm-text">As mensagens e os arquivos dela são apagados e não dá para desfazer. As tarefas, com o que foi entregue nelas, e o que ${esc(agentName(item))} aprendeu continuam.</p><div><button type="button" data-cv-answer="no">Cancelar</button><button type="button" class="is-danger" data-cv-answer="yes">Excluir</button></div>`;
   const back=document.activeElement,leave=()=>{dialog.remove();if(question===dialog)question=null;const next=back?.isConnected?back:dots(id);next?.focus?.({preventScroll:true});};
   dialog.addEventListener('close',leave);
   dialog.addEventListener('click',async event=>{

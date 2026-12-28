@@ -86,7 +86,9 @@ Pedido do titular em 28/12/2026. O primeiro desenho tinha moldura e botão em to
 
 **Excluir com o Hermes parado.** O painel apaga a parte dele na hora, avisa que a cópia do agente sai depois e repete o pedido até o Hermes confirmar. Só vale como apagada a sessão que o Hermes diz não ter.
 
-**O que excluir não alcança:** cópias de segurança já feitas do servidor, e o que o agente já escreveu fora da conversa, como memória, arquivos de trabalho dele e serviços conectados.
+**O que excluir não alcança:** cópias de segurança já feitas do servidor, e o que o agente já escreveu fora da conversa, como memória, arquivos de trabalho dele e serviços conectados. No arquivo do banco, o texto apagado pode levar um tempo até ser sobrescrito.
+
+**Se for preciso voltar à versão anterior do painel,** as arquivadas reaparecem na lista e uma excluída aparece vazia e sem título. Nada do que foi apagado volta.
 
 ## Aba lateral
 

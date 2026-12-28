@@ -11,6 +11,7 @@ RUN_TABLES = ('office_result_reviews', 'office_session_checks', 'office_run_acti
               'office_run_activity_sync', 'office_work_turn_context', 'office_run_efforts', 'office_run_models',
               'office_run_defaults', 'office_response_models', 'office_run_steers', 'office_run_step_details',
               'office_chat_work_authority')
+FORGET_SECONDS = 4
 CONVERSATION_TABLES = ('office_meeting_closures', 'office_session_heads', 'office_conversation_models', 'office_conversation_efforts')
 
 
@@ -64,7 +65,7 @@ class OfficeArchive:
     def _erase(self, conversation):
         """What a task delivered is evidence of the task and stays with it; everything else goes."""
         runs = self.db.execute('''SELECT r.*,(EXISTS(SELECT 1 FROM office_work_deliveries d WHERE d.run_id=r.id)
-              OR EXISTS(SELECT 1 FROM office_work_executions e WHERE e.run_id=r.id)
+              OR EXISTS(SELECT 1 FROM office_work_executions e WHERE e.run_id=r.id AND e.state='completed')
               OR EXISTS(SELECT 1 FROM office_work_items w WHERE w.result_id=r.id)) AS delivered
             FROM office_runs r WHERE r.conversation=?''', (conversation,)).fetchall()
         known = {(r['profile'], r['native_session']) for r in runs}
@@ -72,6 +73,13 @@ class OfficeArchive:
         for row in self.db.execute('''SELECT l.profile,l.session,l.parent FROM office_session_lineage l
                 JOIN office_runs r ON r.id=l.run WHERE r.conversation=?''', (conversation,)).fetchall():
             known |= {(row['profile'], row['session']), (row['profile'], row['parent'])}
+        # A continuation Hermes told about and nobody confirmed: ours, unless another conversation uses it.
+        known |= {tuple(row) for row in self.db.execute('''SELECT r.profile,s.target FROM office_session_checks s JOIN office_runs r ON r.id=s.run
+            WHERE r.conversation=? AND s.target IS NOT NULL
+              AND NOT EXISTS(SELECT 1 FROM office_runs o WHERE o.profile=r.profile AND o.native_session=s.target AND o.conversation<>r.conversation)
+              AND NOT EXISTS(SELECT 1 FROM office_session_heads h WHERE h.profile=r.profile AND h.native_session=s.target AND h.conversation<>r.conversation)
+              AND NOT EXISTS(SELECT 1 FROM office_session_lineage l JOIN office_runs o ON o.id=l.run
+                WHERE l.profile=r.profile AND s.target IN (l.session,l.parent) AND o.conversation<>r.conversation)''', (conversation,))}
         for profile, session in known:
             self.db.execute('INSERT OR IGNORE INTO office_session_removals(profile,session,next_try) VALUES(?,?,?)', (profile, session, time.time()))
         kept = json.dumps([run['id'] for run in runs if run['delivered']])
@@ -109,22 +117,27 @@ class OfficeArchive:
                 shutil.rmtree(folder, ignore_errors=True)
 
     def forget(self, sessions):
-        """Ask Hermes to delete the sessions. True when it no longer keeps any of them."""
-        remove, done = getattr(self.office.native, 'remove_session', None), True
+        """Ask Hermes to delete the sessions. True when it no longer keeps any of them.
+
+        Whoever asked is waiting: the first one without an answer leaves the others for later, and so does the clock.
+        """
+        remove, until = getattr(self.office.native, 'remove_session', None), time.monotonic() + FORGET_SECONDS
         for profile, session in sorted(sessions):
+            if time.monotonic() > until:
+                return False
             try:
                 if remove is None:
                     raise BrokerError('native_office_unavailable')
                 remove(profile, session)
             except (BrokerError, OSError):
-                done = False
                 with self.office.lock:
                     self.db.execute('''UPDATE office_session_removals SET tries=tries+1,next_try=?+min(3600,15*(1<<min(tries,8)))
                         WHERE profile=? AND session=?''', (time.time(), profile, session))
-            else:
-                with self.office.lock:
-                    self.db.execute('DELETE FROM office_session_removals WHERE profile=? AND session=?', (profile, session))
-        return done
+                    self.db.execute('UPDATE office_session_removals SET next_try=max(next_try,?)', (time.time() + 15,))
+                return False
+            with self.office.lock:
+                self.db.execute('DELETE FROM office_session_removals WHERE profile=? AND session=?', (profile, session))
+        return True
 
     def retry(self):
         with self.office.lock:

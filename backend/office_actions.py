@@ -615,7 +615,7 @@ class ProfileControlClient(OperationClient):
 
 class OfficeActions:
     # They wait for the agent; a test being read only looks at what is already here.
-    side_operations = ROUTINES - {'office_channel_routine_test_get'}
+    side_operations = ROUTINES - {'office_channel_routine_test_get'} | {'office_delete'}
 
     def __init__(self, config, database, native=None):
         self.bindings = {}
@@ -1173,11 +1173,18 @@ class OfficeActions:
                 'activity': [{'seq': r['seq'], 'kind': r['kind'], 'label': r['label'],
                               **({'tool_call_id': r['tool_call_id']} if r['tool_call_id'] else {})} for r in rows]}
 
+    def _still_there(self, run):
+        """A run kept for its task outlives a deleted conversation, but the way to the answer does not."""
+        return self.db.execute('SELECT 1 FROM office_runs r JOIN office_conversations c ON c.id=r.conversation WHERE r.id=? AND c.deleted IS NULL',
+                               (run['id'],)).fetchone() is not None
+
     def _sync_activity(self, run, terminal=False):
         fetch = getattr(self.native, 'activity', None)
         if not fetch or not run['native_run']:
             return
         with self.lock:
+            if not self._still_there(run):
+                return
             stored = self.db.execute('SELECT seq FROM office_run_activity_cursors WHERE run=?', (run['id'],)).fetchone()
             known = stored['seq'] if stored else -1
             # What a channel shows is its own answers; it does not keep the way there.
@@ -1190,9 +1197,8 @@ class OfficeActions:
         events = fetch(run['profile'], run['native_run'], cursor)
         seen = known
         with self.lock:
-            if self.db.execute('SELECT 1 FROM office_runs WHERE id=?', (run['id'],)).fetchone() is None:
-                self.db.execute('DELETE FROM office_run_activity_sync WHERE run=?', (run['id'],))
-                return  # The conversation was deleted meanwhile.
+            if not self._still_there(run):
+                return
             if private and (not terminal or known < 0):
                 self.live.follow(run)
             for event in events:
@@ -1722,6 +1728,7 @@ class OfficeActions:
                 "WHERE r.status IN ('completed','failed','cancelled','interrupted') "
                 "AND r.native_run IS NOT NULL AND COALESCE(a.complete,0)=0 "
                 "AND r.error IS NOT 'native_session_unverified' "
+                "AND NOT EXISTS(SELECT 1 FROM office_conversations c WHERE c.id=r.conversation AND c.deleted IS NOT NULL) "
                 "AND r.updated>=? AND COALESCE(a.next_check,0)<=? "
                 "ORDER BY COALESCE(a.checked,0),r.updated LIMIT 3",
                 (time.time() - ACTIVITY_RECOVERY_SECONDS, time.time())

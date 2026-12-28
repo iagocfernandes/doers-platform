@@ -138,6 +138,40 @@ class ArchiveTests(unittest.TestCase):
             self.assertEqual(len(asked), expected)
         self.assertEqual(self.office.db.execute('SELECT count(*) FROM office_session_removals').fetchone()[0], 0)
 
+    def test_with_hermes_away_only_one_session_is_waited_for(self):
+        cid = self.talk()
+        run = self.office.db.execute('SELECT * FROM office_runs').fetchone()
+        for number in range(5):
+            self.office.db.execute('INSERT INTO office_session_lineage VALUES(?,?,?,?,?)',
+                                   ('default', f'continuada-{number}', run['native_session'], run['id'], run['created']))
+        asked = []
+
+        def remove(profile, session):
+            asked.append(session)
+            raise BrokerError('native_office_unavailable')
+        self.native.remove_session = remove
+        self.assertTrue(self.request('office_delete', conversation_id=cid, body={})['deleted']['agent_waiting'])
+        self.office.tick()
+        self.assertEqual(len(asked), 1)
+        self.native.remove_session = lambda profile, session: asked.append(session)
+        for _ in range(2):
+            self.office.db.execute('UPDATE office_session_removals SET next_try=0')
+            self.office.tick()
+        self.assertEqual((len(asked), len(set(asked))), (7, 6))
+        self.assertEqual(self.office.db.execute('SELECT count(*) FROM office_session_removals').fetchone()[0], 0)
+        self.assertIn('office_delete', self.office.side_operations)
+
+    def test_a_continuation_not_confirmed_goes_too_unless_another_conversation_uses_it(self):
+        other, cid = self.talk('Outra'), self.talk('Esta')
+        run = {row['conversation']: row for row in self.office.db.execute('SELECT * FROM office_runs')}
+        for target, expected in (('nova-sessao', True), (run[other]['native_session'], False)):
+            self.office.db.execute('INSERT OR REPLACE INTO office_session_checks(run,target) VALUES(?,?)', (run[cid]['id'], target))
+            self.office.db.execute('BEGIN')
+            _, sessions = self.office.archive._erase(cid)
+            self.office.db.execute('ROLLBACK')
+            self.assertIn(('default', run[cid]['native_session']), sessions)
+            self.assertEqual(('default', target) in sessions, expected)
+
     def test_a_reading_that_ends_after_the_deletion_leaves_nothing(self):
         cid = self.talk()
         run = self.office.db.execute('SELECT * FROM office_runs').fetchone()
@@ -166,7 +200,13 @@ class DeletedOriginTests(unittest.TestCase):
         task = self.delivered()
         before = self.list(task)
         run = self.office.db.execute('SELECT * FROM office_runs').fetchone()
+        self.native.events[run['native_run']] = [{'event': 'tool.started', 'seq': 900, 'tool': 'terminal', 'preview': 'cat segredo.txt'}]
+        self.office.db.execute('UPDATE office_run_activity_sync SET complete=0,next_check=0')
         self.office.request('office_delete', ORG_A, AGENT_A, actor_id=USER_A, conversation_id=run['conversation'], body={})
+        self.office.tick()
+        self.office._sync_activity(run, terminal=True)
+        for table in ('office_run_activity', 'office_run_step_details', 'office_run_activity_sync'):
+            self.assertEqual(self.office.db.execute(f'SELECT count(*) FROM {table}').fetchone()[0], 0, table)
         self.assertEqual(self.list(task), before)
         file = before[0]['attachments'][0]['id']
         part = self.office.request('office_work_attachment_download', ORG_A, AGENT_A, actor_id=USER_A, work_id=task['id'], attachment_id=file)
@@ -181,6 +221,22 @@ class DeletedOriginTests(unittest.TestCase):
         approved = self.office.request('office_work_delivery_approve', ORG_A, AGENT_A, actor_id=USER_A, work_id=task['id'], delivery_id=before[0]['id'],
                                        body={'expected_revision': saved['revision'], 'idempotency_key': str(uuid4())})
         self.assertEqual((approved['item']['title'], approved['item']['status']), ('Novo título', 'completed'))
+
+    def test_work_that_delivered_nothing_leaves_nothing(self):
+        task = self.create()
+        self.execute(task)
+        self.office.tick()
+        for run in self.native.runs.values():
+            run.update(status='failed', output='')
+        self.office.tick()
+        before = self.item(task['id'])['execution']
+        self.assertEqual(before['state'], 'failed')
+        cid = self.office.db.execute('SELECT conversation FROM office_runs').fetchone()[0]
+        self.office.request('office_delete', ORG_A, AGENT_A, actor_id=USER_A, conversation_id=cid, body={})
+        for table in ('office_runs', 'office_messages'):
+            self.assertEqual(self.office.db.execute(f'SELECT count(*) FROM {table}').fetchone()[0], 0, table)
+        after = self.item(task['id'])['execution']
+        self.assertEqual((after['state'], after['run_id']), ('failed', None))
 
     def test_a_task_made_in_a_conversation_can_still_be_edited(self):
         made = self.office.request('office_create', ORG_A, AGENT_A, actor_id=USER_A,
