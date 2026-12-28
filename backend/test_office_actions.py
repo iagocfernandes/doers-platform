@@ -530,6 +530,9 @@ class OfficeActionTests(unittest.TestCase):
                         self.wfile.flush()
                         if self.path.endswith('last_seq=10'):
                             time.sleep(.2)
+                    elif self.path.endswith('last_seq=15'):
+                        self.wfile.write(b'data: {"event":"tool.started","seq":16}\n\ndata: ' + b'x' * (MAX_ACTIVITY_RESPONSE + 1))
+                        self.wfile.flush()
                     elif self.path.endswith('last_seq=12'):
                         self.wfile.write(b'data: ' + b'x' * (MAX_ACTIVITY_RESPONSE + 1))
                         self.wfile.flush()
@@ -568,10 +571,12 @@ class OfficeActionTests(unittest.TestCase):
             self.assertLess(time.monotonic() - started, .7)
             with self.assertRaises(BrokerError):
                 api.activity('default', 'run_' + 'a' * 32, 12)
+            kept = api.activity('default', 'run_' + 'a' * 32, 15)
+            self.assertEqual(([e['seq'] for e in kept], kept.complete), ([16], False))
             self.assertTrue(api.activity('default', 'run_' + 'a' * 32, 13).complete)
             self.assertEqual(received[0], ('/p/default/v1/runs/run_' + 'a' * 32 + '/events?last_seq=7',
                                            'Bearer private-key-1234567890', 'text/event-stream'))
-            self.assertEqual(len(received), 7)
+            self.assertEqual(len(received), 8)
         finally:
             server.shutdown()
             server.server_close()

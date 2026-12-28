@@ -18,6 +18,7 @@ MAX_STEPS = 200
 KEPT_RUNS = 32
 WATCH_SECONDS = 6
 PAUSE_SECONDS = .15
+REST_SECONDS = 2
 # Blocks the panel turns into cards or drafts. The finished answer never shows them.
 PROTOCOL = re.compile(r'^```(?:work-task|work-action|panel-config|agent-profile)\b', re.MULTILINE)
 ACTS = {
@@ -35,7 +36,16 @@ OLD_LABELS = {'Pesquisando fontes públicas': 'search', 'Consultando uma fonte p
               'Processando dados': 'code', 'Coordenando apoio especializado': 'delegate'}
 FILES = frozenset(('read', 'write', 'edit'))
 # Private addresses of the server say nothing to who reads and tell too much.
-SERVER_PATH = re.compile(r'(?<![\w.:/])/(?:[^\s/\'"`;|&<>()]+/)+')
+SERVER_PATH = re.compile(r'(?<![\w./])/(?:[^\s/\'"`;|&<>()]+/)+')
+SERVER_ROOT = re.compile(r'(?<![\w./])(?:file://)?/(?:srv|home|root|opt|var|etc|tmp|private|Users|mnt|data|workspace)/(?:[^\s/\'"`;|&<>()]+/)*')
+ADDRESS = re.compile(r'\b([a-z][a-z0-9+.-]*)://([^\s\'"`<>|;)]*)', re.IGNORECASE)
+# These talk to a service or print what they receive: a password fits anywhere, so only the name shows.
+RISKY = re.compile(r'(?<![\w./-])(?:[\w./-]*/)?(curl|wget|https?|httpie|ssh|sshpass|scp|sftp|rsync|ftp|mysql\w*|mariadb\w*|psql|pg_\w+|mongo\w*|redis-cli|'
+                   r'openssl|gpg|htpasswd|chpasswd|passwd|expect|aws|gcloud|az|vault|doppler|kubectl|echo|printf|export|(?:docker|podman|npm|gh) (?:auth )?login)(?![\w./:-])')
+# An option or a name that asks for a secret, in any program.
+SECRET_NAME = re.compile(r'(?:^|[\s"\'])-{1,2}[\w-]*(?:pass|pwd|senha|token|secret|segredo|key|chave|auth|cred|user|header|cookie)|'
+                         r'\b(?:senha|password|passwd|token|secret|segredo|api[_-]?key)\b', re.IGNORECASE)
+ASSIGNMENT = re.compile(r'(?<![\w-])[A-Za-z_]\w*=(?:"[^"]*"|\'[^\']*\'|\S*)\s*')
 
 
 def act_of(tool):
@@ -52,21 +62,58 @@ def short(value, limit=MAX_DETAIL):
     return value if len(value) <= limit else value[:limit - 1].rstrip() + '…'
 
 
+def keyish(value):
+    """A long mix of letters and numbers is a key until proven otherwise."""
+    for word in re.findall(r'[A-Za-z0-9_+=-]{16,}', value):
+        kinds = sum(bool(re.search(kind, word)) for kind in ('[a-z]', '[A-Z]', '[0-9]'))
+        if kinds == 3 or re.search(r'(?=[a-z0-9]*\d)(?=[a-z0-9]*[a-z])[a-z0-9]{20,}|(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{16,}', word):
+            return True
+    return False
+
+
+def address_of(value):
+    """Where a page is, without who asks, the query, or a key hidden in the way."""
+    match = ADDRESS.match(value.strip())
+    if not match or match[1].lower() not in ('http', 'https'):
+        return ''
+    host, _, way = re.split(r'[?#]', match[2], maxsplit=1)[0].partition('/')
+    host = host.rpartition('@')[2]
+    return short(f'{match[1].lower()}://{host}' + (f'/{way}' if way and not keyish(way) and not re.search(r'webhook|hooks?\b', host + '/' + way) else ''))
+
+
+def command_of(value):
+    """The first line of a command, or just its name when the rest could carry a secret."""
+    lines = [line.strip() for line in value.strip().splitlines() if line.strip()]
+    if not lines:
+        return ''
+    line = ASSIGNMENT.sub('', lines[0])
+    risky, words = RISKY.search(line), line.split()
+    name = words[0].rpartition('/')[2] if words else ''
+    if risky or SECRET_NAME.search(line) or keyish(line) or not short(line):
+        name = risky[1] if risky else name
+        return name if re.fullmatch(r'[a-z][a-z0-9_. -]{0,30}', name) and not keyish(name) else ''
+    line = ADDRESS.sub(lambda found: address_of(found[0]) or found[2].rpartition('/')[2], line)
+    return short(SERVER_PATH.sub('', line) + (' …' if len(lines) > 1 else ''))
+
+
 def detail_of(act, tool, preview):
     if act == 'tool':
         # The arguments of a connected service may be anything; its name is enough.
         name = tool if isinstance(tool, str) and re.fullmatch(r'[A-Za-z0-9_.:-]{1,80}', tool) else ''
         return re.sub(r'^mcp[ _]+', '', re.sub(r'[_.:]+', ' ', name)).strip()
-    if act in ('plan', 'memory', 'tools'):
+    if act in ('plan', 'memory', 'tools', 'code') or not isinstance(preview, str):
         return ''
     if act == 'browse' and tool != 'browser_navigate':
         return ''
-    if act in ('browse', 'fetch') and isinstance(preview, str):
-        return short(re.split(r'[?#]', preview, maxsplit=1)[0])
-    if act in FILES and isinstance(preview, str):
+    if act in ('browse', 'fetch'):
+        return address_of(preview)
+    if act == 'run':
+        return command_of(preview)
+    if keyish(preview):
+        return ''
+    if act in FILES:
         return short('/'.join([part for part in preview.strip().split('/') if part not in ('', '.', '..', '~')][-2:]))
-    # The command keeps the name of the file it touches, without the way to it.
-    return short(SERVER_PATH.sub('', preview) if isinstance(preview, str) else '')
+    return short(SERVER_PATH.sub('', ADDRESS.sub(lambda found: address_of(found[0]), preview)))
 
 
 def seconds_of(value):
@@ -76,21 +123,35 @@ def seconds_of(value):
 class OfficeLive:
     def __init__(self, office):
         self.office, self.db, self.lock = office, office.db, office.lock
-        self.texts, self.watched, self.asked = {}, {}, threading.Event()
+        self.texts, self.watched, self.rested, self.asked = {}, {}, {}, threading.Event()
         self.db.execute('''CREATE TABLE IF NOT EXISTS office_run_step_details (
             run TEXT NOT NULL, seq INTEGER NOT NULL, act TEXT NOT NULL, detail TEXT NOT NULL,
             seconds REAL, PRIMARY KEY(run,seq))''')
 
     # Reading: called by the office with its lock held.
     def cursor(self, run, stored):
-        """A restart loses the text being written, which Hermes can still tell from the start."""
-        return stored if run['id'] in self.texts or run['status'] in ('completed', 'failed', 'cancelled', 'interrupted') else -1
+        """A restart loses the text being written, which Hermes can still tell from the start.
+
+        That may take more than one reading, so the place to go on from is where the text is.
+        """
+        state = self.texts.get(run['id'])
+        if run['status'] in ('completed', 'failed', 'cancelled', 'interrupted'):
+            return stored
+        return state['seq'] if state else -1
 
     def follow(self, run):
         if run['id'] not in self.texts:
             while len(self.texts) >= KEPT_RUNS:
                 self.texts.pop(next(iter(self.texts)))
-            self.texts[run['id']] = {'seq': -1, 'text': '', 'at': -1, 'ended': False}
+            conversation = self.db.execute('SELECT * FROM office_conversations WHERE id=?', (run['conversation'],)).fetchone()
+            self.texts[run['id']] = {'seq': -1, 'text': '', 'at': -1, 'ended': False, 'cut': False, 'said': '',
+                                     'shown': ordinary_chat(conversation)}
+
+    def skip(self, run, oldest):
+        """Hermes no longer has the beginning. Half a sentence misleads, and may have lost the word that hides a secret."""
+        state = self.texts.get(run['id'])
+        if state and state['seq'] + 1 < oldest:
+            state.update(seq=oldest - 1, text='', cut=True)
 
     def take(self, run, event):
         """Returns whether the state of the run changed and is worth asking for now."""
@@ -110,11 +171,14 @@ class OfficeLive:
             state['text'], state['at'] = (state['text'] + event['delta'])[:MAX_TEXT * 2], seq
         elif name in ('tool.started', 'message.interim'):
             # What was said before a step is a remark on the way; the answer is what comes last.
-            text, at, state['text'] = state['text'], state['at'], ''
-            if not text.strip() and name == 'message.interim' and isinstance(event.get('text'), str):
-                text, at = event['text'], seq
-            self._remark(run, at, 'note', text)
-        elif name == 'reasoning.available' and isinstance(event.get('text'), str):
+            text, at, state['text'] = state['text'] if not state['cut'] else '', state['at'], ''
+            state['cut'] = False
+            if name == 'message.interim' and isinstance(event.get('text'), str) and event['text'].strip() != state['said']:
+                text, at = (text, at) if text.strip() else (event['text'], seq)
+            if text.strip() and state['shown']:
+                state['said'] = text.strip()
+                self._remark(run, at, 'note', text)
+        elif name == 'reasoning.available' and isinstance(event.get('text'), str) and state['shown']:
             self._remark(run, seq, 'thought', event['text'])
         elif name.startswith(('run.', 'approval.')) and name != 'run.queued':
             state['ended'] = state['ended'] or name.startswith('run.')
@@ -126,7 +190,7 @@ class OfficeLive:
             self.db.execute('INSERT OR IGNORE INTO office_run_step_details VALUES(?,?,?,?,?)', (run['id'], seq, act, detail, seconds))
 
     def _remark(self, run, seq, act, text):
-        text = self._presentable(text)[:MAX_NOTE]
+        text = SERVER_ROOT.sub('', self._presentable(text))[:MAX_NOTE]
         if text:
             self._detail(run, seq, act, text)
 
@@ -183,13 +247,13 @@ class OfficeLive:
 
     def text(self, run, conversation):
         state = self.texts.get(run['id'])
-        if state is None or not ordinary_chat(conversation):
+        if state is None or state['cut'] or not ordinary_chat(conversation):
             return ''
         text = state['text']
         if not state['ended']:
             # A word still being written could be the first half of a key: wait for its end.
             text = text[:max(text.rfind(' '), text.rfind('\n')) + 1]
-        return self._presentable(text)[:MAX_TEXT]
+        return SERVER_ROOT.sub('', self._presentable(text))[:MAX_TEXT]
 
     def request(self, context, conversation_id, run_id):
         conversation = self.office._owned(context, conversation_id)
@@ -208,10 +272,18 @@ class OfficeLive:
         with self.lock:
             now = time.monotonic()
             self.watched = {identifier: until for identifier, until in self.watched.items() if until > now}
-            runs = [run for identifier in list(self.watched)[-8:] if (run := self.db.execute(
+            self.rested = {identifier: until for identifier, until in self.rested.items() if until > now}
+            turn = [identifier for identifier in self.watched if identifier not in self.rested][:8]
+            for identifier in turn:
+                # Everybody gets a turn, even with many answers being watched.
+                self.watched[identifier] = self.watched.pop(identifier)
+            runs = [run for identifier in turn if (run := self.db.execute(
                 "SELECT * FROM office_runs WHERE id=? AND native_run IS NOT NULL AND status NOT IN ('completed','failed','cancelled','interrupted')",
                 (identifier,)).fetchone())]
         for run in runs:
+            if run['status'] in ('waiting_for_approval', 'unknown'):
+                # Nothing is being written meanwhile.
+                self.rested[run['id']] = time.monotonic() + REST_SECONDS
             try:
                 self.office._sync_activity(run)
             except BrokerError:

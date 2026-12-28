@@ -487,8 +487,8 @@ test('the answer appears as it is written, with what the agent is doing',async()
  assert.match(ui.one('.cv-steps').textContent,/Leu.*Rodounpm testNão funcionou.*Falta validar/);
  // Another reading of the page keeps what is open, the same nodes and what the person was writing.
  const line=ui.one('.cv-work-line'),writing=ui.one('.cv-writing'),box=ui.one('.oa-compose textarea');box.value='depois';box.dispatchEvent(new window.Event('input',{bubbles:true}));
- ui.busy.runs=[{...ui.run,activity:[{kind:'tool_started',label:'x',sequence:1}]}];ui.one('[data-oa="reload"]').click();await settle();
- assert.equal(ui.one('.cv-work-line'),line);assert.equal(ui.one('.cv-writing'),writing);assert.equal(ui.one('.cv-steps').hidden,false);assert.equal(ui.one('.oa-compose textarea').value,'depois');assert.equal(ui.feeds.length,1,'one reading only');
+ ui.busy.messages[0].text='Corrija já';ui.busy.runs=[{...ui.run,activity:[{kind:'tool_started',label:'x',sequence:1}]}];ui.one('[data-oa="reload"]').click();await settle();
+ assert.match(ui.one('.from-user').textContent,/Corrija já/);assert.equal(ui.one('.cv-work-line'),line);assert.equal(ui.one('.cv-writing'),writing);assert.equal(ui.one('.cv-steps').hidden,false);assert.equal(ui.one('.oa-compose textarea').value,'depois');assert.equal(ui.feeds.length,1,'one reading only');
  // The end: the saved answer takes the place of the text, and the steps stay open.
  Object.assign(ui.busy,{status:'completed',runs:[{...ui.run,status:'completed',output:'Pronto, corrigi',work:{seconds:72,steps:3}}]});ui.busy.messages.push({id:'v2',role:'assistant',profile_id:'default',run_id:'r1',text:'Pronto, corrigi',created_at:DAY,work:{seconds:72,steps:3}});
  feed.line({status:'completed',ended:true,seconds:72,text:''});feed.end();await settle();
@@ -517,4 +517,15 @@ test('without the live reading, the page still says what it knows, and a decisio
  let ui=await live({row:{runs:[run]},extra:{}});assert.equal(ui.label(),'Pesquisando na web');ui.close();
  ui=await live({row:{runs:[{...run,status:'waiting_for_approval',approval:{request_id:'p',description:'Posso?'}}]}});
  assert.equal(ui.label(),'Esperando você');assert.match(ui.one('.oa-approval').textContent,/Posso\?/);ui.close();
+});
+
+test('a reading that goes silent is given up, and another takes its place',async()=>{
+ const {setTimeout:real}=globalThis,waits=[];
+ globalThis.setTimeout=(run,ms,...rest)=>ms===20000?(waits.push(run),real(()=>{},0)):real(run,ms>=400&&ms<=800?1:ms,...rest);
+ try{
+  const ui=await live();assert.equal(waits.length,1,'silence from the start counts too');ui.feeds[0].line({status:'running',ended:false,seconds:6,steps:[],text:'Quase'});const before=waits.length;ui.feeds[0].line({});
+  assert.equal(waits.length,before+1,'a sign of life counts');assert.equal(ui.feeds[0].signal.aborted,false);
+  waits.at(-1)();await settle();assert.equal(ui.feeds[0].signal.aborted,true);assert.equal(ui.feeds.length,2);
+  ui.feeds[1].line({status:'waiting_for_approval',ended:false,seconds:9,steps:[],text:'Quase'});assert.equal(ui.label(),'Esperando você');ui.close();
+ }finally{globalThis.setTimeout=real;}
 });

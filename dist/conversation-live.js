@@ -4,6 +4,8 @@
  * what is open stay in place while the text grows.
  */
 import {escapeHTML as esc,icon} from './ui.js';
+// The server says something at least every 9 seconds. Beyond this, the reading is dead even if nobody closed it.
+const SILENCE=20000;
 const ENDED=new Set(['completed','failed','cancelled','interrupted']);
 // icon, what was done, what is being done, and whether the detail is a file or command.
 const ACTS={
@@ -73,13 +75,16 @@ export function mountLive({onLive,onTurn=()=>{},richText,find,findAll,area}){
   const alive=()=>!gone&&following===mine;
   while(alive()){
    if(document.hidden){await new Promise(done=>setTimeout(done,1000));continue;}
+   const turn=new AbortController(),leave=()=>turn.abort();let patience=setTimeout(leave,SILENCE);mine.stop.signal.addEventListener('abort',leave);
    try{
-    let ended=false;await onLive({conversation_id:conversation,run_id:run},{signal:mine.stop.signal,onLine:line=>{
+    let ended=false;await onLive({conversation_id:conversation,run_id:run},{signal:turn.signal,onLine:line=>{
+     clearTimeout(patience);patience=setTimeout(leave,SILENCE);
      if(!alive()||!line||typeof line!=='object'||!Object.keys(line).length)return;
      mine.healthy=true;wait=400;const item=record(run),turned=apply(item,line);paint(run);ended=ended||!!line.ended;mine.over=ended;if(turned||line.ended)onTurn(run);
     }});
     if(ended){mine.over=true;break;}
    }catch{if(!alive())break;mine.healthy=false;wait=Math.min(wait*2,20000);}
+   finally{clearTimeout(patience);mine.stop.signal.removeEventListener('abort',leave);}
    await new Promise(done=>setTimeout(done,wait));
   }
   if(following===mine)mine.healthy=false;

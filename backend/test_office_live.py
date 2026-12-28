@@ -80,12 +80,86 @@ class LiveTests(unittest.TestCase):
                          {'event': 'message.delta', 'delta': 'Registrei.\n```work-action\n{"intent":"create"} '})
         self.assertEqual(shown['text'], 'Registrei.')
         self.assertNotIn('abcdef12', json.dumps(shown))
-        self.assertEqual([(s['act'], s.get('detail')) for s in shown['steps'][1:]], [('run', None), ('tool', 'notion search')])
+        self.assertEqual([(s['act'], s.get('detail')) for s in shown['steps'][1:]], [('run', 'curl'), ('tool', 'notion search')])
         for tool, act, preview, expected in (
                 ('terminal', 'run', 'cat /srv/doers/x/notas.txt', 'cat notas.txt'), ('web_extract', 'fetch', 'https://a.com/b/c?chave=1#d', 'https://a.com/b/c'),
                 ('browser_click', 'browse', '@e12', ''), ('memory', 'memory', 'algo pessoal', ''), ('read_file', 'read', None, ''),
-                ('terminal', 'run', 'psql postgres://u:segredo@host/db', '')):
+                ('terminal', 'run', 'psql postgres://u:segredo@host/db', 'psql')):
             self.assertEqual(detail_of(act, tool, preview), expected)
+
+    def test_a_command_shows_only_what_cannot_carry_a_secret(self):
+        for command, expected in (
+                ('npm test -- contato', 'npm test -- contato'), ('git commit -m "Ajusta o formulário"', 'git commit -m "Ajusta o formulário"'),
+                ('cd /srv/doers/app && git status', 'cd app && git status'), ('docker cp x:/srv/doers/a.txt b.txt', 'docker cp x:a.txt b.txt'),
+                ('curl -u admin:SENHA https://x.com', 'curl'), ('cd x && mysql -pSENHA db', 'mysql'), ('sshpass -p SENHA ssh a@b', 'sshpass'),
+                ('tool --token abc', 'tool'), ('tool --chave=abc', 'tool'), ('enviar AIzaSyA1b2C3d4E5f6G7h8I9', 'enviar'),
+                ('FOO=SENHA npm run build', 'npm run build'), ("FOO='a SENHA' npm test", 'npm test'), ('echo SENHA | sudo -S ls', 'echo'),
+                ('git clone https://u:SENHA@github.com/a/b.git', 'git'), ('scp host:/srv/a/b .', 'scp'), ('docker login -u a -p SENHA', 'docker login'),
+                ('cp file:///srv/a/b.txt x', 'cp b.txt x'), ("cat > .env <<'E'\nX=SENHA", "cat > .env <<'E' …"), ('git fetch https://a.com/x?chave=SENHA', 'git fetch https://a.com/x'),
+                ('AIzaSyA1b2C3d4E5f6G7h8I9', ''), ('', '')):
+            with self.subTest(command=command):
+                self.assertEqual(detail_of('run', 'terminal', command), expected)
+        for address, expected in (('https://hooks.slack.com/services/T0/B0/xYz9', 'https://hooks.slack.com'), ('file:///srv/a/b', ''),
+                                  ('https://a.com/d/1AbCdEfGhIjKlMnOpQrStUvWx/edit', 'https://a.com'), ('https://u:SENHA@a.com/b', 'https://a.com/b')):
+            self.assertEqual(detail_of('fetch', 'web_extract', address), expected)
+        self.assertEqual(detail_of('find', 'search_files', 'AIzaSyA1b2C3d4E5f6G7h8I9'), '')
+        self.assertEqual(detail_of('code', 'execute_code', 'x = 1'), '')
+
+    def test_remarks_and_text_do_not_tell_where_the_server_keeps_things(self):
+        self.start()
+        shown = self.say({'event': 'message.delta', 'delta': 'Abri /srv/doers/clientes/a/nota.md e /contato/novo '}, {'event': 'reasoning.available', 'text': 'Ler /home/x/y.txt'},
+                         {'event': 'tool.started', 'tool': 'read_file', 'preview': 'a', 'tool_call_id': 'a'}, {'event': 'message.delta', 'delta': 'Em file:///srv/doers/b/c.md há '})
+        self.assertEqual([step.get('text') for step in shown['steps'][:2]], ['Abri nota.md e /contato/novo', 'Ler y.txt'])
+        self.assertEqual(shown['text'], 'Em c.md há')
+
+    def test_a_long_answer_is_recovered_in_more_than_one_reading(self):
+        self.start()
+        self.say(*({'event': 'message.delta', 'delta': word + ' '} for word in ('um', 'dois', 'três', 'quatro', 'cinco', 'seis')))
+        self.office.db.close()
+        self.office = OfficeActions(self.config, self.path, native=self.native)
+        self.native.activity_limit = 2
+        for expected in ('um dois', 'um dois três quatro', 'um dois três quatro cinco seis'):
+            self.live()
+            self.office.live.read_watched()
+            self.assertEqual(self.live()['text'], expected)
+
+    def test_without_the_beginning_no_half_text_shows(self):
+        self.start()
+        self.events += [{'event': 'replay.truncated', 'oldest_retained_seq': 40}, {'event': 'message.delta', 'seq': 40, 'delta': 'abcdef12 é a nova '}]
+        self.live()
+        self.office.live.read_watched()
+        self.assertEqual(self.live()['text'], '')
+        self.events += [{'event': 'tool.started', 'seq': 41, 'tool': 'read_file', 'preview': 'a.md', 'tool_call_id': 'a'}, {'event': 'message.delta', 'seq': 42, 'delta': 'Pronto. '}]
+        self.office.live.read_watched()
+        shown = self.live()
+        self.assertEqual((shown['text'], [step['act'] for step in shown['steps']]), ('Pronto.', ['gap', 'read']))
+
+    def test_the_same_event_or_remark_twice_counts_once(self):
+        self.start()
+        self.say({'event': 'message.delta', 'delta': 'Vou ver. '}, {'event': 'tool.started', 'tool': 'read_file', 'preview': 'a', 'tool_call_id': 'a'},
+                 {'event': 'message.interim', 'text': 'Vou ver.', 'already_streamed': True}, {'event': 'message.delta', 'delta': 'Fim '})
+        self.office.live.take(self.run, {'event': 'message.delta', 'seq': 3, 'delta': 'Fim '})
+        shown = self.live()
+        self.assertEqual((shown['text'], [step['act'] for step in shown['steps']]), ('Fim', ['note', 'read']))
+
+    def test_memory_and_turns_have_a_limit(self):
+        self.start()
+        for index in range(40):
+            self.office.live.follow({'id': str(index), 'conversation': self.cid})
+        self.assertEqual(len(self.office.live.texts), 32)
+        read = []
+        with patch.object(self.office, '_sync_activity', side_effect=lambda run: read.append(run['id'])):
+            self.office.live.watched = {str(index): time.monotonic() + 9 for index in range(8)}
+            self.live()
+            self.office.live.read_watched()
+            self.assertEqual(read, [])
+            self.office.live.read_watched()
+            self.assertEqual(read, [self.run['id']])
+            self.office.db.execute("UPDATE office_runs SET status='waiting_for_approval'")
+            self.office.live.watched = {self.run['id']: time.monotonic() + 9}
+            self.office.live.read_watched()
+            self.office.live.read_watched()
+            self.assertEqual(len(read), 2)
 
     def test_the_end_wakes_the_office_and_the_saved_answer_takes_over(self):
         self.start()
@@ -131,9 +205,11 @@ class LiveTests(unittest.TestCase):
 
     def test_old_steps_and_agent_setup(self):
         self.start(purpose='agent_setup')
-        self.assertEqual(self.say({'event': 'message.delta', 'delta': 'Rascunho do agente '})['text'], '')
+        shown = self.say({'event': 'message.delta', 'delta': 'Rascunho do agente '}, {'event': 'reasoning.available', 'text': 'Pensando no rascunho'},
+                         {'event': 'tool.started', 'tool': 'todo_list', 'preview': 'x', 'tool_call_id': 'a'}, {'event': 'message.delta', 'delta': 'Mais rascunho '})
+        self.assertEqual((shown['text'], [step['act'] for step in shown['steps']]), ('', ['plan']))
         self.office.db.execute('INSERT INTO office_run_activity VALUES(?,?,?,?,NULL)', (self.run['id'], 90, 'tool_started', 'Lendo um arquivo autorizado'))
-        self.assertEqual(self.live()['steps'], [{'seq': 90, 'act': 'read', 'state': 'running'}])
+        self.assertEqual(self.live()['steps'][-1], {'seq': 90, 'act': 'read', 'state': 'running'})
 
     def test_following_starts_when_somebody_looks_and_stops(self):
         self.start()
@@ -196,6 +272,11 @@ class LiveRouteTests(unittest.TestCase):
         self.assertEqual([line.get('text', line.get('add')) for line in lines], ['Olá', ', Bia', ''])
         self.assertTrue(lines[-1]['ended'])
         self.assertEqual(calls[0], ('office_live', (ORG_A, AGENT_A), {'actor_id': USER_A, 'conversation_id': cid, 'run_id': self.RUN}))
+        # Losing the access in the middle ends the reading at the next look.
+        self.answer = Mock(side_effect=[frames[0], BrokerError('not_found', 404)])
+        with patch.object(panel, 'LIVE_PAUSE_SECONDS', 0):
+            response = self.client.get(path, params={'organization_id': ORG_A}, headers=self.headers())
+        self.assertEqual((response.status_code, len(response.text.splitlines()), self.answer.call_count), (200, 1, 2))
         self.answer = Mock(side_effect=BrokerError('not_found', 404))
         self.assertEqual(self.client.get(path, params={'organization_id': ORG_A}, headers=self.headers()).status_code, 404)
         calls.clear()

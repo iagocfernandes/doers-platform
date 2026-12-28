@@ -507,6 +507,9 @@ class NativeOfficeAPI:
                     break
                 size += len(chunk)
                 if size > MAX_ACTIVITY_RESPONSE:
+                    if events:
+                        # What was read whole is kept; the next reading goes on from there.
+                        break
                     raise BrokerError('native_office_unavailable', 503)
                 buffered += chunk
                 while b'\n' in buffered and len(events) < MAX_ACTIVITY_EVENTS:
@@ -1135,6 +1138,8 @@ class OfficeActions:
                     continue
                 if event.get('event') == 'replay.truncated':
                     oldest = event.get('oldest_retained_seq')
+                    if private and type(oldest) is int and 0 <= oldest <= MAX_ACTIVITY_SEQ:
+                        self.live.skip(run, oldest)
                     if type(oldest) is int and known + 1 < oldest <= MAX_ACTIVITY_SEQ:
                         self.db.execute('INSERT OR IGNORE INTO office_run_activity VALUES(?,?,?,?,NULL)',
                                         (run['id'], oldest - 1, 'gap', 'Parte da atividade anterior não está mais disponível'))

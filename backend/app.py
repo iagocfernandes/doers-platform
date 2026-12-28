@@ -38,7 +38,7 @@ MAX_OFFICE_UPLOAD = 20 * 1024 * 1024
 MEDIA_CHUNK_SIZE = 8192
 
 
-LIVE_SECONDS, LIVE_PAUSE_SECONDS = 45, .3
+LIVE_SECONDS, LIVE_PAUSE_SECONDS, LIVE_CALM_SECONDS = 45, .3, .9
 
 
 def live_change(before, now):
@@ -870,12 +870,13 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
             while True:
                 line = live_change(sent, frame)
                 quiet = 0 if line else quiet + 1
-                if line or quiet % 20 == 0:
+                if line or quiet % 10 == 0:
                     yield json.dumps(line, ensure_ascii=False, separators=(',', ':')) + '\n'
                 sent = frame
                 if frame.get('ended') or time.monotonic() >= until:
                     return
-                await asyncio.sleep(LIVE_PAUSE_SECONDS)
+                # The office answers one request at a time: a long silent step is asked about less often.
+                await asyncio.sleep(LIVE_PAUSE_SECONDS if quiet < 10 else LIVE_CALM_SECONDS)
                 try:
                     frame = await run_in_threadpool(look)
                 except (BrokerError, HTTPException):

@@ -27,16 +27,22 @@ O esforço será uma lista igual à do Claude, por pedido do titular: Baixo, Mé
 | --- | --- |
 | Quem vê os passos e o texto ao vivo | Só quem criou a conversa, conferido a cada leitura. Canais continuam só com o rótulo geral |
 | Arquivos | Só as duas últimas partes do caminho, nunca o caminho do servidor |
-| Endereços | Sem o que vem depois de `?` ou `#` |
+| Comandos | Só a primeira linha, sem o caminho do servidor. Se o programa fala com um serviço (`curl`, `ssh`, `mysql` e outros) ou o comando parece levar senha, chave ou token, aparece só o nome do programa |
+| Endereços | Sem o que vem depois de `?` ou `#`. Se o caminho parece uma chave ou é de webhook, só o domínio |
 | Ferramentas conectadas (Notion, Gmail e outras) | Só o nome da ferramenta, nunca o conteúdo da consulta |
-| O que parece senha, chave ou token | O detalhe do passo não é mostrado |
+| O que parece senha, chave ou token nos outros passos | O detalhe não é mostrado |
+| Comentários, raciocínio e texto ao vivo | Mesmo filtro da resposta salva, sem as pastas do servidor |
 | Resultado de um passo | Só se funcionou ou não e quanto demorou |
 
 ## Como funciona por dentro
 
 O Hermes já transmite esses acontecimentos em `/v1/runs/{id}/events`. O serviço do Escritório acompanha essa transmissão só enquanto alguém está com a conversa aberta, guarda os passos e mantém o texto parcial apenas na memória. O painel repassa à tela o que é novo. Não há mudança no Hermes nem nova permissão.
 
-Se a transmissão cair, a tela tenta de novo e a leitura comum, a cada 3 segundos, continua funcionando. A resposta final é sempre a que o Hermes salvou, nunca a soma dos pedaços.
+Se a transmissão cair ou ficar 20 segundos sem sinal, a tela tenta de novo e a leitura comum, a cada 3 segundos, continua funcionando. A resposta final é sempre a que o Hermes salvou, nunca a soma dos pedaços.
+
+O filtro dos comandos reconhece formas conhecidas de segredo. Uma senha comum escrita solta, como em `script.sh minhasenha`, não tem como ser reconhecida e aparece para quem criou a conversa, que é a única pessoa que vê os passos.
+
+Quem perde o acesso à empresa com a conversa aberta deixa de receber em até 45 segundos, quando a transmissão se encerra e o acesso é conferido de novo.
 
 ## O que precisa ser provado
 
