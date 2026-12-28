@@ -1,9 +1,10 @@
 name: doers-painel
-version: "1.0.0"
-description: "Consultas somente leitura às contas conectadas no painel da Doers, na conversa do painel e no privado do WhatsApp."
+version: "1.1.0"
+description: "Consultas somente leitura às contas conectadas no painel da Doers e uso do Espaço de trabalho do painel."
 author: "Doers"
 provides_tools:
   - doers_consultas
+  - doers_espaco_de_trabalho
 provides_hooks:
   - pre_gateway_dispatch
   - on_session_end

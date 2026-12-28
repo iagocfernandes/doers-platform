@@ -1,9 +1,12 @@
-"""Consultas às contas conectadas no painel da Doers, como plugin nativo do Hermes.
+"""Contas conectadas e Espaço de trabalho do painel da Doers, como plugin nativo do Hermes.
 
 O plugin não decide quem pode consultar. Ele só leva o pedido, com a identidade da
 conversa dada pelo Hermes, ao serviço da Doers, que confere a pessoa e a conexão a
 cada chamada. Na conversa do painel esse serviço é o Office; no privado do WhatsApp,
 o relay do Steve. Em qualquer outro lugar a ferramenta recusa.
+
+O Espaço de trabalho só existe no painel, em conversas e canais. As ações, os parâmetros e as
+mensagens dele vêm do serviço: uma ação nova não exige trocar o plugin no agente.
 """
 from collections import OrderedDict
 import inspect
@@ -14,7 +17,7 @@ import re
 import socket
 from threading import Lock
 
-NAME = 'doers_consultas'
+NAME, WORKSPACE = 'doers_consultas', 'doers_espaco_de_trabalho'
 TOOLSET = 'doers_painel'
 PLATFORMS = ('api_server', 'whatsapp')
 PANEL_SOCKET, WHATSAPP_SOCKET = 'DOERS_OFFICE_TOOLS_SOCKET', 'DOERS_CHIEF_WHATSAPP_SOCKET'
@@ -23,7 +26,7 @@ PN = re.compile(r'[1-9][0-9]{6,14}@s\.whatsapp\.net')
 LID = re.compile(r'[0-9]{4,40}@lid')
 # O adaptador do WhatsApp põe esta marca no texto digitado no próprio número do agente.
 ECHO = '[owner reply]'
-MAX_REQUEST, MAX_RESPONSE, MAX_MESSAGES = 16384, 2 * 1024 * 1024, 256
+MAX_REQUEST, MAX_WORKSPACE_REQUEST, MAX_RESPONSE, MAX_MESSAGES = 16384, 393216, 2 * 1024 * 1024, 256
 UNAVAILABLE = 'Esta consulta não está disponível nesta conversa. Confira a conexão em Integrações.'
 ERRORS = {
     'invalid_change': 'Confira os parâmetros da consulta.',
@@ -44,17 +47,29 @@ SCHEMA = {
         'parametros': {'type': 'object', 'description': 'Parâmetros da consulta, como descritos na lista.'}}},
 }
 
+WORKSPACE_UNAVAILABLE = 'O Espaço de trabalho não está disponível nesta conversa. Ele funciona nas conversas e nos canais do painel da Doers.'
+WORKSPACE_SCHEMA = {
+    'name': WORKSPACE,
+    'description': (
+        'Espaço de trabalho da empresa no painel da Doers: páginas, bases de dados e tarefas internas, que não são as do Notion externo. '
+        'Procura, lê e cria páginas e bases, com o acesso de quem fez o pedido. Chame sem parâmetros para ver as ações e os campos de cada uma. '
+        'Depois chame com "acao" e "parametros".'),
+    'parameters': {'type': 'object', 'additionalProperties': False, 'properties': {
+        'acao': {'type': 'string', 'description': 'Nome de uma ação, como procurar, ler ou criar_pagina. Omita para ver todas.'},
+        'parametros': {'type': 'object', 'description': 'Campos da ação, como descritos na lista.'}}},
+}
+
 
 class Refused(Exception):
     """Recusa ou falha do serviço da Doers; o código nunca carrega dados."""
 
 
-def _request(path, payload, timeout):
+def _request(path, payload, timeout, limit=MAX_REQUEST):
     """Um pedido e uma resposta, em uma linha de JSON cada, por um socket local."""
     try:
-        frame = json.dumps(payload, separators=(',', ':'), allow_nan=False).encode() + b'\n'
-        if len(frame) > MAX_REQUEST:
-            raise Refused('invalid_change')
+        frame = json.dumps(payload, separators=(',', ':'), allow_nan=False, ensure_ascii=limit == MAX_REQUEST).encode() + b'\n'
+        if len(frame) > limit:
+            raise Refused('invalid_change' if limit == MAX_REQUEST else 'too_large')
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
             connection.settimeout(timeout)
             connection.connect(path)
@@ -155,17 +170,34 @@ class Panel:
             with self.lock:
                 self.messages.pop(found, None)
 
+    @staticmethod
+    def _panel_turn(session_id, task_id):
+        """A identidade da conversa do painel, dada pelo Hermes."""
+        from gateway.session_context import get_session_env
+        session = next((s for s in (session_id, task_id) if isinstance(s, str) and OFFICE_SESSION.fullmatch(s)), None)
+        if session is None or get_session_env('HERMES_SESSION_PLATFORM', '') != 'api_server':
+            raise Refused('unavailable')
+        return dict(organization_id=None, agent_id=None, session_id=session,
+                    profile_id=get_session_env('HERMES_SESSION_PROFILE', '') or 'default')
+
+    def workspace(self, args, *, session_id=None, task_id=None, **_):
+        args = args if isinstance(args, dict) else {}
+        try:
+            if not (path := os.environ.get(PANEL_SOCKET)):
+                raise Refused('unavailable')
+            result = _request(path, dict(self._panel_turn(session_id, task_id), operation='workspace_tool', action=args.get('acao') or None,
+                                         arguments=args.get('parametros') or {}), 30, MAX_WORKSPACE_REQUEST)
+        except Refused as error:
+            result = {'erro': 'O pedido é grande demais. Divida em partes.' if str(error) == 'too_large' else WORKSPACE_UNAVAILABLE}
+        return json.dumps(result, ensure_ascii=False)
+
     def _channel(self, session_id, task_id):
         """Função que fala com o serviço desta conversa, ou recusa."""
         from gateway.session_context import get_session_env
         env = lambda name: get_session_env(name, '') or ''  # noqa: E731
         platform = env('HERMES_SESSION_PLATFORM')
         if platform == 'api_server' and (path := os.environ.get(PANEL_SOCKET)):
-            session = next((s for s in (session_id, task_id) if isinstance(s, str) and OFFICE_SESSION.fullmatch(s)), None)
-            if session is None:
-                raise Refused('unavailable')
-            base = dict(organization_id=None, agent_id=None, session_id=session,
-                        profile_id=env('HERMES_SESSION_PROFILE') or 'default')
+            base = self._panel_turn(session_id, task_id)
             return lambda execute, **fields: _request(path, dict(
                 base, operation='integration_read_execute' if execute else 'integration_read_tools', **fields), 14 if execute else 3)
         if platform == 'whatsapp' and (path := os.environ.get(WHATSAPP_SOCKET)):
@@ -205,6 +237,10 @@ class Panel:
         return json.dumps(result, ensure_ascii=False)
 
 
+def panel_available():
+    return bool(os.environ.get(PANEL_SOCKET))
+
+
 def available():
     return bool(os.environ.get(PANEL_SOCKET) or os.environ.get(WHATSAPP_SOCKET))
 
@@ -214,5 +250,6 @@ def register(ctx):
     # A partir da 1.0 o Hermes permite limitar a ferramenta aos canais em que ela funciona.
     scoped = {'default_platforms': PLATFORMS} if 'default_platforms' in inspect.signature(ctx.register_tool).parameters else {}
     ctx.register_tool(name=NAME, toolset=TOOLSET, schema=SCHEMA, handler=panel.handle, check_fn=available, **scoped)
+    ctx.register_tool(name=WORKSPACE, toolset=TOOLSET, schema=WORKSPACE_SCHEMA, handler=panel.workspace, check_fn=panel_available, **scoped)
     ctx.register_hook('pre_gateway_dispatch', panel.admit)
     ctx.register_hook('on_session_end', panel.end_turn)

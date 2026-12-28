@@ -46,8 +46,8 @@ Em 28/12/2026 o titular pediu que o canal mostre o que a conversa privada já mo
 | --- | --- | --- |
 | 1 | Arquivos de agentes, rotinas e pessoas no canal | [No painel de teste](../operacao/janelas/p0-publicacao-doers.md#vigésima-quarta-publicação-28122026); falta o teste do titular com o Steve real |
 | 2a | Cartões de tarefa, página e base de dados do Espaço de trabalho, e links do Google como cartão, no canal e na conversa privada | [No painel de teste](../operacao/janelas/p0-publicacao-doers.md#vigésima-sexta-publicação-28122026). No teste do titular o cartão funcionou, mas o Steve recebeu só o endereço e parou no login |
-| 2b | O agente lê o conteúdo dos cartões enviados na mensagem | Construída em 28/12/2026. Falta publicar |
-| 2b | O agente encontra e cria páginas e bases por conta própria, e responde com o cartão | Próxima; exige atualizar o plugin da Doers no agente |
+| 2b | O agente lê o conteúdo dos cartões enviados na mensagem | [No painel de teste](../operacao/janelas/p0-publicacao-doers.md#vigésima-sétima-publicação-28122026). O titular testou e funcionou |
+| 2b | O agente encontra e cria páginas e bases por conta própria, e responde com o cartão | Construída em 28/12/2026. Falta publicar o painel e atualizar o plugin da Doers no agente |
 | 2c | "Enviar ao canal" a partir de uma conversa, com confirmação | Planejada |
 | 3 | Transformar uma mensagem em tarefa, com o caminho de volta, e avisar em Hoje o colega chamado com @ | Planejada |
 | 4 | Perguntas com botões e gráficos | Planejada |
@@ -63,6 +63,8 @@ Canais privados ficam fora desta fila, mas precisam existir antes de alguém tra
 | O que a mensagem guarda | Só o link. O cartão é lido na hora | O cartão mostra sempre o estado de agora, nunca uma cópia velha |
 | Quem vê | O servidor confere o acesso de cada pessoa a cada leitura. Sem acesso, aparece "Página restrita", sem nome nem conteúdo | Um canal não pode abrir o que alguém fechou |
 | O que o agente recebe | O conteúdo de cada item, junto da mensagem, como está na hora do envio. Na conversa direta, com o acesso de quem pediu; no canal, só o que toda a empresa pode ver. Arquivos de uma entrega vão só pelo nome | O agente trabalha sem abrir endereço nem pedir login, e a resposta no canal não conta o que é restrito |
+| O que o agente faz sozinho | Procura, lê e cria páginas e bases, e acrescenta registros. Ainda não edita nem exclui | Criar não apaga o trabalho de ninguém. Editar por cima, sem histórico de versões, poderia apagar |
+| Quem vê o que o agente cria | Na conversa direta, ele escolhe entre toda a empresa e só quem pediu, e conta à pessoa. No canal, sempre toda a empresa. Dentro de uma página restrita, continua restrito | O conteúdo pode vir de uma conta pessoal, e o acesso de um item não muda depois de criado |
 | O que se faz ao lado | Concluir ou reabrir a tarefa e mudar a situação, escrever na página, mudar uma opção da base e abrir ou criar registros | Resolver sem sair da conversa |
 | O que fica no Espaço de trabalho | Prazo, responsável, propriedades e visualizações | Ao lado fica só o conteúdo; a estrutura muda no lugar dela |
 | Concluir uma tarefa sem resultado | Pede "O que foi realizado?" antes, como no Espaço de trabalho | A regra da tarefa é a mesma em todo lugar |

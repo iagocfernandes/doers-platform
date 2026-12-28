@@ -4,6 +4,8 @@
     python3 -B plugin-doers.py conferir
     python3 -B plugin-doers.py instalar
     python3 -B plugin-doers.py voltar
+    python3 -B plugin-doers.py atualizar
+    python3 -B plugin-doers.py voltar-atualizacao
 
 Roda como root, com o gateway parado; não para nem inicia serviço. Só age se cada arquivo
 for exatamente o esperado. `--raiz` aponta para uma cópia, para ensaio. O agente pode escrever
@@ -11,6 +13,8 @@ na própria pasta; por isso o script só mexe nela com o usuário do agente e re
 
 A configuração ganha só o nome do plugin na lista de ativos. O comando `hermes plugins enable`
 não serve aqui: mesmo sem dependência nova, ele baixa pacotes e refaz o ambiente do Steve.
+
+`atualizar` troca só os arquivos do plugin já instalado, em todos os agentes, e guarda os antigos.
 """
 import argparse
 from contextlib import contextmanager
@@ -145,8 +149,12 @@ class Switch:
         self.home, self.code = self.root / 'srv/doers/steve', self.root / CODE[1:]
         self.drop_in = self.root / 'etc/systemd/system/steve-gateway.service.d/90-doers-chief-whatsapp.conf'
         self.backup = self.root / 'srv/doers/private-backups/plugin-doers'
-        self.files = {str(p.relative_to(SOURCE)): p.read_bytes() for p in sorted(SOURCE.rglob('*'))
-                      if p.is_file() and '__pycache__' not in p.parts}
+        self.files = self.contents(SOURCE)
+
+    @staticmethod
+    def contents(folder):
+        return {str(p.relative_to(folder)): p.read_bytes() for p in sorted(folder.rglob('*'))
+                if p.is_file() and '__pycache__' not in p.parts}
 
     @contextmanager
     def agent(self):
@@ -219,8 +227,7 @@ class Switch:
         return found.pop()
 
     def same(self, folder):
-        return folder.is_dir() and self.files == {str(p.relative_to(folder)): p.read_bytes() for p in folder.rglob('*')
-                                                  if p.is_file() and '__pycache__' not in p.parts}
+        return folder.is_dir() and self.files == self.contents(folder)
 
     def install(self):
         self.stopped()
@@ -270,6 +277,72 @@ class Switch:
             os.fsync(out.fileno())
         folder.rename(self.backup)
 
+    def installed(self):
+        """Os arquivos do plugin em uso, que devem ser os mesmos em todos os agentes."""
+        with self.agent():
+            homes, found = self.homes(), []
+            for profile, home in homes.items():
+                folder = home / 'plugins' / PLUGIN
+                need(folder.is_dir() and PLUGIN in active(read(home / 'config.yaml'), profile), f'o plugin não está instalado em {profile}')
+                need(not any(path.is_symlink() for path in folder.rglob('*')), f'há um link no plugin de {profile}')
+                found.append(self.contents(folder))
+                for path in (home / 'plugins', folder, *(p for p in folder.rglob('*') if p.is_dir())):
+                    self.open_to_agent(path)
+        need(all(files == found[0] for files in found), 'os agentes têm versões diferentes do plugin')
+        return homes, found[0]
+
+    def version(self, files):
+        return sha(json.dumps({name: sha(raw) for name, raw in files.items()}, sort_keys=True).encode())
+
+    def swap(self, homes, files):
+        """Troca o plugin agente por agente. A pasta nova fica pronta ao lado antes de a antiga sair."""
+        with self.agent():
+            for home in homes.values():
+                folder = home / 'plugins' / PLUGIN
+                self.sweep(home / 'plugins')
+                fresh = Path(tempfile.mkdtemp(dir=home / 'plugins', prefix=TEMPORARY))
+                for name, raw in files.items():
+                    (fresh / name).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    (fresh / name).write_bytes(raw)
+                    (fresh / name).chmod(0o600)
+                old = home / 'plugins' / (TEMPORARY + 'antigo')
+                if folder.is_dir():
+                    folder.rename(old)
+                fresh.rename(folder)
+                self.sweep(home / 'plugins')
+
+    def update(self):
+        self.stopped()
+        homes, old = self.installed()
+        need(old != self.files, 'o plugin já está nesta versão')
+        self.backup.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        folder = Path(tempfile.mkdtemp(dir=self.backup.parent, prefix=time.strftime('plugin-doers-atualizado-%Y%m%dT%H%M%S-')))
+        with os.fdopen(os.open(folder / 'estado.json', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as out:
+            json.dump({'antes': {name: raw.decode() for name, raw in old.items()}, 'depois': self.version(self.files)}, out, indent=1)
+            out.flush()
+            os.fsync(out.fileno())
+        try:
+            self.swap(homes, self.files)
+            need(self.installed()[1] == self.files, 'a conferência final falhou')
+        except BaseException as error:
+            print(f'falhou, desfazendo: {error}', file=sys.stderr)
+            self.swap(homes, old)
+            raise
+
+    def undo_update(self):
+        """Devolve os arquivos que estavam em uso antes desta versão."""
+        self.stopped()
+        saved = [json.loads(path.read_text()) for path in sorted(self.backup.parent.glob('plugin-doers-atualizado-*/estado.json'), reverse=True)]
+        saved = next((state for state in saved if state['depois'] == self.version(self.files)), None)
+        need(saved, 'não há cópia da versão anterior a esta')
+        with self.agent():
+            homes = self.homes()
+            for home in homes.values():
+                self.open_to_agent(home / 'plugins')
+        old = {name: text.encode() for name, text in saved['antes'].items()}
+        self.swap(homes, old)
+        need(self.installed()[1] == old, 'a volta não ficou completa')
+
     def copy_plugin(self, home):
         target = home / 'plugins' / PLUGIN
         target.parent.mkdir(mode=0o700, exist_ok=True)
@@ -318,12 +391,15 @@ class Switch:
     def sweep(folder):
         """Sobras de uma interrupção no meio de uma troca."""
         for path in folder.glob(TEMPORARY + '*'):
-            path.unlink()
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument('acao', choices=('conferir', 'instalar', 'voltar'))
+    parser.add_argument('acao', choices=('conferir', 'instalar', 'voltar', 'atualizar', 'voltar-atualizacao'))
     parser.add_argument('--raiz', default='/')
     options = parser.parse_args(argv)
     switch = Switch(options.raiz)
@@ -332,6 +408,12 @@ def main(argv=None):
             switch.install()
         elif options.acao == 'voltar':
             switch.undo()
+        elif options.acao == 'atualizar':
+            switch.update()
+        elif options.acao == 'voltar-atualizacao':
+            switch.undo_update()
+            print('estado: versão anterior do plugin | agentes:', ', '.join(switch.homes()))
+            return
         if options.acao == 'conferir' and switch.state() == 'ajustes':
             switch.plan()
         print('estado:', switch.state(), '| agentes:', ', '.join(switch.homes()))

@@ -27,6 +27,7 @@ from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
 OWNER, OWNER_LID, OTHER, GROUP = '15550102030@s.whatsapp.net', '12345678901@lid', '15550109999@s.whatsapp.net', '120363000000000001@g.us'
+WORKSPACE = 'doers_espaco_de_trabalho'
 TOOL, MAIL, DRIVE = 'doers_consultas', 'gmail_search_messages', 'google_drive_search_files'
 SECRET = 'assunto-ficticio-da-conta'
 
@@ -211,6 +212,7 @@ def main():
         from backend.member_access import REVOKED
         from backend.office_actions import NativeOfficeAPI, OfficeActions
         from backend.office_connected_tools import OfficeConnectedTools
+        from backend.office_work_tools import OfficeWorkTools
         from deploy.chief_whatsapp.relay_service import BindingStore, RelayService, make_listener
 
         native = NativeAgentProfiles(home)
@@ -226,8 +228,9 @@ def main():
         office = OfficeActions({'bindings': [{'organization_id': org, 'agent_id': agent, 'profiles': ['default', created]}]},
                                root / 'office.sqlite', native=SimpleNamespace())
         members = SimpleNamespace(role=lambda _org, _agent, actor: roles.get(actor))
+        office.member_access = members
         threading.Thread(target=serve, daemon=True, args=(
-            OfficeConnectedTools(root / 'office.sqlite', lambda *_: panel, members), clean['DOERS_OFFICE_TOOLS_SOCKET'], os.getuid())).start()
+            OfficeConnectedTools(root / 'office.sqlite', lambda *_: panel, members, OfficeWorkTools(office)), clean['DOERS_OFFICE_TOOLS_SOCKET'], os.getuid())).start()
 
         # WhatsApp: relay real, com o vínculo do titular; só a conferência do systemd é trocada pela do usuário.
         titular = str(uuid4())
@@ -334,6 +337,36 @@ def main():
             assert 'não tem mais acesso' in answer and SECRET not in answer, (REVOKED, answer)
             assert len(panel.calls) == before, 'pedido recusado chegou às contas'
             done.append('painel: outro agente, sessão alheia e pessoa removida recusados')
+
+            # --- Espaço de trabalho
+            def workspace(profile, session, action=None, **fields):
+                return ask(profile, session, ferramenta=WORKSPACE, argumentos={'acao': action, 'parametros': fields} if action else {})
+            pages = lambda: office.db.execute('SELECT * FROM office_workspace_pages ORDER BY created').fetchall()  # noqa: E731
+            long = 'Combinado da reunião, com acentuação. ' * 400
+            for count, profile in enumerate(('default', created), 1):
+                conversation, run, session = turn(person, profile)
+                assert 'criar_pagina' in workspace(profile, session), 'lista de ações'
+                answer = workspace(profile, session, 'criar_pagina', titulo=f'Ata {count}', texto='# Decisões\n\n- [ ] Enviar\n\n' + long, quem_ve='so_quem_pediu')
+                assert len(pages()) == count and f"#work/pages/{pages()[-1]['id']}" in answer, answer
+                found = workspace(profile, session, 'procurar', texto='acentuacao')
+                assert pages()[-1]['id'] in found, found
+                read = workspace(profile, session, 'ler', item=f"#work/pages/{pages()[-1]['id']}")
+                assert 'Enviar' in read and read.count('acentuação') == 400, len(read)
+                close(conversation, run)
+                assert 'não está disponível' in workspace(profile, session, 'procurar', texto='Ata'), 'uso depois do fim do pedido'
+            other = str(uuid4())
+            roles[other] = 'operator'
+            _, _, session = turn(other)
+            assert 'Nada encontrado' in workspace('default', session, 'procurar', texto='Ata'), 'página restrita achada por outra pessoa'
+            channel = office.request('office_channel_create', org, agent, actor_id=person, role='owner', body={'name': 'geral', 'idempotency_key': str(uuid4())})['channel_id']
+            office.request('office_channel_post', org, agent, actor_id=person, role='owner', channel_id=channel, author_name='Pessoa',
+                           body={'text': 'Pedido', 'mentions': ['default'], 'idempotency_key': str(uuid4())})
+            run = office.db.execute("SELECT r.id,r.native_session FROM office_runs r JOIN office_conversations c ON c.id=r.conversation WHERE c.kind='channel'").fetchone()
+            office.db.execute('UPDATE office_runs SET attempts=1 WHERE id=?', (run['id'],))
+            assert 'Nada encontrado' in workspace('default', run['native_session'], 'procurar', texto='Ata'), 'página restrita achada em um canal'
+            assert 'toda a empresa' in workspace('default', run['native_session'], 'criar_pagina', titulo='Resumo'), 'criar em um canal'
+            assert len(pages()) == 3 and refused(ask('default', run['native_session'], consulta=MAIL)), 'contas pessoais em um canal'
+            done.append('espaço de trabalho: cria, acha e lê nos dois agentes e no canal, com o acesso de quem pede')
 
             # --- WhatsApp
             sent, box = bridge / 'enviadas.jsonl', bridge / 'caixa'

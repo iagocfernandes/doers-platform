@@ -1,6 +1,7 @@
 """What the tasks, pages and databases linked in a message say, so that the agent reads them without opening an address."""
 import json
 import re
+import sys
 
 from backend.office_workspace_databases import VISIBLE_ITEMS
 from backend.operations import BrokerError
@@ -54,13 +55,14 @@ class OfficeWorkReading:
             read.append(item)
         return HEAD + json.dumps(read, ensure_ascii=False)
 
-    def read(self, context, kind, item_id, people):
+    def read(self, context, kind, item_id, people, **options):
         name = {'task': 'tarefa', 'page': 'página', 'database': 'base de dados'}[kind]
         try:
-            return getattr(self, kind)(context, item_id, people)
+            return getattr(self, kind)(context, item_id, people, **options)
         except Exception as error:
             # One item that cannot be read never holds the message, nor the ones after it.
             if not isinstance(error, BrokerError) or error.code != 'not_found':
+                print(f'office_work_reading: {kind} não lido, {type(error).__name__}', file=sys.stderr, flush=True)
                 return {'tipo': name, 'aviso': 'Não foi possível ler este item agora.'}
             closed = self.office.work_cards.exists(context, kind, item_id)
             return {'tipo': name, 'aviso':
@@ -92,22 +94,26 @@ class OfficeWorkReading:
         return {'tipo': 'página'} | filled({'titulo': item['title'], 'fica_em': card['path'], 'campos': fields,
                                             'texto': cut(plain_text(item['document']))})
 
-    def database(self, context, item_id, people):
+    def database(self, context, item_id, people, start=0, cards=None):
+        """The records from one of them on. `cards` names each one, for who may open it later."""
         databases = self.office.workspace_databases
         row = databases.owned(context, 'database', item_id)
         data = json.loads(row['data'])
         where, params = VISIBLE_ITEMS + " AND item.kind='record' AND item.database_id=?", (*context, row['id'])
         total = self.db.execute('SELECT count(*) ' + where, params).fetchone()[0]
         rows, size = [], 0
-        for record in self.db.execute('SELECT item.* ' + where + ' ORDER BY item.created,item.id LIMIT ?', (*params, MAX_ROWS)).fetchall():
+        for record in self.db.execute('SELECT item.* ' + where + ' ORDER BY item.created,item.id LIMIT ? OFFSET ?', (*params, MAX_ROWS, start)).fetchall():
             item = databases.record_summary(context, record, row)
-            line = filled({'titulo': item['title'], 'campos': self.fields(data, item)})
+            line = filled({'titulo': item['title'], 'campos': self.fields(data, item), 'cartao': cards and cards('page', item['id'], item['title'])})
             size += len(json.dumps(line, ensure_ascii=False))
-            if size > MAX_TEXT:
+            if size > MAX_TEXT and rows:
                 break
             rows.append(line)
-        return {'tipo': 'base de dados', 'titulo': data['name'], 'total_de_registros': total, 'registros': rows} | (
-            {'aviso': f'Vieram só os {len(rows)} primeiros registros.'} if len(rows) < total else {})
+        result = {'tipo': 'base de dados', 'titulo': data['name'], 'total_de_registros': total, 'registros': rows}
+        if cards:
+            columns = [filled({'nome': prop['name'], 'opcoes': prop['options']}) for prop in data['properties']]
+            return result | filled({'descricao': data.get('description'), 'colunas': columns, 'proximo_inicio': start + len(rows) if start + len(rows) < total and rows else None})
+        return result | ({'aviso': f'Vieram só os {len(rows)} primeiros registros.'} if len(rows) < total else {})
 
     @staticmethod
     def fields(database, item):

@@ -12,6 +12,7 @@ window.HTMLElement.prototype.getBoundingClientRect=()=>({width:1100,height:700,t
 const {mountConversations}=await import('../dist/conversations-page.js');
 const {mountWorkspacePages}=await import('../dist/workspace-pages.js');
 const {createWorkCards,cardLine,cardMarkup,dueText,personText,workLink,workRef}=await import('../dist/work-cards.js');
+const {richText}=await import('../dist/office-actions-ui.js');
 after(()=>{window.close();setTimeout(()=>process.exit(process.exitCode||0),50);});
 
 const settle=async(turns=10)=>{for(let i=0;i<turns;i++)await new Promise(resolve=>setTimeout(resolve,2));};
@@ -81,6 +82,9 @@ test('only an address of this panel is an item, and only alone in its line it is
  assert.equal(workRef(link('task',TASK)),'task:'+TASK);assert.equal(workRef('https://doers.test/#work/pages/'+PAGE),'page:'+PAGE);
  for(const other of ['https://outro.test/#work/tasks/'+TASK,'https://doers.test/x#work/tasks/'+TASK,'https://doers.test/#work/tasks/1','https://doers.test/#work/pages/'+PAGE+'/files/'+BASE,'javascript:alert(1)',''])assert.equal(workRef(other),'',other);
  assert.match(cardLine('  '+link('page',PAGE)),/^<div class="wc-slot" data-work-card="page:/);assert.match(cardLine(`[A página](${link('page',PAGE)})`),/data-named[^>]*>A página</);
+ // An agent does not know where the panel is, so it writes only the end of the address.
+ assert.equal(workRef('#work/pages/'+PAGE),'page:'+PAGE);assert.equal(workRef('#work/notas/'+PAGE),'');assert.match(cardLine(`[A página](#work/pages/${PAGE})`),/data-work-card="page:[^>]*><a[^>]*data-named[^>]*>A página</);assert.match(cardLine('#work/databases/'+BASE),/data-work-card="database:/);assert.equal(cardLine('#work/notas/1'),'');
+ assert.match(richText(`Veja [A página](#work/pages/${PAGE}) pronta.`),/^<p>Veja <a class="oa-link wc-link" data-work-ref="page:[^>]*>A página<\/a> pronta\.<\/p>$/);assert.ok(!richText('[x](#outro)').includes('<a'));assert.ok(!richText(`[x](#work/notas/${PAGE})`).includes('<a'));
  assert.equal(cardLine('Veja '+link('page',PAGE)),'');assert.equal(cardLine('https://exemplo.test/a'),'');
 });
 test('a Google file alone in its line is a card that opens there, and nothing else passes for one',()=>{

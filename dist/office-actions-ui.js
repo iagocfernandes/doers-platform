@@ -24,7 +24,7 @@ const groupKind=value=>value==='meeting'?'meeting':'chat';
 const meetingPhase=c=>c?.meeting_state==='awaiting_review'&&c.result?.reviewed_at?'Resultado revisado · reunião aberta':({contributing:'Coletando contribuições',consolidating:'Steve está consolidando',awaiting_review:'Resultado pronto — aguardando sua revisão',closed:'Encerrada',needs_attention:'A reunião precisa de atenção'}[c?.meeting_state]||'Reunião salva');
 const isRunning=c=>!!c&&(c.kind==='meeting'||c.meeting_state?['contributing','consolidating'].includes(c.meeting_state):BUSY.has(c.status)||asArray(c.runs).some(r=>BUSY.has(r.status)||r.approval));
 // Escape before applying a deliberately small, safe Markdown subset. Raw HTML is never rendered.
-const RICH_INLINE=/`([^`]+)`|\[([^[\]\n]+)\]\((https?:\/\/(?:[^\s()<>]|\([^\s()<>]*\))+)(?:\s+"[^"\n]*")?\)|https?:\/\/[^\s<>"'`*“”‘’«»—…]+/gi;
+const RICH_INLINE=/`([^`]+)`|\[([^[\]\n]+)\]\((https?:\/\/(?:[^\s()<>]|\([^\s()<>]*\))+|#work\/[a-z]+\/[0-9a-f-]{36})(?:\s+"[^"\n]*")?\)|https?:\/\/[^\s<>"'`*“”‘’«»—…]+/gi;
 const richMarks=html=>html.replace(/`([^`]+)`/g,'<code>$1</code>').replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>');
 const siteName=value=>{try{return new URL(/^https?:\/\//i.test(value)?value:'http://'+value).host.replace(/^www\./,'');}catch{return '';}};
 // A label that reads as one address while opening another shows the real domain beside it.
