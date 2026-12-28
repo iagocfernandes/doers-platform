@@ -281,5 +281,12 @@ test('opening the page elsewhere waits for the save on its way',async()=>{
 test('a draft whose screen is gone is still there for the next one',async()=>{
  const s=await twoScreens();await s.full.show(PAGE);await s.full.leave({page:false});s.state.fail=503;await s.side.show(CHILD);s.side.type('Sem rede');await s.side.leave();s.side.end();
  await s.full.show(PAGE);s.full.type('Outra');await s.full.leave({page:false});assert.deepEqual(s.drafts(),['Outra','Sem rede']);
- await s.full.show(CHILD);assert.equal(s.full.title().value,'Sem rede');s.end();
+ await s.full.show(CHILD);assert.equal(s.full.title().value,'Sem rede');s.full.end();
+ const next=s.make();await next.show(CHILD);assert.equal(next.title().value,'Sem rede');s.state.fail=0;await new Promise(resolve=>setTimeout(resolve,1100));await settle();
+ assert.equal(s.work.pages[CHILD].title,'Sem rede','it goes by itself when the network is back');assert.equal(next.status(),'saved');next.end();s.end();
+});
+test('an old copy of a draft that was already saved elsewhere is not sent again',async()=>{
+ const s=await twoScreens();s.state.fail=503;await s.side.show(CHILD);s.side.type('Uma vez');await s.side.leave();s.side.end();
+ await s.full.show(null);const other=s.make();s.state.fail=0;await other.show(CHILD);await new Promise(resolve=>setTimeout(resolve,1100));await settle();assert.equal(other.status(),'saved');other.end();
+ const sent=()=>s.work.seen.filter(([name])=>name.startsWith('PATCH')).length,before=sent();window.dispatchEvent(new window.Event('online'));await settle();assert.equal(sent(),before);assert.deepEqual(s.drafts(),[]);s.end();
 });

@@ -18,11 +18,13 @@ export function createWorkAutosave({scope,actor,storage,request,values,makeBody,
  if(enabled&&!owners.has(storageKey))owners.set(storageKey,new Map());const owned=owners.get(storageKey);
  const own=key=>owned?.set(key,me),owns=key=>!enabled||owned.get(key)===me;
  function stored(){const raw=storage.getItem(storageKey);if(!raw||raw.length>2000000)return [];let data;try{data=JSON.parse(raw);}catch{return [];}return data?.version===1&&data.scope===scope&&data.actor===actor&&Array.isArray(data.entries)&&data.entries.length<=30?data.entries:[];}
- if(enabled)try{for(const e of stored())if(revive(e)){entries.set(e.key,e);if(!owned.has(e.key))own(e.key);}}catch{storageError=true;}
+ if(enabled)try{for(const e of stored())if(revive(e))entries.set(e.key,e);}catch{storageError=true;}
  function persist(){if(!enabled){storageError=true;return false;}try{const list=[...stored().filter(e=>typeof e?.key==='string'&&!owns(e.key)&&revive(structuredClone(e))),...[...entries.values()].filter(e=>owns(e.key)&&persistEntry(e)&&(e.state!=='saved'||e.operation))];const raw=JSON.stringify({version:1,scope,actor,entries:list});if(list.length>30||raw.length>2000000)throw Error('limit');storage.setItem(storageKey,raw);storageError=false;return true;}catch{storageError=true;return false;}}
  function notify(e){onStatus(e,storageError);}
  function get(key){return entries.get(key);}
  function attach(key,form,origin={}){own(key);let e=entries.get(key);if(!e){e={key,form,origin,state:'saved',operation:null};entries.set(key,e);}return e;}
+ /** A draft read from the browser belongs to whoever goes on with it first, if it is still there as it was read. */
+ function claim(e){if(owns(e.key))return true;if(owned.has(e.key))return false;let same=false;try{same=stored().some(item=>item?.key===e.key&&item.operation?.body?.idempotency_key===e.operation?.body?.idempotency_key);}catch{}if(same)own(e.key);else entries.delete(e.key);return same;}
  /** Takes over the draft of a page that is about to open here. A save on its way elsewhere ends first. */
  async function adopt(key){
   if(disposed||owns(key))return;
@@ -38,7 +40,7 @@ export function createWorkAutosave({scope,actor,storage,request,values,makeBody,
  const clean=x=>typeof x==='string'?x.trim():x;
  function differs(saved,body){return Object.entries(body).some(([k,v])=>{if(k==='idempotency_key'||k==='expected_revision'||k==='conversation_id'||k==='result_id')return false;return Object.hasOwn(saved,k)&&!sameWorkValue(clean(saved[k]??null),clean(v??null));});}
  async function flush(e,{retry=false}={}){
-  if(disposed||!owns(e.key))return false;clearTimeout(timers.get(e));timers.delete(e);clearTimeout(retryTimers.get(e));retryTimers.delete(e);if(running.has(e))return running.get(e);if(e.state==='conflict'||(e.state==='error'&&!retry))return false;
+  if(disposed||!claim(e))return false;clearTimeout(timers.get(e));timers.delete(e);clearTimeout(retryTimers.get(e));retryTimers.delete(e);if(running.has(e))return running.get(e);if(e.state==='conflict'||(e.state==='error'&&!retry))return false;
   if(!e.form.title?.trim()){e.state='dirty';persist();notify(e);return false;}if(isDeferred(e)){e.state='dirty';persist();notify(e);schedule(e,800);return false;}
   if(!e.operation){const body=makeBody(e);if(!body){e.state='saved';persist();notify(e);return true;}e.operation={id:e.form.id||null,method:e.form.id?'PATCH':'POST',snapshot:values(e.form),body:{...body,idempotency_key:crypto.randomUUID()}};}
   e.state='saving';persist();notify(e);const op=structuredClone(e.operation),wasRetry=!!e.uncertain;
