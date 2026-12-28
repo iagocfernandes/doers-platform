@@ -10,9 +10,9 @@
 | 2 | Escolher o esforço | Publicada em 28/12/2026 e aprovada pelo titular com o Steve |
 | 2b | Orientar o agente durante o trabalho | Publicada em 28/12/2026 e aprovada pelo titular com o Steve |
 | 3 | Arquivos ao lado da conversa, e aba lateral que amplia (vale também para o tópico dos canais) | Protótipo pronto, espera aprovação |
-| 4 | Navegador do agente ao vivo, com a pessoa podendo assumir | Protótipo pronto, espera aprovação |
-| 5 | Mudanças de código ao lado da conversa | Planejada |
-| 6 | Continuar em outra conversa | Planejada |
+| 4 | Mudanças de código ao lado da conversa | Planejada |
+| 5 | Continuar em outra conversa | Planejada |
+| Aplicativo | Navegador embutido, no aplicativo da Doers para computador | Futuro, decidido pelo titular em 28/12/2026 |
 
 O esforço é uma lista igual à do Claude, por pedido do titular: Baixo, Médio, Alto, Extra e Máximo.
 
@@ -53,19 +53,24 @@ Hoje o agente já entrega até 5 arquivos por resposta, de até 20 MB: PDF, Word
 
 ## Aba lateral (proposta)
 
-Uma regra só para tópico, arquivo e navegador, pedida pelo titular para o tópico dos canais: arrastar a divisória muda a largura, que fica guardada naquele navegador; um botão amplia para a área toda e volta. A lista de conversas continua à vista. Esc volta ao tamanho anterior. No celular, a aba já ocupa a tela.
+Uma regra só para tópico e arquivo, pedida pelo titular para o tópico dos canais: arrastar a divisória muda a largura, que fica guardada naquele navegador; um botão amplia para a área toda e volta. A lista de conversas continua à vista. Esc volta ao tamanho anterior. No celular, a aba já ocupa a tela.
 
-## Navegador do agente (proposta)
+## Navegador (decidido em 28/12/2026)
 
-O Hermes já tem tela própria por agente, com "assumir" e "devolver" (Bot Screen). O painel já a mostra para o Steve no Escritório ([piloto](../specs/office-computer-pilot.md)). A proposta é trazer essa mesma tela para a conversa, não criar outro navegador.
+São duas coisas separadas.
 
-- Quando o agente usa o navegador, um cartão na conversa abre a tela ao lado, ao vivo.
-- Se um site pede login, código ou confirmação, a pessoa assume, resolve e devolve. O agente fica pausado nesse tempo.
-- O navegador é do agente, não da conversa: o login feito ali fica guardado e vale para os próximos pedidos, de qualquer pessoa autorizada a usar aquele agente. Por isso, só contas da empresa.
-- Quem pode ver a tela pode ver o trabalho de outra pessoa com o mesmo agente. A regra de quem vê precisa ser decidida antes de construir.
-- A documentação do Hermes estima de 1,1 a 1,5 GB de memória por tela aberta com navegador. O servidor tem 7 GB, então a tela abre só quando for usada.
+**O navegador do agente** é o do próprio Hermes, no servidor. O agente o usa quando falta uma integração ou quando a página exige clicar e preencher. Já funciona assim com o Steve, e o painel não cria nada em volta: a conversa mostra o uso nos passos do trabalho. O Hermes fecha sozinho o navegador que ele mesmo abre e fica parado.
 
-Falta conferir: se a navegação comum do Steve aparece nessa tela. Pela documentação, ela depende da opção `browser.headed`, que não está na configuração dele.
+**O navegador da pessoa,** como o que existe nos aplicativos Claude e ChatGPT, fica só no futuro aplicativo da Doers para computador. Roda na máquina de quem usa e não gasta memória do servidor.
+
+- Pelo navegador comum ou pelo celular, a pessoa usa o painel inteiro, menos esse navegador embutido.
+- O aplicativo abre o mesmo painel. Conta, conversas, canais e arquivos são os mesmos; ele só acrescenta o que depende do computador.
+- Um site não consegue fazer isso: em 28/12/2026, Google, Notion, GitHub, WhatsApp e Instagram recusavam abrir dentro de outra página.
+- Primeira versão do aplicativo: a pessoa navega e manda ao agente a página ou um trecho marcado. O agente controlar o navegador da pessoa exige uma ligação segura entre o servidor e o computador dela, e só existe com o aplicativo aberto; fica para depois.
+
+**Fora do plano:** um navegador completo no painel, com abas e endereço, rodando no servidor. Foi recusado pela memória e pela complexidade.
+
+**Quando um site pede login ao agente,** a pessoa pode assumir a [tela do Steve no Escritório](../specs/office-computer-pilot.md), que continua como está.
 
 ## Como fica a conversa
 
