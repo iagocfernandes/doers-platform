@@ -4,6 +4,8 @@ import {attachmentMarkup,createOfficeMedia,refusedMarkup} from './office-media-u
 import {hydrateAgentPortraits} from './agent-portrait.js';
 import {createRoutines,spokenSchedule} from './channel-routines.js';
 import {expandIcon,expandLabel,grip} from './side-panel.js';
+import {createWorkBeside} from './work-beside.js';
+import {createWorkCards} from './work-cards.js';
 import {escapeHTML as esc,icon} from './ui.js';
 
 const list=value=>Array.isArray(value)?value:[];
@@ -58,7 +60,7 @@ function above(old,posts,more,before){
 }
 
 /** Channels of the company: people talk, and an agent answers in the thread when called with @. */
-export function createChannels({pane,ask,kit,onRoute,onChange}){
+export function createChannels({pane,ask,kit,onRoute,onChange,onWork=null}){
  const {face,nameOf,idOf,hour,dayLabel,keepPortraits}=kit;
  const rooms=new Map(),drafts=new Map(),acting=new Set(),whole=new Set(),events=new AbortController(),{signal}=events;
  let people=[],channels=[],archived=[],enabled=false,here=null,ticket=0,applied=0,timer=0,offline=false,gone=false,settings='',removing='',wide=false,disposed=false,known=null,made=null,makeKey=null,makeProblem='';
@@ -153,9 +155,9 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
   const open=here&&rooms.get(here.id);
   if(!open||document.hidden||!channels.find(item=>item.id===here.id)?.unread)return;
   // The channel and each thread are read apart: an answer still closed in its thread stays new.
-  const {last_seq:seq}=open.channel,topic=thread(),covered=(here.thread||here.routine||files.isOpen())&&(wide||pane.getBoundingClientRect().width<SIDE);
+  const {last_seq:seq}=open.channel,topic=thread(),covered=(here.thread||here.routine||opened())&&(wide||pane.getBoundingClientRect().width<SIDE);
   // Only what is in sight counts: not a channel under its thread, nor the end of one read further up.
-  const marks=[...(covered||!atEnd(columns.room)?[]:[[open,{seq}]]),...(topic&&!files.isOpen()&&atEnd(columns.thread)&&open.unread.includes(here.thread)?[[topic,{seq,thread_id:here.thread}]]:[])];
+  const marks=[...(covered||!atEnd(columns.room)?[]:[[open,{seq}]]),...(topic&&!opened()&&atEnd(columns.thread)&&open.unread.includes(here.thread)?[[topic,{seq,thread_id:here.thread}]]:[])];
   for(const [place,body] of marks)if(place.read!==seq){place.read=seq;void call('channel_read',{channel_id:here.id,body}).then(()=>onChange(),()=>{place.read=0;});}
  }
 
@@ -279,7 +281,7 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
  }
  function drawRoom(){
   const column=columns.room,open=room(),channel=open?.channel;
-  wide=wide&&!!(here.thread||here.routine||files.isOpen());
+  wide=wide&&!!(here.thread||here.routine||opened());
   pane.classList.toggle('has-thread',!!(here.thread||here.routine));pane.classList.toggle('is-side-wide',wide);
   if(here.id==='novo'){
    put(column.head,head('Novo canal','Todas as pessoas da empresa vão ver',{back}));
@@ -344,7 +346,7 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
   if(disposed)return;
   if(here){
    const marks=Object.values(columns).map(column=>({column,place:channelRoute(here.id,column.side==='thread'?here.thread:''),height:column.scroll.scrollHeight,top:column.scroll.scrollTop,near:atEnd(column)}));
-   drawRoom();typedName();drawThread();routines.paint();announce();
+   drawRoom();typedName();drawThread();routines.paint();items.sync();announce();
    for(const {column,place,height,top,near} of marks){
     const ready=column.side==='thread'?!!thread():!!room()?.loaded;
     if(keep===column.side)column.scroll.scrollTop=top+column.scroll.scrollHeight-height;
@@ -357,7 +359,8 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
    // So does any file, when the channel is no longer there for this person.
    if(gone)kept.clear();
    if(files.isOpen()&&(gone||owner(files.current())?.removed))files.close();
-   files.sync();media.switchContext();media.pictures();
+   if(gone){beside.close();items.forget();}
+   files.sync();beside.sync();media.switchContext();media.pictures();
   }
   onChange();
  }
@@ -385,8 +388,9 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
   (value.called??=new Set()).add(pid);value.problem='';closeMenu(column);paint();column.field.focus();
  }
  async function send(column){
-  const value=draft(column.side),place=placeOf(column.side),text=value.text.trim(),mentions=calledIn(value),at=here;
+  const value=draft(column.side),place=placeOf(column.side),typed=value.text.trim(),text=[typed,...media.links(place)].filter(Boolean).join('\n'),mentions=calledIn(value),at=here;
   if(!text&&!media.has(place)||media.blocked(place)||acting.has(place)||mentions.length>LIMIT)return;
+  if(text.length>8000){value.problem='Use no máximo 8.000 caracteres para enviar.';paint();return;}
   const files=media.attachments(place);
   const body={...(text?{text}:{}),mentions,...(files.length?{attachment_ids:files}:{}),...(column.side==='thread'?{thread_id:at.thread}:{})},same=JSON.stringify(body);
   // Trying the same message again never sends it twice.
@@ -405,7 +409,7 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
    if(disposed)return;
    if(error?.name!=='AbortError')value.problem=String(error?.message||'Não deu para enviar. Tente de novo.');
    // What did not go returns to the field, before what was typed since.
-   media.give(place,taken);value.text=value.text.trim()?text+'\n'+value.text:text;if(chosen)value.called=new Set([...chosen,...[...value.called||[]].filter(pid=>!usual.includes(pid))]);
+   media.give(place,taken);value.text=value.text.trim()?typed+'\n'+value.text:typed;if(chosen)value.called=new Set([...chosen,...[...value.called||[]].filter(pid=>!usual.includes(pid))]);
    if(column.place===place){column.field.value=value.text;fit(column);}
   }finally{acting.delete(place);}
   paint({end:column.side});schedule();
@@ -449,23 +453,31 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
   if(!kept.has(id)){const coming=Promise.resolve().then(()=>ask('media',{channel_id:here?.id,attachment_id:id}));kept.set(id,coming);coming.catch(()=>kept.delete(id));if(kept.size>8)kept.delete(kept.keys().next().value);}
   return kept.get(id);
  }
- const media=createOfficeMedia(pane,{onAction:(action,payload)=>action==='media'?fetched(payload.attachment_id):ask(action,payload),
+ const media=createOfficeMedia(pane,{findWork:(kind,q)=>ask('work_cards_find',{kind,q}),onAction:(action,payload)=>action==='media'?fetched(payload.attachment_id):ask(action,payload),
   places:()=>here&&here.id!=='novo'?Object.values(columns).filter(column=>!column.form.hidden&&(column.side==='room'||here.thread)).map(({side,box,form,field})=>({key:placeOf(side),box,form,field})):[],
   changed:()=>{const writing=!!room()?.channel?.can_write;for(const column of Object.values(columns))if(!column.form.hidden&&(column.side==='room'||here?.thread))compose(column,writing);}});
  let shown=null,spots=null;
+ const opened=()=>files.isOpen()||beside.isOpen();
  const everyPost=()=>{const open=room();return open?[...open.posts,...[...open.threads.values()].flatMap(topic=>[topic.root,...topic.posts])]:[];};
  const owner=id=>everyPost().find(post=>list(post.attachments).some(item=>item.id===id)||post.removed&&post.id===shown?.id);
+ const remember=()=>{spots=Object.values(columns).map(column=>[column,column.shown,column.scroll.scrollTop,atEnd(column)]);};
+ const stage={hub:pane,name:'do canal',wide:()=>wide,widen:next=>widen(next),
+   from:()=>({icon:kit.BACK_ICON,always:!!(here?.thread||here?.routine),label:here?.thread?'Voltar para o tópico':here?.routine?'Voltar para as rotinas':'Voltar para o canal'}),
+   leave:()=>{if(here?.thread)closeThread();else if(here?.routine)closeRoutines();},
+   // What was behind the file comes back where it was.
+   onClose:()=>{const back=spots;spots=null;if(!here||!back)return;paint();for(const [{scroll,shown:place},before,top,near] of back)if(place===before)scroll.scrollTop=near?scroll.scrollHeight:top;markRead();}};
  const files=createChatFilePreview(pane,{onAction:(action,payload)=>action==='media'?fetched(payload.attachment_id):ask(action,payload),renderText:richText,
   context:()=>here?channelRoute(here.id,here.thread||here.routine):'',
   attachments:id=>{const post=owner(id);if(post&&!post.removed)shown=post;return list(shown?.attachments);},
   renderControls:()=>`<small class="ch-scope">Todos em #${esc(room()?.channel?.name||'')} podem abrir.</small>`,
   canAsk:()=>!!shown?.profile_id&&!!room()?.channel?.can_write,onAsk:askChange,
-  onOpen:()=>{spots=Object.values(columns).map(column=>[column,column.shown,column.scroll.scrollTop,atEnd(column)]);},
-  stage:{hub:pane,name:'do canal',wide:()=>wide,widen:next=>widen(next),
-   from:()=>({icon:kit.BACK_ICON,always:!!(here?.thread||here?.routine),label:here?.thread?'Voltar para o tópico':here?.routine?'Voltar para as rotinas':'Voltar para o canal'}),
-   leave:()=>{if(here?.thread)closeThread();else if(here?.routine)closeRoutines();},
-   // What was behind the file comes back where it was.
-   onClose:()=>{const back=spots;spots=null;if(!here||!back)return;paint();for(const [{scroll,shown:place},before,top,near] of back)if(place===before)scroll.scrollTop=near?scroll.scrollHeight:top;markRead();}}});
+  onOpen:()=>{beside.close();remember();},stage});
+ // Tasks, pages and databases of a message: cards that show the item as it is now, and the item beside the channel.
+ const canEdit=()=>!!room()?.channel?.can_write;
+ const items=createWorkCards(pane,{ask,agentName:pid=>nameOf(agent(pid)),canEdit,also:()=>beside.isOpen()?[beside.current()]:[],
+  onOpen:onWork?(ref,link)=>void beside.open(ref,link):null,onTick:(ref,button)=>void beside.tick(ref,button),isOpen:ref=>beside.current()===ref,onRead:()=>beside.sync(),
+  steady:change=>{const ends=Object.values(columns).filter(atEnd);change();for(const {scroll} of ends)scroll.scrollTop=scroll.scrollHeight;}});
+ const beside=createWorkBeside(pane,{ask,cards:items,scope:onWork,renderText:richText,canEdit,context:()=>here?channelRoute(here.id,here.thread||here.routine):'',onOpen:()=>{files.close();remember();},stage});
  /** The change is asked in the topic of the file, to the agent that made it. */
  function askChange(name){
   const {id,profile_id:author}=shown,inThread=here.thread&&(here.thread===id||thread()?.posts.some(post=>post.id===id));
@@ -533,9 +545,11 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
    column.field.setAttribute('aria-activedescendant',options[next].id);return;
   }
   if(event.target===column?.field&&event.key==='Enter'&&!event.shiftKey&&!event.altKey&&!event.isComposing&&event.keyCode!==229){event.preventDefault();if(!event.repeat)void send(column);return;}
-  if(event.key==='Escape'&&(here?.thread||here?.routine)){event.preventDefault();event.stopPropagation();if(wide&&pane.getBoundingClientRect().width>=SIDE)widen(false);else if(here.thread)closeThread();else closeRoutines();}
+  if(event.key==='Escape'&&!event.target.closest?.('.wb-pane')&&(here?.thread||here?.routine)){event.preventDefault();event.stopPropagation();if(wide&&pane.getBoundingClientRect().width>=SIDE)widen(false);else if(here.thread)closeThread();else closeRoutines();}
  };
  const submit=event=>{
+  // A form of the item open beside belongs to it.
+  if(event.target.closest('.wb-pane'))return;
   event.preventDefault();
   if(event.target.dataset.chForm)void submitForm(event.target.dataset.chForm,event.target.elements['channel-name'].value);
   else void send(columns[event.target.dataset.side]);
@@ -568,7 +582,7 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
   open,
   active:()=>!!here,
   current:()=>here?.id||'',
-  close(){if(!here)return;here=null;files.close();media.switchContext();wide=false;for(const column of Object.values(columns))column.place='';schedule();},
+  close(){if(!here)return;here=null;files.close();beside.close();media.switchContext();wide=false;for(const column of Object.values(columns))column.place='';schedule();},
   enable(value){if(enabled===value)return;enabled=value;if(value&&!here)void refresh();else onChange();},
   update(next){people=next;if(here)paint();},
   /** The channels in the list, above the agents. */
@@ -576,6 +590,6 @@ export function createChannels({pane,ask,kit,onRoute,onChange}){
    if(!enabled)return '';
    return `<div class="cv-agent cv-channels" role="group" aria-label="Canais" data-cv-group="#canais"><div class="cv-agent-top"><button type="button" class="cv-section" data-cv-fold="#canais" aria-expanded="true" aria-controls="cv-channels">Canais${icon('down')}<i class="cv-dot" role="img" aria-label="Um canal tem novidade" hidden></i></button>${canCreate?`<button type="button" class="cv-icon" data-channel="novo" aria-label="Novo canal" title="Novo canal">${icon('plus')}</button>`:''}</div><div class="cv-sessions is-channels" id="cv-channels">${channels.map(item=>`<button type="button" class="cv-row is-session${item.unread&&item.id!==here?.id?' is-news':''}" data-channel="${esc(item.id)}" data-news="${item.unread&&item.id!==here?.id}" data-history-search="${esc(searchable(item.name))}" aria-current="${item.id===here?.id?'page':'false'}" title="#${esc(item.name)}"><span class="cv-hash" aria-hidden="true">#</span><span class="cv-row-text"><strong>${esc(item.name)}</strong></span>${item.unread&&item.id!==here?.id?'<i class="cv-dot" role="img" aria-label="Novidade"></i>':''}</button>`).join('')||`<p class="cv-none">${canCreate?'Crie um canal para conversar com a equipe e os agentes.':'Nenhum canal ainda.'}</p>`}</div></div><h2 class="cv-section is-title">Agentes</h2>`;
   },
-  destroy(){disposed=true;clearTimeout(timer);routines.destroy();files.destroy();media.destroy();events.abort();pane.innerHTML='';},
+  destroy(){disposed=true;clearTimeout(timer);routines.destroy();files.destroy();items.destroy();beside.destroy();media.destroy();events.abort();pane.innerHTML='';},
  };
 }
