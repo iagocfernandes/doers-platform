@@ -318,3 +318,13 @@ test('a draft handed over refuses what still comes from the old screen',async()=
  entry.form.title='Velho';one.changed(entry);one.resolved(entry);assert.equal(await one.flush(entry,{retry:true}),false);assert.deepEqual(calls,[]);assert.equal(two.owns(PAGE),true);
  const mine=two.get(PAGE);mine.form.title='Novo';two.changed(mine);assert.equal(await two.flush(mine),true);assert.deepEqual(calls,[['dois','Novo']]);one.dispose();two.dispose();localStorage.clear();
 });
+
+test('a task opened from the list while its creation is still being confirmed goes on saving',async()=>{
+ const {createWorkAutosave}=await import('../dist/work-autosave.js');localStorage.clear();let lose=true;const server={title:'',revision:0},sent=[];
+ const saver=createWorkAutosave({scope:'t',actor:'a',storage:localStorage,win:window,values:form=>({title:form.title}),makeBody:entry=>entry.form.id&&entry.form.title===entry.form._base?.title?null:{title:entry.form.title,...(entry.form.id?{expected_revision:entry.form.revision}:{})},baseFromSaved:saved=>({title:saved.title}),onSaved(){},onConflict(){},onStatus(){},onAuth(){},
+  request:async(path,{method,body})=>{sent.push([method,body.title]);if(method==='POST'){Object.assign(server,{title:body.title,revision:1});if(lose){lose=false;throw new Error('perdida');}}else{assert.equal(body.expected_revision,server.revision);Object.assign(server,{title:body.title,revision:server.revision+1});}return {item:{id:TASK,...server}};}});
+ const created=saver.attach('new:1',{title:'Nova'});saver.changed(created);assert.equal(await saver.flush(created),false);
+ const opened=saver.attach(TASK,{id:TASK,title:'Nova',revision:1,_base:{title:'Nova'}});assert.equal(await saver.flush(created,{retry:true}),true);
+ opened.form.title='Editado';saver.changed(opened);assert.match(localStorage.getItem(Object.keys(localStorage)[0]),/Editado/,'kept in the browser until it is confirmed');
+ assert.equal(await saver.flush(opened),true);assert.equal(server.title,'Editado');assert.deepEqual(sent,[['POST','Nova'],['POST','Nova'],['PATCH','Editado']]);saver.dispose();localStorage.clear();
+});
