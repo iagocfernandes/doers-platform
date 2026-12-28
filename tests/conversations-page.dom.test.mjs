@@ -447,3 +447,22 @@ test('without other models the conversation goes on, and the field says what is 
  try{Date.now=()=>now()+31000;await again();}finally{Date.now=now;}
  assert.equal(asked,first+1);assert.equal(ui.one('.oa-model-pick>span').textContent,'Forte 2');assert.equal(ui.one('[name="chat-model"]').disabled,false);ui.close();
 });
+test('leaving while the models load does not leave the choice locked',async()=>{
+ let answer,asked=0;const ui=await open({route:'c1',failOn:'fora',extra:{onModels:()=>{asked++;return new Promise(resolve=>{answer=resolve;});}}});
+ const give=async()=>{answer({connection:{model:'m-forte'},models:[{id:'m-forte',name:'Forte 2'}]});await settle();};
+ assert.equal(ui.one('[name="chat-model"]').disabled,true);const first=answer;ui.view.route('c2');ui.view.route('c1');first({models:[]});await settle();await give();
+ for(let i=0;i<3&&ui.one('[name="chat-model"]').disabled;i++){ui.one('[data-oa="reload"]').click();await settle();await give();}
+ assert.equal(ui.one('[name="chat-model"]').disabled,false);assert.ok(asked<6);ui.close();
+});
+test('in the office, a text goes back only with the agent it was written for',async()=>{
+ const host=document.querySelector('#page'),calls=[],rows=[conversation('c1','default','Oi',DAY)];
+ const mount=()=>mountOfficeActions(host,{profiles,selectedProfile:'default',onAction:async(action,payload={})=>{calls.push([action,payload]);return {enabled:true,capabilities:{chat:true},conversations:rows};}});
+ const box=()=>host.querySelector('.oa-compose textarea'),put=text=>{box().value=text;box().dispatchEvent(new window.Event('input',{bubbles:true}));},fresh=async()=>{host.querySelector('[data-oa="new"]').click();await settle();};
+ const write=async ui=>{ui.show('chat',{focus:false});await settle();await fresh();host.querySelector('[data-agent-new="ana"]').click();await settle();put('Para a Ana');host.querySelector('[data-conversation="c1"]').click();await settle();};
+ let ui=mount();await write(ui);await fresh();assert.equal(box().value,'Para a Ana');
+ host.querySelector('form').dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));await settle();
+ assert.deepEqual(calls.find(([action])=>action==='create')[1].profile_ids,['ana']);ui.destroy();host.innerHTML='';
+ ui=mountOfficeActions(host,{profiles,selectedProfile:'ana',onAction:async()=>({enabled:true,capabilities:{chat:true},conversations:rows})});
+ ui.show('chat',{focus:false});await settle();await fresh();put('Para a Ana');host.querySelector('[data-conversation="c1"]').click();await settle();ui.update({profiles,selectedProfile:'default'});await fresh();
+ assert.equal(box().value,'','it is not handed to the agent picked meanwhile');ui.destroy();host.innerHTML='';
+});

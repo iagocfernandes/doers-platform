@@ -627,7 +627,7 @@ function renderToday(){
  };
  todayView=mountToday(content,{name:firstName(personName()),onName:editName,userId:actor.id,
   canWrite:['owner','operator'].includes(currentRole()),owner:currentRole()==='owner',parents:catalogParents.filter(parent=>agents.some(a=>(a.parent_id||a.id)===parent.id)),agents:()=>agents,memory:todayMemory,
-  read:async(parentId,resource,parameters={})=>{const answer=await read(agentURL(resource,parentId,org)+Object.entries(parameters).map(([name,value])=>'&'+name+'='+encodeURIComponent(value)).join(''),result=>result?.organization_id===org&&result.agent_id===parentId);return resource==='office/conversations'?withoutMeetings(answer):answer;},
+  read:async(parentId,resource,parameters={})=>{const answer=await read(agentURL(resource,parentId,org)+Object.entries(resource==='office/conversations'?{kind:'chat',...parameters}:parameters).map(([name,value])=>'&'+name+'='+encodeURIComponent(value)).join(''),result=>result?.organization_id===org&&result.agent_id===parentId);return resource==='office/conversations'?withoutMeetings(answer):answer;},
   readRules:id=>read(agentURL('rules',id,org),result=>confirmsAgent(result,id,org)),
   onExpired:()=>void loseSession(),
   onNew:id=>{if(choose(id||agentId))location.hash='conversations/new';},
@@ -1604,7 +1604,7 @@ function itemContext(kind,id){
 }
 async function loadAttention(host,{ticket,org,id}){
  try{
-  const [work,history]=await Promise.allSettled([get(agentURL('work',id,org)),get(agentURL('office/conversations',id,org)).then(withoutMeetings)]);
+  const [work,history]=await Promise.allSettled([get(agentURL('work',id,org)),get(agentURL('office/conversations',id,org)+'&kind=chat').then(withoutMeetings)]);
   if(ticket!==contextId||org!==organizationId||id!==agentId||page()!=='overview'||!host.isConnected)return;
   const snapshot=!usesExternalWorkspace()&&work.status==='fulfilled'?work.value:null,unread=history.status==='fulfilled'?(history.value.unread_results||[]):[];
   workSummary=snapshot;
