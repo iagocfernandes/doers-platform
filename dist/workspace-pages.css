@@ -467,23 +467,6 @@ button.workspace-pages__title-icon):hover,
   letter-spacing: inherit;
 }
 .workspace-pages .workspace-pages__title::placeholder {color: var(--ws-empty);opacity: 1}
-.workspace-pages__record-properties {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
-  gap: 8px 14px;
-  min-width: 0;
-  margin: 4px 8px 18px;
-  padding: 0 0 16px;
-  border: 0;
-  border-bottom: 1px solid var(--ws-edge);
-}
-.workspace-pages__record-properties legend {
-  padding: 0 0 8px;
-  color: var(--ws-ink-2);
-  font-size: 13px;
-  font-weight: 600;
-}
-
 .workspace-pages__empty {
   max-width: 420px;
   margin: 22vh auto 0;
@@ -537,11 +520,11 @@ button.workspace-pages__title-icon):hover,
 .workspace-pages__button:hover {background: var(--ws-hover)}
 .workspace-pages__primary {
   border-color: transparent;
-  background: #196dc0;
+  background: var(--ws-blue);
   color: white;
   font-weight: 600;
 }
-.workspace-pages__primary:hover:not(:disabled) {background: #145b9f}
+.workspace-pages__primary:hover:not(:disabled) {filter: brightness(.94)}
 .workspace-pages__dialog {
   box-sizing: border-box;
   position: fixed;
@@ -560,7 +543,6 @@ button.workspace-pages__title-icon):hover,
   font-size: 14px;
 }
 .workspace-pages__dialog::backdrop {background: #0005}
-.workspace-pages__view-options {width: min(560px, calc(100% - 32px))}
 .workspace-pages__dialog h2 {
   margin: 0 0 16px;
   font-size: 18px;
@@ -889,15 +871,12 @@ body[data-area="work"]:has(.wk-pages-surface:not([hidden]) [data-workspace-pages
 .workspace-pages.is-tasks-mode {grid-template-columns: 0}
 .workspace-pages.is-tasks-mode.is-navigation-open {grid-template-columns: var(--ws-sidebar)}
 .workspace-pages.is-tasks-mode > .workspace-pages__main {display: none}
-.workspace-pages__database-area {min-width: 0;padding: 12px clamp(16px, 5vw, 96px) 80px}
+.workspace-pages__database-area {--ws-aside: clamp(16px, 7vw, 96px);min-width: 0;padding: 0 var(--ws-aside) 80px}
 .workspace-pages__database-area>.workspace-pages__button{margin-bottom:10px}
 .workspace-pages__import:not([hidden]){margin:0 0 12px;padding:16px;border:1px solid var(--wk-border,#e9e8e4);border-radius:8px}
 .workspace-pages__import textarea{display:block;width:100%;min-height:100px;max-height:240px;resize:vertical}
 .workspace-pages__import input[type=file]{max-width:100%}
 :where(html[data-color-scheme="dark"]) .workspace-pages__form-error {color: #f3a98f}
-.workspace-pages__relation-links {display: flex;flex-wrap: wrap;gap: .3em .75em}
-.workspace-pages__relation-links:empty {display: none}
-.workspace-pages__relation-links a {font-size: .9em;color: inherit;text-underline-offset: 3px}
 
 /* Full-page databases give the table the available width until navigation is opened. */
 body[data-area="work"]:has(.wk-pages-surface:not([hidden]) [data-workspace-pages-host]:not([hidden]) .workspace-pages.is-full-database-page:not(.is-navigation-open)) > #sidebar {
@@ -962,13 +941,11 @@ body:has(.wk-pages-surface:not([hidden]) [data-workspace-pages-host]:not([hidden
   clip-path: inset(50%);
 }
 .workspace-pages.is-full-database-page .tiptap:not(:focus) .task-linked-view.ProseMirror-selectednode {outline: none}
-.workspace-pages.is-full-database-page .task-linked-view__footer {border-bottom: 0}
 .workspace-pages.is-full-database-page .task-page-editor .tiptap .task-linked-view__table th {border-inline-end: 0 !important}
 .workspace-pages.is-full-database-page .task-linked-view .task-linked-view__title,
 .workspace-pages.is-full-database-page .workspace-view-tabs [role="tab"],
 .workspace-pages.is-full-database-page .task-linked-view .task-linked-view__table,
 .workspace-pages.is-full-database-page .task-linked-view .task-linked-view__table-title,
-.workspace-pages.is-full-database-page .task-linked-view .task-linked-view__footer button,
 .workspace-pages.is-full-database-page .task-linked-view button.task-linked-view__create {font-size: 15px}
 .workspace-pages.is-full-database-page .task-linked-view__tools .icon,
 .workspace-pages.is-full-database-page .task-linked-view__title .icon {width: 17px; height: 17px}

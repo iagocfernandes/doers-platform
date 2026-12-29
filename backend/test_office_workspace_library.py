@@ -165,6 +165,10 @@ class OrderTests(LibraryCase):
         self.assertEqual((self.rows(page), self.rows(page, 1)), (['C', 'A', 'B'], ['C', 'A', 'B']))
         self.library('arrange', scope=sorted_view['id'], id=records[1]['id'], before=records[0]['id'])
         self.assertEqual((self.rows(page), self.rows(page, 1)), (['C', 'A', 'B'], ['C', 'B', 'A']))
+        listed = lambda **options: [row['title'] for row in self.call('databases_record_list', database_id=base['id'], **options)['rows']]  # noqa: E731
+        self.assertEqual((listed(view_id=board['id']), listed(view_id=board['id'], limit=2, offset=1)), (['C', 'A', 'B'], ['A', 'B']))
+        self.assertEqual(listed(), ['A', 'B', 'C'])
+        self.error('not_found', listed, view_id=base['id'])
         self.library('arrange', scope=base['id'], id=records[1]['id'], before=records[0]['id'])
         self.assertEqual(self.rows(page), ['C', 'A', 'B'])
 

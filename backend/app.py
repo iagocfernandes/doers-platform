@@ -697,10 +697,11 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
 
     @app.get('/api/agents/{agent_id}/work/workspace-databases/{database_id}/records')
     def workspace_database_records(agent_id: str, database_id: str, request: Request, organization_id: Optional[str] = None,
-                                   limit: int = Query(default=50, ge=1, le=100), offset: int = Query(default=0, ge=0, le=WORK_MAX_OFFSET)):
+                                   limit: int = Query(default=50, ge=1, le=100), offset: int = Query(default=0, ge=0, le=WORK_MAX_OFFSET),
+                                   view_id: Optional[str] = None):
         user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
         data = office_invoke('office_work_workspace_databases_record_list', user, org_id, scoped_id,
-                            database_id=canonical_id(database_id), limit=limit, offset=offset)
+                            database_id=canonical_id(database_id), limit=limit, offset=offset, **({'view_id': canonical_id(view_id)} if view_id else {}))
         return workspace_scope(data, member_role(user, token, org_id), org_id, scoped_id)
 
     @app.post('/api/agents/{agent_id}/work/workspace-databases/{database_id}/records')

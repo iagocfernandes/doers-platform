@@ -1499,7 +1499,7 @@ function workTransport(here){
   const [path,query,...extra]=String(resource).split('?');
   if(extra.length)throw new Error('Consulta da tarefa inválida.');
   const target=new URL(agentURL('work'+path,id,org),location.origin),params=new URLSearchParams(query||'');
-  for(const [key,value] of params){if(!['limit','offset','inline','agent_offset','q','ref'].includes(key))throw new Error('Consulta da tarefa inválida.');target.searchParams.append(key,value);}
+  for(const [key,value] of params){if(!['limit','offset','inline','agent_offset','q','ref','view_id'].includes(key))throw new Error('Consulta da tarefa inválida.');target.searchParams.append(key,value);}
   return target.pathname+target.search;
  };
  const requestFile=async(path,{signal}={})=>{

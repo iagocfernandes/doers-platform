@@ -3,7 +3,9 @@ import {createWorkAutosave, sameWorkValue} from './work-autosave.js';
 import {mountWorkspaceFiles} from './work-task-files.js';
 import {viewLayouts} from './work-view-config.js';
 import {dressed, iconOf} from './workspace-appearance.js';
-import {mountWorkspaceDatabases, workspaceViewLayouts} from './workspace-databases.js';
+import {arranged, asRecord, baseLayouts, blankRecord, createBaseView} from './workspace-base-view.js';
+import {createBaseTools} from './workspace-base-tools.js';
+import {mountWorkspaceDatabases} from './workspace-databases.js';
 import {createPageHead} from './workspace-head.js';
 import {createImageStore} from './workspace-images.js';
 import {createWorkspaceMenu} from './workspace-menu.js';
@@ -11,6 +13,7 @@ import {openWorkspaceSearch} from './workspace-search.js';
 import {openShare} from './workspace-share.js';
 import {createWorkspaceSidebar} from './workspace-sidebar.js';
 import {openTrash} from './workspace-trash.js';
+import {createValues, typeGlyph} from './workspace-values.js';
 
 const databaseResource = '/workspace-databases';
 const NO_DATABASE = '';
@@ -77,13 +80,14 @@ function pageChanges(form, base) {
   return patch;
 }
 
-export function mountWorkspacePages(host, {
+export function mountWorkspacePages(host, options = {}) {
+  const {
   request, requestFile, readOnly = false, migrationScope = null, storageScope = {}, onOpenTask = () => {}, onNavigate = () => {},
   listViews = () => [], properties = () => [], projectName, assigneeName, projects = () => [],
   createLinkedView, subscribeRows, loadEditor, onAuth = () => {}, people = () => [], onNavigationChange = () => {},
   // Beside a conversation only the open item shows; whoever mounted it draws the header and the way back.
   beside = false, onChanged = () => {}, spaceName = '',
-} = {}) {
+  } = options;
   const doc = host.ownerDocument;
   const win = doc.defaultView;
   const records = new Map(), recordPages = new Map();
@@ -103,9 +107,11 @@ export function mountWorkspacePages(host, {
   let creating = false, titleToSelect = null, blockToShow = null;
   const sending = new WeakSet();
   const blankKeys = new Map(), edited = new Map();
+  let values, propertyRows = [], peek = null;
   let titleField, descriptionLine, editorSlot, statusLine, recovery, legacyLinks;
 
   let databaseArea, databaseMount, databaseManager, catalogLoad = null, databases = [], databaseViews = [];
+  let catalogReady = false;
   const importPanels = new Map();
   const databaseListeners = new Set();
   const images = createImageStore({requestFile, win});
@@ -132,7 +138,11 @@ export function mountWorkspacePages(host, {
       databases = result.databases;
       databaseViews = result.views;
       sidebar?.render();
-      if (area === 'databases') showBase();
+      catalogReady = true;
+      if (area === 'databases') {
+        showBase();
+        databaseManager?.refresh({records: false});
+      }
       if (current?.form.database_source_id && descriptionLine) {
         descriptionLine.textContent = databaseById(current.form.database_source_id)?.description || '';
       }
@@ -140,11 +150,16 @@ export function mountWorkspacePages(host, {
     return catalogLoad;
   }
 
-  function databaseChanged() {
-    void loadDatabaseCatalog().catch(() => {});
-    for (const listener of databaseListeners) listener();
+  /** Something of a base changed. Everything on the screen that shows it reads it again, except where the change was made. */
+  function basesChanged(event = {}) {
+    // Who made the change here already has it in the catalogue.
+    if (!event.from || event.from === peek) void loadDatabaseCatalog().catch(() => {});
+    for (const listener of databaseListeners) listener(event);
+    if (area === 'databases' && !databaseManager?.owns(event.from)) databaseManager?.refresh();
+    if (event.from !== peek) peek?.refresh(event.id);
     onChanged();
   }
+  const databaseChanged = () => basesChanged();
 
   function refreshLinkedBases() {
     if (!visible || destroyed || doc.hidden) return;
@@ -166,7 +181,6 @@ export function mountWorkspacePages(host, {
           if (destroyed) return;
           databaseChanged();
           void refreshIndex();
-          if (area === 'databases') void databaseManager?.refresh();
         },
       });
     } catch {
@@ -188,12 +202,185 @@ export function mountWorkspacePages(host, {
   }
 
   function getDatabaseManager() {
-    if (!databaseManager) databaseManager = mountWorkspaceDatabases(databaseMount, {
-      request, readOnly, onChange: databaseChanged, onAuth, beside,
-      onOpenRecord: row => navigate(row.id, {announce: true, focus: true}),
-      onOpenDatabase: id => openDatabases(id, {announce: true}),
-    });
+    if (!databaseManager) databaseManager = mountWorkspaceDatabases(databaseMount, {ctx: bases, beside, onOpenDatabase: id => openDatabases(id, {announce: true})});
     return databaseManager;
+  }
+
+  const keepIn = (items, item) => items.some(each => each.id === item.id) ? items.map(each => each.id === item.id ? {...each, ...item} : each) : [...items, item];
+  /** What everything that shows a base has in common, in a page, in its own screen or beside. */
+  const bases = {
+    host, el, button, get menus() {return menus;}, images, request, readOnly, canEdit, say, message, persistently, mark: page => pageMark(page),
+    ready: () => catalogReady, loadCatalog: loadDatabaseCatalog,
+    databases: () => databases, database: databaseById, view: id => databaseViews.find(view => view.id === id), viewsOf: id => databaseViews.filter(view => view.database_id === id),
+    keepDatabase: item => {databases = keepIn(databases, item);}, keepView: item => {databaseViews = keepIn(databaseViews, item);},
+    createView: (database, body) => saveDatabaseView(database, body, crypto.randomUUID()),
+    recordPath: row => databasePath(row.database_id) + '/records/' + encodeURIComponent(row.id),
+    /** Every record of a base, in the order of one of its views. */
+    async records(id, viewId = null) {
+      const rows = new Map();
+      for (let offset = 0; ;) {
+        const result = await persistently(() => request(databasePath(id) + '/records?limit=100&offset=' + offset + (viewId ? '&view_id=' + encodeURIComponent(viewId) : '')));
+        if (!Array.isArray(result?.rows)) throw Error('Não deu para conferir os registros.');
+        for (const row of result.rows) rows.set(row.id, {...row, database_id: id});
+        if (!result.has_more || !(result.next_offset > offset)) return [...rows.values()];
+        offset = result.next_offset;
+      }
+    },
+    /** The names a relation may point to. The search of the menu asks for them at each letter. */
+    recordsOf(id) {
+      const known = recordNames.get(id);
+      if (known && Date.now() - known.at < 15000) return known.rows;
+      const rows = bases.records(id);
+      recordNames.set(id, {rows, at: Date.now()});
+      rows.catch(() => recordNames.delete(id));
+      return rows;
+    },
+    async createRecord(database, values) {
+      const body = {title: blankRecord, values, idempotency_key: crypto.randomUUID()};
+      const row = (await persistently(() => request(databasePath(database.id) + '/records', {method: 'POST', body})))?.item;
+      if (!row?.id) throw Error('A resposta não confirmou o registro.');
+      recordNames.delete(database.id);
+      return {...row, database_id: database.id};
+    },
+    /** A change of a base, made over its latest version. With `strict`, what goes wrong is told by who asked. */
+    async saveDatabase(database, make, {strict = false} = {}) {
+      try {
+        for (let turn = 0; ; turn++) {
+          const latest = databaseById(database.id) || database, body = {...make(latest), expected_revision: latest.revision, idempotency_key: crypto.randomUUID()};
+          try {
+            const saved = (await persistently(() => request(databasePath(database.id), {method: 'PATCH', body})))?.item;
+            if (!saved?.id) throw Error('A resposta não confirmou a mudança.');
+            bases.keepDatabase(saved);
+            if (destroyed) return saved;
+            sidebar?.render();
+            basesChanged();
+            return saved;
+          } catch (error) {
+            if (error?.code !== 'work_revision_conflict' || turn) throw error;
+            await loadDatabaseCatalog();
+          }
+        }
+      } catch (error) {
+        if (strict) throw error;
+        if (!destroyed) say(error?.code === 'workspace_database_schema_conflict' ? 'Há registros que usam a forma antiga desta propriedade.' : message(error, 'Não deu para mudar a base. Tente de novo.'));
+        return null;
+      }
+    },
+    open: (row, options) => openRecord(row, options),
+    menu: (row, opener) => itemActions({kind: 'record', id: row.id, title: row.title, appearance: row.appearance, database_id: row.database_id, can_edit: row.can_edit}, opener),
+    discard: item => void discard(item), changed: event => basesChanged(event),
+  };
+  const recordNames = new Map();
+
+  /** A base inside the text of a page: its records and the panels of its view. */
+  function linkedBase(slot, {configure, scope, reload, editable, filterButton}) {
+    let state = null;
+    const tools = createBaseTools(bases, {now: () => ({database: body.state?.database || state.database, view: state.view}), configure, filterButton});
+    const body = createBaseView(slot, bases, {configure, scope, reload, editable, ask: tools.ask});
+    return {
+      ...tools, create: () => body.create(), destroy: () => body.destroy(), owns: from => from === body,
+      /** With `arrange`, the rules are applied here while the server does not answer. */
+      show({view, rows, more, arrange = false}) {
+        const database = databaseById(view.database_id) || {id: view.database_id, name: view.name, properties: list(view.properties), field_labels: view.field_labels, can_edit: false};
+        state = {database, view};
+        const known = rows.map(row => ({...asRecord(row), database_id: view.database_id}));
+        body.show({database, view, rows: arrange ? arranged(known, view.config) : known, more});
+      },
+    };
+  }
+
+  /** A record opens at the side of what is being seen. On a phone, and inside a conversation, it takes the whole place. */
+  function openRecord(row, {name = false} = {}) {
+    if (!row?.id) return;
+    if (beside || narrow?.matches) {
+      if (name) titleToSelect = row.id;
+      navigate(row.id, {announce: true, focus: true});
+      return;
+    }
+    peek ||= createPeek();
+    peek.open(row.id, {name});
+  }
+
+  function createPeek() {
+    const node = el('aside', 'workspace-peek'), bar = el('header', 'workspace-peek__bar'), slot = el('div', 'workspace-peek__body');
+    let id = null, inner = null, opener = null;
+    const grow = button('Abrir em página inteira', () => {
+      const here = id;
+      close(false);
+      navigate(here, {announce: true, focus: true});
+    }, {glyph: 'expand', iconOnly: true, className: 'workspace-pages__icon-button'});
+    node.setAttribute('aria-label', 'Registro aberto ao lado');
+    node.hidden = true;
+    bar.append(button('Fechar', () => close(), {glyph: 'close', iconOnly: true, className: 'workspace-pages__icon-button'}), grow);
+    node.append(bar, slot);
+    shell.append(node);
+    node.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.target.closest('[contenteditable=true], input, textarea, select, dialog, [popover]')) return;
+      event.preventDefault();
+      close();
+    });
+    function close(focus = true) {
+      if (!id) return;
+      const last = id;
+      id = null;
+      inner?.setVisible(false);
+      inner?.show({kind: 'home'});
+      node.classList.remove('is-open');
+      node.hidden = true;
+      if (focus) (opener?.isConnected ? opener : shell.querySelector(`[data-record-open="${last}"], [data-cell="${last}:title"]`))?.focus({preventScroll: true});
+    }
+    const panel = {
+      get id() {return id;}, close,
+      open(next, {name}) {
+        if (!id) opener = doc.activeElement;
+        id = next;
+        inner ||= mountWorkspacePages(slot, {...options, beside: true, onOpenTask,
+          onNavigate(place) {
+            if (place.kind === 'database') {
+              close(false);
+              openDatabases(place.id, {announce: true});
+            } else if (place.kind === 'page') id = place.id;
+            else close();
+          },
+          onChanged() {
+            basesChanged({from: panel});
+            void refreshIndex();
+          }});
+        node.hidden = false;
+        win.requestAnimationFrame(() => node.classList.toggle('is-open', Boolean(id)));
+        inner.setVisible(true);
+        inner.show({kind: 'page', id, select: name});
+        if (!name) node.querySelector('button').focus({preventScroll: true});
+      },
+      refresh(changed) {if (id && (!changed || changed === id)) inner.refresh();},
+      setVisible: show => {if (id) inner.setVisible(show);},
+      destroy() {
+        inner?.destroy();
+        node.remove();
+      },
+    };
+    return panel;
+  }
+
+  /** The page that is open, read again when it changed elsewhere and nothing here waits to be saved. */
+  async function rereadOpen() {
+    const entry = current;
+    if (!entry || entry.state !== 'saved') return;
+    try {
+      const record = (await request(pagePath(entry.form.id)))?.item;
+      if (destroyed || current !== entry || entry.state !== 'saved' || !confirmedPage(record, entry.form.id) || record.revision <= entry.form.revision) return;
+      const before = fields(entry.form), text = !sameWorkValue(before.document, record.document ?? null);
+      entryFor(record);
+      mergeRecord(record);
+      if (text) renderDocument(entry, false);
+      else {
+        if (titleField && doc.activeElement !== titleField) titleField.value = record.title;
+        head.render(entry);
+        propertyRows.forEach(row => row.draw());
+        describeSave(entry);
+      }
+      refreshNavigation();
+    } catch {}
   }
 
   /** The list of bases, or one of them, with the same navigation and the same path at the top as the pages. */
@@ -202,6 +389,7 @@ export function mountWorkspacePages(host, {
     const moved = area !== 'databases' || openBase !== databaseId;
     wantsHome = false;
     openBase = databaseId;
+    if (moved) peek?.close(false);
     setArea('databases');
     if (databaseId) {
       visit('database', databaseId);
@@ -236,6 +424,7 @@ export function mountWorkspacePages(host, {
     databaseArea.hidden = baseTools.hidden = next !== 'databases';
     if (next !== 'databases') databaseManager?.setVisible(false);
     menus.close(false);
+    peek?.close(false);
     drawerOpen = false;
     syncNavigation();
     if (before === next) return;
@@ -493,6 +682,7 @@ export function mountWorkspacePages(host, {
       titleField.select();
       return;
     }
+    if (knownPage(id)?.database_id || area === 'databases') return void openRecord({id}, {name: true});
     titleToSelect = id;
     navigate(id, {announce: true, focus: true});
   }
@@ -564,9 +754,10 @@ export function mountWorkspacePages(host, {
           run: () => void keepAtHand(item, !kept)}, {line: true}]),
         {label: 'Copiar link', glyph: 'link', run: () => void copyAddress(id, null, kind)},
         ...(editable ? [
+          ...(kind === 'record' && !open ? [{label: 'Abrir em página inteira', glyph: 'expand', run: () => navigate(id, {announce: true, focus: true})}] : []),
           {label: 'Duplicar', glyph: 'copy', run: () => void duplicate(item)},
           {label: 'Renomear', glyph: 'edit', run: () => base ? renameBase(id) : renamePage(id)},
-          ...(base || !canNest(page) ? [] : [{label: 'Nova página dentro', glyph: 'plus', run: () => createInside(id)}]),
+          ...(base || kind === 'record' && !open || !canNest(page) ? [] : [{label: 'Nova página dentro', glyph: 'plus', run: () => createInside(id)}]),
           ...(kind === 'page' ? [{label: 'Mover para', glyph: 'move', run: () => openMove(page, opener)}] : []),
           ...(kind === 'page' && id !== homeId && !page.restricted ? [{label: 'Usar como página inicial', glyph: 'home', also: 'home', run: () => void makeHome(page)}] : []),
           ...(kind === 'record' ? [] : [{label: 'Quem pode abrir', glyph: 'group', also: 'compartilhar acesso privada', run: () => shareItem(item, opener)}]),
@@ -589,6 +780,7 @@ export function mountWorkspacePages(host, {
   async function discard({kind, id, title}) {
     const inside = kind !== 'database' && ancestors(selected).some(page => page.id === id), above = knownPage(id)?.parent_id;
     if (inside && current?.state === 'dirty') await save(current);
+    if (peek?.id === id) peek.close();
     try {
       await persistently(() => request('/workspace/trash', {method: 'POST', body: {kind, id}}));
     } catch (error) {
@@ -602,6 +794,8 @@ export function mountWorkspacePages(host, {
     };
     if (inside) navigate(above && knownPage(above) ? above : null, {announce: true, focus: true});
     if (kind !== 'database') leave(id);
+    if (kind === 'view') databaseViews = databaseViews.filter(item => item.id !== id);
+    if (kind === 'database') databases = databases.filter(item => item.id !== id);
     if (kind === 'database' && openBase === id && area === 'databases') openDatabases(null, {announce: true});
     favorites = favorites.filter(item => item.id !== id);
     refreshNavigation();
@@ -631,7 +825,7 @@ export function mountWorkspacePages(host, {
       if (destroyed) return;
       await refreshIndex();
       if (kind !== 'page') databaseChanged();
-      if (visible) openItem(kind, copy.id);
+      if (visible && (kind !== 'record' || selected === id && area === 'page')) openItem(kind, copy.id);
       say(`Cópia de ${title} pronta`);
     } catch (error) {
       if (!destroyed) say(message(error, 'Não deu para duplicar agora. Tente de novo.'));
@@ -891,7 +1085,10 @@ export function mountWorkspacePages(host, {
       }
     }
     if (entry === current && titleField && doc.activeElement !== titleField) titleField.value = entry.form.title;
-    if (entry === current) head.render(entry);
+    if (entry === current) {
+      head.render(entry);
+      propertyRows.forEach(row => row.draw());
+    }
     return true;
   }
 
@@ -926,6 +1123,8 @@ export function mountWorkspacePages(host, {
   }
 
   function shutdownEditor() {
+    values?.settle();
+    propertyRows = [];
     editor?.destroy();
     editorFiles?.dispose();
     editor = editorFiles = null;
@@ -951,23 +1150,13 @@ export function mountWorkspacePages(host, {
       projectName,
       assigneeName,
       openInsert: (insert, options) => openInsertView(entry, insert, options),
-      configure: (attrs, apply, view, section) => openViewOptions(entry, attrs, apply, view, section),
+      base: linkedBase,
       subscribe(callback) {
         databaseListeners.add(callback);
         const unsubscribe = subscribeRows?.(callback);
         return () => {databaseListeners.delete(callback);unsubscribe?.();};
       },
       openDatabase: id => {if (stillOpen()) openDatabases(id, {announce: true});},
-      createRecord: !canEdit(entry.form) ? undefined : async view => {
-        if (!visible || !stillOpen() || !view?.database_id) return;
-        await loadDatabaseCatalog();
-        if (!visible || !stillOpen()) return;
-        const database = databaseById(view.database_id);
-        if (!database) throw Error('Não foi possível encontrar a base desta visualização.');
-        getDatabaseManager().createRecord(database, view.config, row => {
-          if (visible && stillOpen()) navigate(row.id, {announce: true, focus: true});
-        });
-      },
       async rows(blockId, {limit = 20, offset = 0, signal} = {}) {
         await Promise.resolve();
         if (!stillOpen() || signal?.aborted) throw new DOMException('A página mudou.', 'AbortError');
@@ -995,10 +1184,9 @@ export function mountWorkspacePages(host, {
           throw error;
         }
       },
-      open: (recordId, view, row) => {
+      open: recordId => {
         if (!visible || !stillOpen()) return;
-        if (view?.database_id && row) navigate(recordId, {announce: true, focus: true});
-        else onOpenTask(recordId);
+        onOpenTask(recordId);
       },
     };
   }
@@ -1136,40 +1324,46 @@ export function mountWorkspacePages(host, {
     });
   }
 
+  /** The properties of a record: its name at the left and the value, which changes where it is, at the right. */
   function recordProperties(entry) {
-    const database = databaseById(entry.form.database_id);
+    const database = databaseById(entry.form.database_id), edit = canEdit(entry.form);
+    propertyRows = [];
     if (!list(database?.properties).length) return null;
-    const properties = el('fieldset', 'workspace-pages__record-properties');
-    properties.append(el('legend', '', 'Propriedades'));
-    const manager = getDatabaseManager();
-    for (const property of database.properties) {
-      const value = entry.form.values[property.id];
-      const links = property.type === 'relation' ? el('div', 'workspace-pages__relation-links') : null;
-      function showLinks(ids, titles) {
-        if (!links) return;
-        links.replaceChildren();
-        for (const id of list(ids)) {
-          const link = el('a', '', titles?.[id] || 'Registro vinculado');
-          link.href = '#work/pages/' + encodeURIComponent(id);
-          links.append(link);
-        }
-      }
-      showLinks(value, entry.form.relation_titles);
-      if (!canEdit(entry.form)) {
-        const item = el('div', 'workspace-db__field');
-        item.append(el('span', '', property.name), links?.childElementCount ? links : el('span', '', manager.formatValue(value, property.type, entry.form.relation_titles) || '—'));
-        properties.append(item);
-      } else {
-        const field = manager.valueControl(property, value, property.name, entry.form.relation_titles);
-        const event = ['text', 'number'].includes(property.type) ? 'input' : 'change';
-        field.control.addEventListener(event, () => {
-          if (!field.control.validity.valid) return;
-          if (links) showLinks(field.get(), Object.fromEntries([...field.control.selectedOptions].map(option => [option.value, option.textContent])));
-          change(entry, {values: mergeValues(entry.form.values, {[property.id]: field.get()})});
+    values ||= createValues({host: shell, el, button, menus, recordsOf: bases.recordsOf, openRecord: id => navigate(id, {announce: true, focus: true}),
+      saveOptions: async (property, options) => Boolean(await bases.saveDatabase(databaseById(current.form.database_id), latest => ({properties: latest.properties.map(each => each.id === property.id ? {...each, options} : each)})))});
+    const properties = el('div', 'ws-props');
+    properties.setAttribute('role', 'group');
+    properties.setAttribute('aria-label', 'Propriedades');
+    for (const {id} of database.properties) {
+      const row = el('div', 'ws-props__row'), name = el('span', 'ws-props__name'), value = el('div', 'ws-props__value');
+      const property = () => databaseById(database.id)?.properties.find(each => each.id === id) || database.properties.find(each => each.id === id);
+      const draw = () => {
+        const now = property(), drawn = values.draw(now, entry.form.values[id], {titles: entry.form.relation_titles});
+        name.innerHTML = icon(typeGlyph(now.type));
+        name.append(el('span', '', now.name));
+        value.replaceChildren(drawn || el('span', 'ws-props__empty', 'Vazio'));
+        value.setAttribute('aria-label', now.name + ': ' + (value.textContent || ''));
+      };
+      if (edit) {
+        const change_ = start => values.edit(value, property(), entry.form.values[id], {start, leave: next => next !== 'away' && value.focus({preventScroll: true}), commit(next, titles) {
+          if (titles) entry.form.relation_titles = {...entry.form.relation_titles, ...titles};
+          change(entry, {values: mergeValues(entry.form.values, {[id]: next})});
+          draw();
+        }});
+        value.tabIndex = 0;
+        value.setAttribute('role', 'button');
+        value.dataset.property = id;
+        value.addEventListener('click', event => {if (!event.target.closest('a, button')) change_();});
+        value.addEventListener('keydown', event => {
+          if (event.target !== value || !['Enter', ' '].includes(event.key)) return;
+          event.preventDefault();
+          change_();
         });
-        properties.append(field.row);
-        if (links) properties.append(links);
       }
+      draw();
+      propertyRows.push({draw});
+      row.append(name, value);
+      properties.append(row);
     }
     return properties;
   }
@@ -1357,6 +1551,7 @@ export function mountWorkspacePages(host, {
     // What a notice offers to undo is of the page being left.
     if (toast?.classList.contains('has-action')) toast.classList.remove('is-visible');
     lost = false;
+    peek?.close(false);
     fullPageOpen = drawerOpen = false;
     shell?.classList.remove('is-full-database-page');
     if (titleToSelect !== id) titleToSelect = null;
@@ -1630,26 +1825,8 @@ export function mountWorkspacePages(host, {
     if (options.some(([id]) => id === selected)) control.value = selected;
   }
 
-  function openViewOptions(entry, attrs, apply, view, section) {
-    if (destroyed || !visible || current !== entry || view?.id !== attrs.viewId || !view.database_id) return;
-    const options = getDatabaseManager().viewFields({properties: view.properties}, {
-      layout: attrs.config?.layout || view.layout, config: {...view.config, ...attrs.config},
-    });
-    const form = openForm('Opções da visualização', 'Salvar visualização', async () => {
-      if (current !== entry) throw Error('A página mudou.');
-      const {layout, config} = options.get();
-      if (!apply({...config, layout})) throw Error('Esta visualização mudou na página.');
-      await save(entry);
-    });
-    if (!form) return;
-    form.dialog.classList.add('workspace-pages__view-options');
-    form.content.append(...options.controls);
-    form.show();
-    options.focusSection(section);
-  }
-
   function openInsertView(entry, insertView, {databaseId = null} = {}) {
-    const layoutNames = new Map(workspaceViewLayouts);
+    const layoutNames = new Map(baseLayouts);
     const source = selectField('Base de dados', [[NO_DATABASE, 'Tarefas']]);
     const existing = selectField('Visualização', []);
     const name = textField('Nome', 160);
@@ -1689,7 +1866,7 @@ export function mountWorkspacePages(host, {
     function updateSource() {
       const availableViews = available();
       const database = databaseById(source.control.value);
-      fillOptions(layout.control, database ? workspaceViewLayouts : viewLayouts, layout.control.value);
+      fillOptions(layout.control, database ? baseLayouts : viewLayouts, layout.control.value);
       fillOptions(existing.control, [['', availableViews.length ? 'Selecione uma visualização' : 'Nenhuma visualização salva'],
         ...availableViews.map(view => [view.id, view.name + (layoutNames.has(view.layout) ? ' · ' + layoutNames.get(view.layout) : '')])],
       existing.control.value);
@@ -1803,6 +1980,7 @@ export function mountWorkspacePages(host, {
 
     shell = el('div', beside ? 'workspace-pages is-beside' : 'workspace-pages');
     menus = createWorkspaceMenu(shell);
+    bases.host = shell;
     head = createPageHead({host: shell, el, button, menus, images, mark: pageMark, dress, say,
       upload: (pageId, file, onProgress) => mountWorkspaceFiles({request, requestFile, pageId}).upload(file, {onProgress})});
     const pageMain = el('div', 'workspace-pages__main'), bar = el('header', 'workspace-pages__toolbar');
@@ -1879,11 +2057,14 @@ export function mountWorkspacePages(host, {
         if (shell) syncNavigation();
       }
       if (area === 'databases') databaseManager?.setVisible(visible);
+      peek?.setVisible(visible);
       if (!visible && modal && !modal.busy) modal.close();
       if (!visible && current?.state === 'dirty' && !composing) void save(current);
     },
-    /** Shows one place of the area, as its address says: {kind: 'home' | 'page' | 'databases' | 'database' | 'tasks', id, block}. */
-    show({kind, id = null, block = null}) {
+    /** Shows one place of the area, as its address says: {kind: 'home' | 'page' | 'databases' | 'database' | 'tasks', id, block}.
+     *  With `select`, the name of the page is ready to be written. */
+    show({kind, id = null, block = null, select = false}) {
+      if (select) titleToSelect = id;
       if (kind === 'tasks') {
         wantsHome = false;
         setArea('tasks');
@@ -1891,12 +2072,14 @@ export function mountWorkspacePages(host, {
       else navigate(id, {block});
     },
     setNavigation: open => setNavigation(open, true),
+    refresh: () => void rereadOpen(),
     destroy() {
       if (destroyed) return;
       destroyed = true;
       modal?.close();
       shutdownEditor();
       databaseManager?.destroy();
+      peek?.destroy();
       sidebar?.destroy();
       images.destroy();
       for (const entry of importPanels.values()) entry.panel?.destroy();

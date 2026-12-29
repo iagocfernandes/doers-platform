@@ -90,16 +90,15 @@ class OfficeWorkspaceDatabases:
     def summary(self, context, row):
         return self.entry(row) | self.access.metadata(context, self.access.get(row['kind'], row['id']))
 
-    def records(self, context, database_id, limit=50, offset=0):
+    def records(self, context, database_id, limit=50, offset=0, view_id=None):
+        """The records of a base, in the order people gave them there or in one of its views."""
         if type(limit) is not int or not 1 <= limit <= 100 or type(offset) is not int or not 0 <= offset <= MAX_OFFSET:
             raise BrokerError('invalid_change', 400)
         database = self.owned(context, 'database', database_id)
-        where = VISIBLE_ITEMS + " AND item.kind='record' AND item.database_id=?"
-        params = (*context, database_id)
-        total = self.db.execute('SELECT count(*) ' + where, params).fetchone()[0]
-        rows = self.db.execute('SELECT item.* ' + where + ' ORDER BY item.created,item.id LIMIT ? OFFSET ?',
-                               (*params, limit, offset))
-        return paginate_rows((self.record_summary(context, row, database) for row in rows), total, limit, offset, bounded=True)
+        if view_id is not None:
+            self.owned(context, 'view', view_id, database_id)
+        rows = self.in_order(context, database_id, view_id)
+        return paginate_rows((self.record_summary(context, row, database) for row in rows[offset:]), len(rows), limit, offset, bounded=True)
 
     def record_summary(self, context, row, database):
         item = self.summary(context, row)
@@ -447,7 +446,7 @@ class OfficeWorkspaceDatabases:
         action = operation.removeprefix(PREFIX)
         if action == 'list' and not kwargs:
             return self.list(context)
-        if action == 'record_list' and 'database_id' in kwargs and not set(kwargs) - {'database_id', 'limit', 'offset'}:
+        if action == 'record_list' and 'database_id' in kwargs and not set(kwargs) - {'database_id', 'limit', 'offset', 'view_id'}:
             return self.records(context, **kwargs)
         if action == 'record_get' and set(kwargs) == {'database_id', 'record_id'}:
             return self.record(context, **kwargs)

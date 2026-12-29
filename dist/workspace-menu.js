@@ -3,8 +3,9 @@ import {icon} from './ui.js';
 const plain = text => String(text || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
 /** The floating menus of the workspace. One at a time, above everything, whole by keyboard, and a sheet from below on a phone.
- *  Items: {label, glyph | mark, detail, text, hint, danger, checked, disabled, also, run | sub}, {heading}, {line} or {grid: [{label, text | cover, run}], columns}.
- *  `sub` gives the items of the next menu, `hint` is the shortcut at the right, `text` is a second line and `also` has other words that find the item.
+ *  Items: {label, glyph | mark, detail, text, hint, danger, checked, disabled, tone, stay, also, run | sub}, {heading}, {line} or {grid: [{label, text | cover, run}], columns}.
+ *  `sub` gives the items of the next menu, `hint` is the shortcut at the right, `text` is a second line, `tone` draws the name as an option,
+ *  `also` has other words that find the item and `stay` leaves the menu open after it.
  *  With `content`, a node of the caller takes the place of the items: a small panel, placed and closed as the menus are.
  *  With `remote`, the items of each search come from it, already chosen and in order. `chosen` says the same of the ones from `onQuery`. */
 export function createWorkspaceMenu(host) {
@@ -112,6 +113,11 @@ export function createWorkspaceMenu(host) {
   function run(panel, index, focus = true) {
     const act = panel.acts[index], depth = panels.indexOf(panel) + 1;
     if (!act || act.item.disabled) return;
+    if (act.item.stay) {
+      act.item.run();
+      refresh();
+      return;
+    }
     if (!act.item.sub) {
       close();
       act.item.run();
@@ -183,6 +189,10 @@ export function createWorkspaceMenu(host) {
           node.append(item.mark);
         } else if (item.glyph) node.insertAdjacentHTML('beforeend', icon(item.glyph));
         const label = el('span', 'ws-menu__label', item.label);
+        if (item.tone) {
+          label.classList.add('ws-tag');
+          label.dataset.tone = item.tone;
+        }
         node.append(label);
         if (item.disabled) node.setAttribute('aria-disabled', 'true');
         if (item.text) {
@@ -315,6 +325,18 @@ export function createWorkspaceMenu(host) {
     place(panel);
   }
 
+  /** Asks for the items again, keeping what is written and where the person is. */
+  function refresh() {
+    const panel = panels[0];
+    if (!panel) return;
+    if (panel.remote) return void ask(panel);
+    if (panel.onQuery) panel.items = panel.onQuery(panel.query);
+    const {index} = panel;
+    draw(panel);
+    mark(panel, Math.min(index, panel.acts.length - 1));
+    place(panel);
+  }
+
   /** What was found stays on the screen until the next answer. An answer that is late for what is now written is left out. */
   async function ask(panel) {
     const {query} = panel;
@@ -356,12 +378,13 @@ export function createWorkspaceMenu(host) {
   }
 
   return {
-    open, close,
+    open, close, refresh,
     key: event => panels[0]?.inline ? press(top(), event) : false,
     filter: query => panels[0] && filter(panels[0], query),
     /** A panel that changed its size goes back to its place. */
     settle: () => panels[0] && place(panels[0]),
     get isOpen() {return panels.length > 0;},
+    get opener() {return panels[0]?.opener || null;},
     get count() {return panels[0]?.acts.length || 0;},
   };
 }

@@ -338,15 +338,12 @@ export function linkedWorkViewNode(host, getSource) {
         tools.append(filter, sort, configure, createTools);
 
         const body = doc.createElement('div'), message = doc.createElement('p');
-        const footer = doc.createElement('div'), footerCreate = action('Nova página', 'plus', 'Nova página');
         const more = action('Mostrar mais', null, 'Mostrar mais');
-        more.hidden = footer.hidden = true;
+        more.hidden = true;
         body.className = 'task-linked-view__rows';
-        footer.className = 'task-linked-view__footer';
-        footer.append(footerCreate);
         message.setAttribute('role', 'status');
         heading.append(title, tools);
-        dom.append(heading, message, body, footer, more);
+        dom.append(heading, message, body, more);
         const dismissActions = event => {
           if (!actions.contains(event.target)) actions.open = false;
         };
@@ -368,7 +365,7 @@ export function linkedWorkViewNode(host, getSource) {
           actionToggle.focus({preventScroll: true});
         });
 
-        let dead = false, ticket = 0, offset = 0, rows = [], abort, databaseId = null, effectiveView = null, openingCreate = false;
+        let dead = false, ticket = 0, offset = 0, rows = [], abort, databaseId = null, effectiveView = null, creating = false, base = null;
 
         function syncTabActions() {
           const enabled = Boolean(getSource()?.openInsert);
@@ -402,42 +399,45 @@ export function linkedWorkViewNode(host, getSource) {
         });
         editor.on('transaction', syncTabActions);
         openDatabase.addEventListener('click', () => {if (databaseId) getSource()?.openDatabase?.(databaseId);});
-        async function openNewRecord(control) {
-          if (dead || !editor.isEditable || !databaseId || openingCreate || control.disabled) return;
-          openingCreate = true;
-          create.disabled = footerCreate.disabled = true;
-          try {
-            await getSource()?.createRecord?.(effectiveView);
-          } catch (error) {
-            if (!dead) message.textContent = error.message || 'Não foi possível abrir o formulário do registro.';
-          } finally {
-            openingCreate = false;
-            if (!dead) create.disabled = footerCreate.disabled = refresh.disabled;
-          }
+        // A base has its own drawing, the same of its screen: here stay the block, its tabs and what the page keeps of the view.
+        async function newRecord() {
+          if (dead || !editor.isEditable || !base || creating) return;
+          creating = create.disabled = true;
+          await base.create();
+          creating = false;
+          if (!dead) create.disabled = false;
         }
-        for (const control of [create, footerCreate]) {
-          control.addEventListener('click', () => void openNewRecord(control));
+        create.addEventListener('click', () => void newRecord());
+
+        /** What changes of the view here is of this page: the view itself stays as it is. */
+        function configureView({layout, ...changes}) {
+          const pos = getPos();
+          if (dead || !editor.isEditable || typeof pos !== 'number') return;
+          const live = editor.state.doc.nodeAt(pos);
+          if (live?.attrs.blockId !== model.attrs.blockId) return;
+          effectiveView = {...effectiveView, layout: layout || effectiveView.layout, config: {...effectiveView.config, ...changes}};
+          drawBase(true);
+          editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, {...live.attrs, config: {...live.attrs.config, ...changes, ...(layout && {layout})}}));
+        }
+        function drawBase(arrange = false) {
+          drawHead();
+          base.show({view: effectiveView, rows, more: !more.hidden, arrange});
+        }
+        for (const [control, panel] of [[filter, 'filters'], [sort, 'sorts'], [configure, 'options']]) {
+          control.setAttribute('aria-haspopup', 'dialog');
+          control.addEventListener('click', () => base?.[panel](control));
         }
 
-        function configureView(section) {
-          if (!editor.isEditable || !databaseId) return;
-          const snapshot = model;
-          getSource()?.configure?.(structuredClone(snapshot.attrs), config => {
-            if (dead || !editor.isEditable || !validViewConfig(config)) return false;
-            const pos = getPos();
-            if (typeof pos !== 'number') return false;
-            const live = editor.state.doc.nodeAt(pos);
-            if (!live?.eq(snapshot)) return false;
-            const attrs = {...live.attrs, config: config === null ? null : structuredClone(config)};
-            if (!live.eq(live.type.create(attrs))) {
-              editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, attrs));
-            }
-            return true;
-          }, effectiveView, section);
+        function drawHead() {
+          const view = effectiveView, titleText = view?.name || 'Visualização vinculada', layout = view?.layout || 'table';
+          title.innerHTML = icon(viewLayoutGlyph(layout));
+          title.append(doc.createTextNode(titleText));
+          dom.dataset.viewLayout = layout;
+          dom.setAttribute('aria-label', titleText);
+          dom.dispatchEvent(new doc.defaultView.CustomEvent('workspace-view-loaded', {bubbles: true}));
+          filter.classList.toggle('is-active', Boolean(view?.config?.filters?.length));
+          sort.classList.toggle('is-active', Boolean(view?.config?.sort?.length));
         }
-        configure.addEventListener('click', () => configureView());
-        filter.addEventListener('click', () => configureView('filters'));
-        sort.addEventListener('click', () => configureView('sort'));
 
         async function load(append = false) {
           const source = getSource();
@@ -448,69 +448,72 @@ export function linkedWorkViewNode(host, getSource) {
           const current = ++ticket;
           abort?.abort();
           abort = new AbortController();
-          refresh.disabled = more.disabled = create.disabled = footerCreate.disabled = true;
-          message.textContent = 'Carregando…';
+          refresh.disabled = more.disabled = true;
+          if (!rows.length) message.textContent = 'Carregando…';
           try {
             const {blockId, config} = model.attrs;
-            const options = {limit: 20, offset: append ? offset : 0, signal: abort.signal};
-            if (config !== null) options.config = config;
-            const result = await source.rows(blockId, options);
-            if (dead || current !== ticket) return;
-            if (!Array.isArray(result.rows)) throw Error('Não foi possível conferir esta visualização.');
-            rows = append ? [...new Map([...rows, ...result.rows].map(row => [row.id, row])).values()] : result.rows;
-            const view = result.view;
-            effectiveView = view;
-            const titleText = view?.name || 'Visualização vinculada';
-            const layout = view?.layout || 'table';
-            title.innerHTML = icon(viewLayoutGlyph(layout));
-            title.append(doc.createTextNode(titleText));
-            dom.dataset.viewLayout = layout;
-            dom.setAttribute('aria-label', titleText);
-            dom.dispatchEvent(new doc.defaultView.CustomEvent('workspace-view-loaded', {bubbles: true}));
-            databaseId = view?.database_id || null;
+            const wanted = append ? rows.length + 1 : rows.length;
+            let found = append ? [...rows] : [], result;
+            offset = append ? offset : 0;
+            // What was on the screen is read again whole, and a view that has places for its records needs all of them.
+            do {
+              const options = {limit: databaseId ? 50 : 20, offset, signal: abort.signal};
+              if (config !== null) options.config = config;
+              result = await source.rows(blockId, options);
+              if (dead || current !== ticket) return;
+              if (!Array.isArray(result.rows)) throw Error('Não foi possível conferir esta visualização.');
+              found = [...new Map([...found, ...result.rows].map(row => [row.id, row])).values()];
+              offset = Number(result.next_offset);
+            } while (result.has_more && offset > 0 && (found.length < wanted || ['board', 'calendar', 'timeline'].includes(result.view?.layout) && result.view.database_id));
+            rows = found;
+            effectiveView = result.view;
+            databaseId = effectiveView?.database_id || null;
+            more.hidden = !result.has_more || !Number.isInteger(offset) || offset <= 0;
             openDatabase.hidden = !databaseId || !source.openDatabase;
-            filter.hidden = sort.hidden = configure.hidden = !databaseId || !source.configure;
-            filter.classList.toggle('is-active', Boolean(view?.config?.filters?.length));
-            sort.classList.toggle('is-active', Boolean(view?.config?.sort?.length));
-            create.hidden = !databaseId || !source.createRecord || !editor.isEditable;
-            footer.hidden = create.hidden || layout !== 'table';
+            const own = databaseId && source.base, edit = own && editor.isEditable;
+            filter.hidden = sort.hidden = configure.hidden = create.hidden = !edit;
             createTools.classList.toggle('has-create', !create.hidden);
             actionToggle.innerHTML = icon(create.hidden ? 'more' : 'down');
             syncTabActions();
-            const focusedId = body.contains(doc.activeElement) ? doc.activeElement.dataset.linkedRow : null;
-            body.replaceChildren(linkedRows(doc, rows, view, source, (id, row) => getSource()?.open?.(id, view, row)));
-            if (focusedId) [...body.querySelectorAll('[data-linked-row]')].find(button => button.dataset.linkedRow === focusedId)?.focus({preventScroll: true});
-            offset = Number(result.next_offset);
-            more.hidden = !result.has_more || !Number.isInteger(offset) || offset <= 0;
-            message.textContent = rows.length || !footer.hidden ? '' : databaseId ? 'Nenhum registro nesta visualização.' : 'Nenhuma tarefa nesta visualização.';
+            if (own) {
+              base ||= source.base(body, {configure: configureView, scope: () => model.attrs.viewId, reload: () => load(), editable: () => editor.isEditable, filterButton: () => filter});
+              drawBase();
+              message.textContent = '';
+            } else {
+              drawHead();
+              const focusedId = body.contains(doc.activeElement) ? doc.activeElement.dataset.linkedRow : null;
+              body.replaceChildren(linkedRows(doc, rows, effectiveView, source, id => getSource()?.open?.(id)));
+              if (focusedId) [...body.querySelectorAll('[data-linked-row]')].find(button => button.dataset.linkedRow === focusedId)?.focus({preventScroll: true});
+              message.textContent = rows.length ? '' : databaseId ? 'Nenhum registro nesta visualização.' : 'Nenhuma tarefa nesta visualização.';
+            }
           } catch (error) {
             if (!dead && current === ticket && error.name !== 'AbortError') message.textContent = error.message || 'Não foi possível carregar esta visualização.';
           } finally {
             if (!dead && current === ticket) {
               refresh.disabled = more.disabled = false;
-              create.disabled = footerCreate.disabled = openingCreate;
             }
           }
         }
 
         refresh.addEventListener('click', () => load());
         more.addEventListener('click', () => load(true));
-        const reload = () => {if (!dead) void load();};
+        const reload = event => {if (!dead && !(event?.from && base?.owns(event.from))) void load();};
         const unsubscribe = getSource()?.subscribe?.(reload);
-        queueMicrotask(reload);
+        queueMicrotask(() => reload());
         return {
           dom,
           update(updated) {
             if (updated.type !== model.type || updated.attrs.blockId !== model.attrs.blockId || updated.attrs.viewId !== model.attrs.viewId) return false;
             const changed = !updated.eq(model);
             model = updated;
-            if (changed) queueMicrotask(reload);
+            if (changed) queueMicrotask(() => reload());
             return true;
           },
           stopEvent: () => true,
           ignoreMutation: () => true,
           destroy() {
             dead = true;
+            base?.destroy();
             editor.off('transaction', syncTabActions);
             doc.removeEventListener('pointerdown', dismissActions);
             unsubscribe?.();
