@@ -344,7 +344,7 @@ except OSError:
         first = conversation['runs'][0]['id']
         office.archive._drop_folders([run, first])
         assert (home / 'segredo.txt').read_text() == secret
-        left = subprocess.run(['ls', '-lanR', str(shared)], capture_output=True, text=True, check=True).stdout
+        left = subprocess.run(['ls', '-lanR', str(shared)], capture_output=True, text=True, errors='replace', check=True).stdout
         assert not outbox.parent.exists() and not (shared / first).exists(), left
         done.append('links')
 
