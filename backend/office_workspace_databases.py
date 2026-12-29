@@ -159,16 +159,18 @@ class OfficeWorkspaceDatabases:
             definitions[prop_id] = definition
         return definitions
 
-    def property_value(self, context, definition, value, *, access=None):
+    def property_value(self, context, definition, value, *, access=None, kept=()):
         if definition['type'] == 'relation':
-            if not isinstance(value, list) or len(value) > 50:
+            if not isinstance(value, list) or len(value) > max(50, len(kept)):
                 raise BrokerError('invalid_change', 400)
             ids = [identifier(record_id) for record_id in value]
             if len(set(ids)) != len(ids):
                 raise BrokerError('invalid_change', 400)
             for record_id in ids:
                 self.owned(context, 'record', record_id, definition['target_database_id'])
-                require_compatible(access, self.access.get('record', record_id))
+                # A link that was already there stays, even when the other record was closed to some later.
+                if record_id not in kept:
+                    require_compatible(access, self.access.get('record', record_id))
             return ids
         if definition['type'] in ('url', 'email', 'phone_number'):
             result = text(value, 2000)
@@ -316,11 +318,15 @@ class OfficeWorkspaceDatabases:
             for key, value in changes.items():
                 if key not in definitions:
                     raise BrokerError('invalid_change', 400)
-                new = self.property_value(context, definitions[key], value, access=access) if value is not None else None
-                if definitions[key]['type'] == 'relation':
+                relation = definitions[key]['type'] == 'relation'
+                kept = props.get(key, []) if relation else []
+                new = self.property_value(context, definitions[key], value, access=access, kept=kept) if value is not None else None
+                if relation:
                     # Who changes a relation does not see what is in the trash or closed to them: those stay.
-                    unseen = [each for each in props.get(key, []) if each not in (new or []) and self.find(context, 'record', each) is None]
+                    unseen = [each for each in kept if each not in (new or []) and self.find(context, 'record', each) is None]
                     new = (new or []) + unseen if new is not None or unseen else None
+                    if len(new or []) > max(50, len(kept)):
+                        raise BrokerError('invalid_change', 400)
                 if new is None:
                     props.pop(key, None)
                 else:

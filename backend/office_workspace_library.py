@@ -447,11 +447,19 @@ class OfficeWorkspaceLibrary:
         row, access = self.owned(context, kind, item_id), self.access.get(kind, item_id)
         limit = self.limit(context, kind, row)
         # Only what this person sees is counted, and apart the pages of other people, which do not follow a closing.
-        inside = [each for each_kind, each in self.tree(kind, item_id)[1:] if each_kind == 'page' and self.pages.find(context, each) is not None]
-        others = sum(not self.may_change(context, 'page', each, owner) for each in inside)
+        tree, inside, others = self.tree(kind, item_id), 0, 0
+        follow = {each for each_kind, each in tree if each_kind != 'page'} | {item_id}
+        for each_kind, each in tree[1:]:
+            if each_kind == 'page' and (page := self.pages.find(context, each)) is not None:
+                # What is under a page that stays out stays out with it.
+                if page['parent_id'] in follow and self.may_change(context, 'page', each, owner):
+                    follow.add(each)
+                    inside += 1
+                else:
+                    others += 1
         return {'access': access.value() if access is not None else None, 'limit': limit.value() if limit is not None else None,
                 'can_change': kind in ('page', 'database') and self.may_change(context, kind, item_id, owner),
-                'home': kind == 'page' and item_id == self.home_id(context), 'pages': len(inside) - others, 'others': others}
+                'home': kind == 'page' and item_id == self.home_id(context), 'pages': inside, 'others': others}
 
     def share(self, context, body, owner=False):
         """Changes who sees an item. What is inside follows: whoever had the same keeps having the same, and nobody gains what was closed to them."""

@@ -9,6 +9,7 @@ from uuid import uuid4
 from backend import test_office_work as fixtures, test_office_workspace_pages as pages_fixtures
 from backend.office_actions import OfficeActions
 from backend.office_work_reading import EVERYONE
+from backend.office_workspace_access import WorkspaceAccess
 from backend.office_workspace_library import snippet
 from backend.office_workspace_pages import MAX_PARENT_DEPTH
 from backend.test_platform import AGENT_A, ORG_A, USER_A
@@ -327,6 +328,29 @@ class TrashTests(LibraryCase):
         write(None)
         self.assertNotIn(column, read()['values'])
 
+    def test_a_link_closed_meanwhile_does_not_hold_the_others(self):
+        target, column, _order, (ana, bia, caio), read, write = self.related()
+        extra, mine = self.record(target, 'Davi')['id'], WorkspaceAccess(frozenset({self.actor}), frozenset({self.actor}))
+        for each in (ana, bia):
+            self.office.workspace_access.change('record', each, mine)
+        write([ana, bia, caio])
+        self.assertEqual(read()['values'][column], [ana, bia, caio])
+        self.office.workspace_access.change('record', extra, mine)
+        with self.assertRaises(Exception) as caught:
+            write([ana, bia, caio, extra])
+        self.assertEqual(caught.exception.code, 'workspace_access_conflict')
+
+    def test_links_out_of_sight_count_in_the_limit(self):
+        target, column, _order, (ana, bia, _caio), read, write = self.related()
+        for each in (ana, bia):
+            self.library('trash', kind='record', id=each)
+        more = [self.record(target, str(number))['id'] for number in range(49)]
+        write(more[:48])
+        with self.assertRaises(Exception) as caught:
+            write(more)
+        self.assertEqual(caught.exception.code, 'invalid_change')
+        self.assertEqual(len(read()['values'][column]), 48)
+
     def test_a_record_comes_back_with_links_closed_meanwhile(self):
         target, column, order, (ana, bia, _caio), read, _write = self.related()
         self.library('trash', kind='record', id=order['id'])
@@ -535,6 +559,14 @@ class AudienceTests(LibraryCase):
         self.assertIsNone(self.read(theirs, other)['parent_id'])
         self.assertEqual(self.read(inside, other)['parent_id'], theirs['id'])
         self.assertEqual(self.read(mine)['parent_id'], folder['id'])
+
+    def test_what_is_under_a_page_that_leaves_is_told_as_leaving(self):
+        other = str(uuid4())
+        folder, theirs = self.page('Pasta'), self.page('De outra pessoa', actor=other)
+        self.page('Minha, dentro da outra', theirs)
+        self.change(theirs, parent_id=folder['id'])
+        seen = self.call('library_audience', kind='page', item_id=folder['id'])
+        self.assertEqual((seen['pages'], seen['others']), (0, 2))
 
     def test_the_owner_of_the_company_closes_everything_inside(self):
         folder = self.page('Pasta', actor=str(uuid4()))

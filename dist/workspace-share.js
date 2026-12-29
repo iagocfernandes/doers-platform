@@ -25,8 +25,14 @@ export function openShare(opener, {menus, el, button, request, people, actorId, 
   const nameOf = who => who === actorId ? 'você' : members.find(person => person.id === who)?.name || 'uma pessoa que saiu';
   const everybody = () => members.map(person => person.id);
 
+  /** An audience without who left the company, or no longer edits. */
+  const current = access => access && {
+    readers: access.readers.filter(who => members.some(({id}) => id === who)),
+    editors: access.editors.filter(who => members.some(({id, role}) => id === who && ['owner', 'operator'].includes(role))),
+  };
+
   function wanted() {
-    if (choice === 'all') return now.limit || null;
+    if (choice === 'all') return current(now.limit);
     if (choice === 'me') return {readers: [actorId], editors: [actorId]};
     const readers = [...chosen].filter(([, can]) => can).map(([who]) => who);
     return {readers, editors: readers.filter(who => chosen.get(who) === 'edit')};
@@ -146,7 +152,7 @@ export function openShare(opener, {menus, el, button, request, people, actorId, 
 
   function begin() {
     const {access} = now;
-    choice = !access || now.limit && same(access.readers, now.limit.readers) && same(access.editors, now.limit.editors) ? 'all' : access.readers.length === 1 && access.readers[0] === actorId ? 'me' : 'some';
+    choice = !access || now.limit && same(current(access).readers, current(now.limit).readers) && same(current(access).editors, current(now.limit).editors) ? 'all' : access.readers.length === 1 && access.readers[0] === actorId ? 'me' : 'some';
     chosen = new Map(everybody().map(who => [who, access?.editors.includes(who) ? 'edit' : access?.readers.includes(who) ? 'read' : !access && who === actorId ? 'edit' : '']));
   }
 
