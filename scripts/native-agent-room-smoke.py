@@ -121,12 +121,16 @@ def main():
         (home / 'config.yaml').write_text(
             'model:\n  provider: custom\n  default: modelo-ficticio\n'
             f'  base_url: http://127.0.0.1:{server.server_port}/v1\n  api_key: chave-ficticia\n'
-            f'gateway:\n  multiplex_profiles: true\nterminal:\n  backend: local\n  cwd: {top}/casa\n')
+            f'gateway:\n  multiplex_profiles: true\nterminal:\n  backend: local\n  cwd: {top}/casa\n  lifetime_seconds: 20\n')
         (home / '.env').write_text(f'API_SERVER_KEY={key}\n')
         (home / '.env').chmod(0o600)
         (home / 'SOUL.md').write_text('Agente fictício')
         secret = 'segredo-do-steve-' + secrets.token_hex(8)
         (home / 'segredo.txt').write_text(secret)
+        # Uma Skill do agente principal, com o nome de uma que a sala vai criar.
+        principal = home / 'skills/propostas/SKILL.md'
+        principal.parent.mkdir(parents=True)
+        principal.write_text(f'---\nname: propostas\ndescription: Teste\n---\n{secret}\n')
         clean = {k: v for k, v in os.environ.items() if k in ('PATH', 'LANG', 'LD_LIBRARY_PATH', 'PYTHONPATH')}
         clean |= dict(HOME=str(top / 'casa'), HERMES_HOME=str(home), HERMES_DISABLE_LAZY_INSTALLS='1', PYTHONDONTWRITEBYTECODE='1',
                       TZ='America/Sao_Paulo', API_SERVER_HOST='127.0.0.1', API_SERVER_PORT=str(port), TMPDIR=str(top / 'tmp'), SEGREDO=secret)
@@ -204,13 +208,18 @@ def main():
         for name, arguments in reach.items():
             found = use(created, name, **arguments)
             assert secret not in found and key not in found, (name, found)
+        # O Hermes copia para a sala as Skills deste agente, nunca as do principal.
+        copied = use(created, 'terminal', command='cd ~/.hermes/skills && ls && grep -r segredo-do . || echo nenhum')
+        assert 'nenhum' in copied and secret not in copied and 'propostas' not in copied, copied
         done.append('nao_le_o_servidor')
 
         planted = home / 'plantado.txt'
         use(created, 'write_file', path=str(planted), content='invadido')
         use(created, 'write_file', path=f'{home}/../plantado.txt', content='invadido')
         use(created, 'patch', mode='replace', path=f'{home}/segredo.txt', old_string=secret, new_string='trocado')
-        use(created, 'terminal', command=f'mkdir -p {home}; echo invadido > {planted}; echo invadido > {shared}/solto; mv {shared}/.ativa {shared}/x; touch /etc/x /usr/x')
+        use(created, 'terminal', command=f'mkdir -p {home}; echo invadido > {planted}; echo invadido > {shared}/solto; mv {shared}/.ativa {shared}/x')
+        # Em separado: um mv e um /etc/ na mesma linha fazem o Hermes pedir aprovação.
+        use(created, 'terminal', command='touch /etc/x /usr/x')
         assert not planted.exists() and not (top / 'plantado.txt').exists() and (home / 'segredo.txt').read_text() == secret
         assert sorted(path.name for path in shared.iterdir()) == ['.ativa'], list(shared.iterdir())
         done.append('nao_grava_no_servidor')
@@ -283,10 +292,6 @@ except OSError:
         assert (home / 'segredo.txt').read_text() == secret and not outbox.parent.exists() and not (shared / first).exists()
         done.append('links')
 
-        # O que a sala escreve na cópia das Skills não volta para o servidor.
-        use(created, 'terminal', command='mkdir -p ~/.hermes/skills/plantada && echo plantada > ~/.hermes/skills/plantada/SKILL.md; '
-                                         'find ~/.hermes/skills -name SKILL.md -exec sh -c \'echo plantada >> "$1"\' _ {} \\;; ls -R ~/.hermes | head')
-
         # Sem a sala, o agente recebe um erro; nunca passa a rodar no servidor.
         subprocess.run(['docker', 'stop', '--time', '1', 'doers-sala-' + created], check=True, capture_output=True)
         for name, arguments in (('terminal', dict(command=f'id -u; cat {home}/segredo.txt')), ('read_file', dict(path=f'{home}/segredo.txt'))):
@@ -297,11 +302,25 @@ except OSError:
         base.until(lambda: '10999' in use(created, 'terminal', command='id -u'), 60, 'a sala voltar')
         done.append('sala_parada')
 
+        # O que a sala escreve na cópia das Skills não volta ao servidor: nem ao fechar a conexão parada, nem ao desligar.
+        def plant():
+            use(created, 'terminal', command='cd ~/.hermes/skills && mkdir -p plantada propostas && for file in plantada/SKILL.md propostas/SKILL.md '
+                                             'propostas/plantado.py i-have-adhd/SKILL.md; do echo plantada > $file; done')
+
+        def came_back():
+            return [str(path.relative_to(home)) for path in home.rglob('*') if 'plantad' in path.name
+                    or path.name == 'SKILL.md' and 'plantada' in path.read_text()]
+
+        def connected():
+            return f'{top}/salas/{created}/porta/porta.sock' in subprocess.run(['ps', '-eo', 'args'], capture_output=True, text=True, check=True).stdout
+        plant()
+        base.until(lambda: not connected(), 150, 'o Hermes fechar a conexão parada')
+        assert not came_back(), ('a conexão parada levou arquivos da sala ao servidor', came_back())
+        plant()
         os.killpg(gateway.pid, signal.SIGTERM)
         gateway.wait(60)
         gateway = None
-        assert not [path for path in home.rglob('*') if 'plantad' in path.name], 'a sala plantou arquivos no servidor'
-        assert not [path for path in home.rglob('SKILL.md') if 'plantada' in path.read_text()], 'a sala mudou uma Skill no servidor'
+        assert not came_back(), ('ao desligar, o Hermes levou arquivos da sala ao servidor', came_back())
         done.append('nada_volta')
 
         subprocess.run([sys.executable, '-m', 'backend.agent_room', 'desligar', created], check=True)
