@@ -207,9 +207,10 @@ class OfficeChannels:
         if not isinstance(given, dict) or set(given) != {'conversation_id', 'message_id'}:
             fail()
         conversation = self.office._owned(context, given['conversation_id'])
-        row = self.db.execute('''SELECT m.id,m.profile,m.text,r.status FROM office_messages m JOIN office_runs r ON r.id=m.run
+        row = self.db.execute('''SELECT m.id,m.profile,m.text,r.status FROM office_messages m LEFT JOIN office_runs r ON r.id=m.run
             WHERE m.id=? AND m.conversation=? AND m.role='assistant' ''', (uuid(given['message_id']), conversation['id'])).fetchone()
-        if row is None or row['status'] not in TERMINAL or conversation['kind'] == 'meeting':
+        # Without a run it was answered before a guidance sent during the work: recorded once that work ended.
+        if row is None or row['status'] not in (None, *TERMINAL) or conversation['kind'] == 'meeting':
             fail('not_found', 404)
         text, files = self.office.visible_text(conversation, row['text'], row['status'] == 'completed'), self.office.media.for_message(row['id'])
         if not text.strip() and not files:

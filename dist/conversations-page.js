@@ -233,7 +233,7 @@ export function mountConversations(host,{listHost=null,route='',selectedProfile=
  chat.addEventListener('click',onList,{signal});pane.addEventListener('click',onList,{signal});listHost?.addEventListener('click',onList,{signal});
  let address=route,teamKnown=false,teamEmpty=false;
  let options=null;
- const layout=createLayout({onAway:()=>void actions.readAway(),onPainted:()=>options?.sync(),chat,listHost,docked,userName,onAbout:about,onList:conversationList,team:{empty:()=>teamEmpty},channels:{active:()=>channels.active(),section:options=>channels.section(options)},share:{channels:()=>channels.writable(),sent:arrive},
+ const layout=createLayout({onAway:()=>void actions.readAway(),onPainted:()=>options?.sync(),chat,listHost,docked,userName,onAbout:about,onList:conversationList,team:{empty:()=>teamEmpty},channels:{active:()=>channels.active(),section:options=>channels.section(options)},share:{channels:()=>channels.writable(),sent:arrive,tell:text=>options.tell(text)},
   // With a channel open the conversation behind it keeps reading, but only the person changes the address.
   onRoute:(id,options)=>{if(channels.active())return;address=id;onRoute(id,options);}});
  chat.addEventListener('click',layout.fold,{signal});listHost?.addEventListener('click',layout.fold,{signal});

@@ -88,10 +88,10 @@ export function mountOfficeActions(host,{profiles=[],selectedProfile='',onAction
  const beside=layout&&onWork?createWorkBeside(host,{ask:(...args)=>onAction(...args),cards:items,scope:onWork,renderText:richText,canEdit:writes,context:()=>kind+':'+(conversationId||'new'),
   onOpen:()=>{files.close();share?.close();documentFocused=false;const c=current();if(c?.result?.id)resultExpanded.delete(c.result.id);syncPanels();notifyContextChange();}}):null;
  // An answer goes from here to a channel of the team, after the person sees what everybody will read.
- const shareable=(c,m)=>!!layout?.share?.channels().length&&writes()&&m.role!=='user'&&!!m.run_id&&(!!m.text||asArray(m.attachments).length>0)&&!asArray(c.runs).some(run=>run.id===m.run_id&&(BUSY.has(run.status)||run.approval));
+ const shareable=(c,m)=>!!layout?.share?.channels().length&&writes()&&c.kind!=='meeting'&&m.role!=='user'&&(!!m.text||asArray(m.attachments).length>0)&&!asArray(c.runs).some(run=>run.id===m.run_id&&(BUSY.has(run.status)||run.approval));
  const share=layout?.share?createChannelShare(host,{ask:(...args)=>onAction(...args),channels:layout.share.channels,cards:items,renderText:richText,context:()=>kind+':'+(conversationId||'new'),
   message:wanted=>{const c=current(),m=asArray(c?.messages).find(item=>item.id===wanted);return m&&shareable(c,m)?{...m,conversation_id:c.id}:null;},agentName:m=>profileName(m.profile_id||asArray(current()?.profile_ids)[0]),
-  onOpen:()=>{files.close();beside?.close();},onSent:layout.share.sent}):null;
+  onOpen:()=>{files.close();beside?.close();},onSent:layout.share.sent,tell:layout.share.tell}):null;
  const media=createOfficeMedia(host,{onAction:(...args)=>onAction(...args),context:()=>kind+':'+(conversationId||'new'),changed:()=>syncSend(),findWork:onAction?(wanted,q)=>onAction('work_cards_find',{kind:wanted,q}):null});
  let pastMark='',pastPages=0,awayLoading=false,awayProblem=false;const pages={chat:{loaded:false,hasMore:false,cursor:null},meeting:{loaded:false,hasMore:false,cursor:null},archived:{loaded:false,hasMore:false,cursor:null}},threadDrafts=new Map();
  const profileName=profileId=>name(people.find(p=>id(p)===profileId)||{name:profileId});

@@ -17,11 +17,11 @@ const settle=async()=>{for(let i=0;i<8;i++)await new Promise(resolve=>setTimeout
 const uuid=number=>'00000000-0000-4000-8000-'+String(number).padStart(12,'0');
 const GERAL=uuid(1),VENDAS=uuid(2),PAGE=uuid(5),DAY='2026-12-20T12:00:00Z';
 const profiles=[{id:'default',name:'Steve',role:'Direção'}];
-async function open({channels=[{id:GERAL,name:'geral',unread:false},{id:VENDAS,name:'vendas',unread:false}],enabled=true,readOnly=false,text='**Três** propostas',files=[{id:'f1',name:'proposta.txt',mime_type:'text/plain',size:3}],runs=[],card=null,post=null}={}){
+async function open({channels=[{id:GERAL,name:'geral',unread:false},{id:VENDAS,name:'vendas',unread:false}],enabled=true,readOnly=false,text='**Três** propostas',files=[{id:'f1',name:'proposta.txt',mime_type:'text/plain',size:3}],runs=[],run='r1',card=null,post=null}={}){
  localStorage.clear();
  const calls=[],routes=[],menu=document.querySelector('#menu'),page=document.querySelector('#page');
  const chat=(id,said)=>({id,kind:'chat',title:'Conversa '+id,profile_ids:['default'],status:'completed',created_at:DAY,updated_at:DAY,runs,messages:[
-  {id:id+'-q',role:'user',text:'Pedido',created_at:DAY,run_id:null},{id:id+'-a',role:'assistant',profile_id:'default',run_id:'r1',text:said,attachments:files,created_at:DAY}]});
+  {id:id+'-q',role:'user',text:'Pedido',created_at:DAY,run_id:null},{id:id+'-a',role:'assistant',profile_id:'default',run_id:run,text:said,attachments:files,created_at:DAY}]});
  const rows=[chat('c1',text),chat('c2','Outra')],posts=[];
  const view=mountConversations(page,{listHost:menu,route:'c1',selectedProfile:'default',readOnly,userName:()=>'Bia',onRoute:(id,options={})=>routes.push([id,options]),onWork:()=>({}),
   onAction:async(action,payload={})=>{
@@ -96,16 +96,33 @@ test('without a channel, without permission or before the end there is nothing t
 test('a restricted page is said before sending, and one panel gives place to the other',async()=>{
  const ui=await open({text:'Veja\n'+workLink('page',PAGE),card:{kind:'page',id:PAGE,title:'Orçamento interno',path:[],restricted:true}});
  await ui.click(SEND);await settle();
- assert.equal(ui.all('.cs-notes p')[1].textContent,'"Orçamento interno" é restrita. No canal, quem não tem acesso vê apenas "Página restrita".');
+ assert.equal(ui.all('.cs-notes p')[1].textContent,'"Orçamento interno" é restrita. Quem não tem acesso não consegue abrir, mas lê tudo o que está escrito na resposta.');
  await ui.click('.cs-said [data-media-preview]');
  assert.equal(ui.one('.cs-pane'),null);assert.equal(ui.all('.oa-file-document').length,1);
  await ui.click(SEND);assert.ok(ui.one('.cs-pane'));assert.equal(ui.all('.oa-file-document').length,1);assert.ok(ui.one('.oa-hub').classList.contains('has-file-document'));
  ui.close();
 });
-test('the name of a restricted item that is in the text is not promised to stay hidden',()=>{
- const item={kind:'page',title:'Salários',written:false};
+test('what the answer says about a restricted item is not promised to stay hidden',()=>{
  assert.equal(restrictedNote([]),'');
- assert.match(restrictedNote([{...item,written:true}]),/não consegue abrir, mas lê o nome/);
- assert.match(restrictedNote([{...item,kind:'database'}]),/"Base restrita"/);
- assert.equal(restrictedNote([item,{...item,title:'Metas'}]),'"Salários" e "Metas" são restritas. No canal, quem não tem acesso vê só que os itens são restritos.');
+ assert.equal(restrictedNote([{title:'Salários'},{title:'Metas'}]),'"Salários" e "Metas" são restritas. Quem não tem acesso não consegue abrir, mas lê tudo o que está escrito na resposta.');
+});
+test('a failure is told even to whoever closed the panel or went elsewhere',async()=>{
+ for(const leave of [ui=>ui.click('[data-share="close"]'),ui=>ui.key('.cs-pane','Escape'),async ui=>{ui.view.route('c2');await settle();}]){
+  let fail;const ui=await open({post:()=>new Promise((_,reject)=>{fail=reject;})});
+  await ui.click(SEND);await ui.click('[data-share="send"]');await leave(ui);assert.equal(ui.one('.cs-pane'),null);
+  fail(Object.assign(new Error('Sem conexão.'),{status:503}));await settle();
+  assert.equal(ui.one('.cv-told').textContent,'A resposta não foi enviada para #geral. Sem conexão.');
+  ui.close();
+ }
+});
+test('a channel archived meanwhile is never changed for another',async()=>{
+ const channels=[{id:GERAL,name:'geral',unread:false},{id:VENDAS,name:'vendas',unread:false}],ui=await open({channels});
+ await ui.click(SEND);await ui.pick(VENDAS);channels.pop();
+ document.dispatchEvent(new window.Event('visibilitychange'));await settle();
+ assert.equal(ui.one('.cs-pane'),null);assert.equal(ui.one('.cv-told').textContent,'Este canal não está mais disponível. Nada foi enviado.');assert.deepEqual(ui.sent(),[]);
+ ui.close();
+});
+test('an answer given before a guidance also goes',async()=>{
+ const ui=await open({run:null});await ui.click(SEND);await ui.click('[data-share="send"]');
+ assert.equal(ui.sent()[0].body.answer.message_id,'c1-a');ui.close();
 });

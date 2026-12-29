@@ -1,7 +1,6 @@
 import {escapeHTML as esc,icon} from './ui.js';
 import {attachmentMarkup} from './office-media-ui.js';
 import {expandIcon,expandLabel,grip} from './side-panel.js';
-import {splitRef} from './work-cards.js';
 
 const KEY='doers-send-channel';
 const both=new Intl.ListFormat('pt-BR',{type:'conjunction'});
@@ -11,20 +10,19 @@ const SHARE=drawing('<path d="M12 15V4m-4 4 4-4 4 4M5 13v5a2 2 0 0 0 2 2h10a2 2 
 
 export const shareButton=id=>`<button type="button" class="cs-send" data-share-message="${esc(id)}" data-oa="share-${esc(id)}">${SHARE}<span>Enviar ao canal</span></button>`;
 
-/** What each person will and will not see of the restricted items. The name written in the text goes with the text. */
+/** What stays closed for whoever has no access. What the answer itself says about the item goes with the text. */
 export function restrictedNote(items){
  if(!items.length)return '';
- const names=both.format(items.map(item=>`"${item.title}"`)),many=items.length>1,written=items.some(item=>item.written);
- const seen=many?'só que os itens são restritos':`apenas "${items[0].kind==='database'?'Base restrita':'Página restrita'}"`;
- return `${names} ${many?'são restritas':'é restrita'}. No canal, quem não tem acesso ${written?'não consegue abrir, mas lê o nome que está no texto':'vê '+seen}.`;
+ const names=both.format(items.map(item=>`"${item.title}"`)),many=items.length>1;
+ return `${names} ${many?'são restritas':'é restrita'}. Quem não tem acesso não consegue abrir, mas lê tudo o que está escrito na resposta.`;
 }
 
 /** An answer of a private conversation, looked at once more before it goes to a channel. The server copies the answer itself. */
-export function createChannelShare(host,{ask,channels,message,agentName,cards,renderText,context,onOpen=()=>{},onSent=()=>{}}){
+export function createChannelShare(host,{ask,channels,message,agentName,cards,renderText,context,onOpen=()=>{},onSent=()=>{},tell=()=>{}}){
  let pane=null,open='',focused=false,loadedContext='',chosen='',invoker=null,busy=false,problem='',dead=false;
  const drawn=new WeakMap(),keys=new Map();
  const put=(selector,html)=>{const part=pane.querySelector(selector);if(drawn.get(part)===html)return;const active=document.activeElement,held=part.contains(active)?active.dataset?.share:'';part.innerHTML=html;drawn.set(part,html);if(held)part.querySelector(`[data-share="${held}"]`)?.focus({preventScroll:true});};
- const target=()=>channels().find(item=>item.id===chosen)||channels()[0];
+ const target=()=>channels().find(item=>item.id===chosen);
  function close(restoreFocus=false){
   if(!open)return;
   const id=open;open='';focused=false;problem='';pane?.remove();pane=null;
@@ -35,14 +33,16 @@ export function createChannelShare(host,{ask,channels,message,agentName,cards,re
   const found=new Map();
   for(const spot of pane.querySelectorAll('.cs-said :is([data-work-card],[data-work-ref])')){
    const ref=spot.dataset.workCard||spot.dataset.workRef,card=cards.get(ref);if(!card?.restricted||card.unavailable)continue;
-   found.set(ref,{kind:splitRef(ref).kind,title:card.title,written:!!found.get(ref)?.written||spot.hasAttribute('data-named')&&!spot.closest('[data-work-card]')});
+   found.set(ref,{title:card.title});
   }
   return [...found.values()];
  }
  function sync(){
   if(dead||!open)return;
   const answer=message(open),channel=target(),hub=host.querySelector('.oa-hub'),container=host.querySelector('.oa-workspace');
-  if(loadedContext!==context()||!answer||!channel){close();return;}
+  if(loadedContext!==context()||!answer){close();return;}
+  // It never changes to another channel by itself: the next click would send it to a place nobody chose.
+  if(!channel){close();if(!busy&&channels().length)tell('Este canal não está mais disponível. Nada foi enviado.');return;}
   if(!hub||!container)return;
   if(!pane){
    pane=document.createElement('section');pane.className='oa-file-document cs-pane';pane.setAttribute('aria-label','Enviar ao canal');
@@ -64,6 +64,7 @@ export function createChannelShare(host,{ask,channels,message,agentName,cards,re
   if(busy)return;
   const fresh=!open;open=id;invoker=button;problem='';loadedContext=context();
   try{chosen=localStorage.getItem(KEY)||'';}catch{/* The first channel comes chosen. */}
+  if(!target())chosen=channels()[0]?.id||'';
   if(fresh)onOpen();
   sync();if(!pane)return;
   cards.sync();
@@ -76,14 +77,18 @@ export function createChannelShare(host,{ask,channels,message,agentName,cards,re
   const channel=target(),id=open,at=loadedContext,same=channel.id+':'+id;
   // Trying again after a failure never sends it twice.
   if(!keys.has(same))keys.set(same,crypto.randomUUID());
-  busy=true;problem='';sync();let result=null;
+  busy=true;problem='';sync();let result=null,failed='';
   try{
    result=await ask('channel_post',{channel_id:channel.id,body:{answer:{conversation_id:message(id).conversation_id,message_id:id},idempotency_key:keys.get(same)}});
    keys.delete(same);try{localStorage.setItem(KEY,channel.id);}catch{/* Same as above. */}
-  }catch(error){if(open===id)problem=error?.status===404?'Esta resposta ou este canal não está mais disponível.':String(error?.message||'Não deu para enviar. Tente de novo.');}
+  }catch(error){failed=error?.status===404?'Esta resposta ou este canal não está mais disponível.':String(error?.message||'Não deu para enviar. Tente de novo.');}
   finally{busy=false;}
+  if(!result){
+   // With the panel gone, the failure is told as the success would be.
+   const seen=!dead&&open===id&&context()===at;if(seen)problem=failed;else tell(`A resposta não foi enviada para #${channel.name}. ${failed}`);
+   sync();if(seen)pane?.querySelector('[data-share="send"]')?.focus({preventScroll:true});return;
+  }
   if(dead)return;
-  if(!result){sync();if(open===id)pane?.querySelector('[data-share="send"]')?.focus({preventScroll:true});return;}
   // Whoever went elsewhere meanwhile stays there and is only told.
   const here=open===id&&context()===at;if(here)close();
   onSent(channel,result.post_id,{here});

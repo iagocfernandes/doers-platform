@@ -76,10 +76,10 @@ Canais privados ficam fora desta fila, mas precisam existir antes de alguém tra
 | --- | --- | --- |
 | O que vai | Uma resposta do agente, inteira, com os arquivos e cartões dela. O pedido e o resto da conversa não vão | A conversa continua privada |
 | Quem envia | Quem escreve em canal, e só respostas das próprias conversas. O painel diz ao servidor qual é a resposta, e o servidor a copia | O texto não pode ser trocado e atribuído ao agente |
-| Antes de enviar | Abre ao lado com o que será enviado, a escolha do canal, quem vai ver e o aviso de item restrito. Nada sai sem confirmar | É a passagem do privado para a empresa. Vale também para uma resposta que usou Gmail ou Agenda: quem decide é a pessoa |
+| Antes de enviar | Abre ao lado com o que será enviado, a escolha do canal, quem vai ver e o aviso de item restrito. Nada sai sem confirmar. Se o canal escolhido for arquivado nesse meio-tempo, o painel fecha e avisa; ele não troca de canal sozinho | É a passagem do privado para a empresa. Vale também para uma resposta que usou Gmail ou Agenda: quem decide é a pessoa |
 | Como aparece | Mensagem de quem enviou, com "Resposta de" e o nome do agente. Nenhum agente é acionado | Quem publica responde pela publicação |
 | Arquivos | O canal recebe uma cópia, que conta no espaço de quem enviou | Remover de um lado não apaga do outro |
-| Item restrito | O cartão segue a regra de sempre: "Página restrita" para quem não tem acesso. O nome escrito no meio do texto vai com o texto, e o painel avisa | O aviso não promete o que não acontece |
+| Item restrito | O cartão segue a regra de sempre: "Página restrita" para quem não tem acesso. O que a resposta diz sobre ele vai no texto, e o painel avisa antes | O aviso não promete o que não acontece |
 | Remover | Como qualquer mensagem do canal. A conversa privada não muda | |
 
 **Regras dos arquivos**

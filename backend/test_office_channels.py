@@ -441,6 +441,14 @@ class ChannelTests(unittest.TestCase):
         self.refused('channel_archived', self.share, conversation, answer['id'])
         self.assertEqual(self.office.db.execute('SELECT count(*) FROM office_channel_posts WHERE via IS NOT NULL').fetchone()[0], 0)
 
+    def test_an_answer_given_before_a_guidance_is_sent_too(self):
+        # The steering records it apart from the run, when the work ends.
+        conversation, _ = self.private()
+        early = str(uuid4())
+        self.office.db.execute('INSERT INTO office_messages VALUES(?,?,?,?,?,?,NULL)', (early, conversation, 'assistant', 'default', 'Primeira versão', 1))
+        post = self.share(conversation, early)['posts'][0]
+        self.assertEqual((post['text'], post['via_profile_id']), ('Primeira versão', 'default'))
+
     def test_sending_an_answer_again_after_a_lost_reply_repeats_nothing(self):
         conversation, answer = self.private(('proposta.txt', b'abc'))
         key = str(uuid4())
