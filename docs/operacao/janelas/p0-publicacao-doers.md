@@ -770,3 +770,17 @@ Ensaio P0 no commit exato: [52566206257](https://github.com/iagocfernandes/doers
 **Volta:** enquanto a tela não criar os formatos novos, voltar para antes desta release é seguro. Depois da publicação dos gestos (PR #189), uma versão anterior a esta recusa salvar as páginas que os usarem.
 
 **Ainda não comprovado nesta release:** o uso pelo titular na própria conta; celular físico, Safari e leitor de tela.
+
+## Trigésima terceira publicação, 29/12/2026
+
+Release `30d77b8f230b4f12f17d18eefb93ffb11cb7428c`, entre 20:14:16 e 20:15:30 UTC (17:15 em Brasília), no painel de teste da Doers. Substitui `5ac1455`. É a [versão final do Work](../../specs/espaco-de-trabalho-paridade-notion.md) (PR #190): home da empresa, barra lateral, capa e ícone próprios, lixeira, favoritos, bases com edição na célula, blocos novos, gestos, busca por texto e mudar quem vê. Nenhuma migration no Supabase; só tabelas novas no SQLite do Office.
+
+Ensaio P0 no commit exato: [52603501942](https://github.com/iagocfernandes/doers-platform/actions/runs/52603501942), aprovado. Mesclagem e publicação autorizadas pelo titular.
+
+**A troca:** concluída, sem volta automática. Dos contêineres do servidor, só o do painel de teste mudou. Conversas e modelos iguais; os três serviços ativos com o código do commit. Os 181 arquivos conferidos da tela têm o mesmo SHA-256 do commit.
+
+**Volta:** depois que alguém usar blocos novos, imagem própria ou largura de coluna, nenhuma versão anterior a esta é segura ([detalhes](../../specs/formatos-de-pagina.md#até-onde-dá-para-voltar)). Em uma versão anterior, o que está na lixeira reaparece.
+
+**Depois da troca:** o provedor desligou e religou o servidor às 21:44 e às 23:33 UTC (desligamento pedido pelo hipervisor, sem relação identificada com a release). O painel voltou sozinho na mesma versão.
+
+**Ainda não comprovado nesta release:** as telas com a conta do titular, a home real, duas pessoas reais com acessos diferentes; celular físico, Safari e leitor de tela.
