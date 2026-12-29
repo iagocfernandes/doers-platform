@@ -67,13 +67,14 @@ export function dueText(value,done=false,now=new Date()){
 /** A plain date of a database has no hour, so no time zone may move it. */
 const plainDay=value=>{const [,year,month,day]=/^(\d{4})-(\d{2})-(\d{2})/.exec(value||'')||[];return year?new Intl.DateTimeFormat('pt-BR',{timeZone:'UTC',day:'numeric',month:'short'}).format(new Date(Date.UTC(year,month-1,day))).replace(/ de /g,' ').replace('.',''):'';};
 const TONES=6;
-/** The usual situations say what they mean; the whole text must match, so "Não confirmado" is not green. Any other text keeps a colour of its own. */
+/** The usual situations say what they mean; a denial is always grey, so "Não concluído" is never green. Any other text keeps a colour of its own. */
 const KNOWN=[
- [3,/^(confirmad|concluid|finalizad|aprovad|entregue|resolvid|pag|ativ|feit)[oa]?s?$/],
+ [0,/^(nao|sem)\s/],
+ [3,/^(confirmad|concluid|finalizad|aprovad|resolvid|pag|ativ|feit)[oa]s?$|^entregues?$/],
  [2,/^(pendentes?|a confirmar|aguardando|em espera|em revisao|em analise)$/],
  [5,/^(recusad|cancelad|atrasad|bloquead|reprovad|rejeitad|vencid)[oa]s?$/],
  [1,/^(em andamento|em progresso|fazendo)$/],
- [0,/^(a fazer|nao iniciad[oa]|rascunho|arquivad[oa]s?|inativ[oa]s?)$/],
+ [0,/^(a fazer|rascunho|arquivad[oa]s?|inativ[oa]s?)$/],
 ];
 const plain=text=>String(text).normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toLowerCase();
 export const toneOf=text=>KNOWN.find(([,words])=>words.test(plain(text)))?.[0]??[...String(text)].reduce((sum,char)=>(sum*31+char.codePointAt(0))%997,7)%TONES;

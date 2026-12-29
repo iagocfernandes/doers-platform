@@ -106,7 +106,7 @@ test('the due date in words, and a card never carries markup of the item',()=>{
 test('a usual situation has the colour of its meaning, and its opposite does not share it',()=>{
  const same=(tone,...words)=>{for(const word of words)assert.equal(toneOf(word),tone,word);};
  same(3,'Confirmado','CONFIRMADA','Concluído','Concluída','Pago','Aprovados',' Entregue ','Feito');
- same(2,'Pendente','A confirmar','Em revisão');same(5,'Recusado','Atrasada','Cancelado');same(1,'Em andamento');same(0,'A fazer','Não iniciado','Inativo');
+ same(2,'Pendente','A confirmar','Em revisão');same(5,'Recusado','Atrasada','Cancelado');same(1,'Em andamento');same(0,'A fazer','Inativo','Não iniciado','Não concluído','Não aprovada','Não paga','Sem resposta');
  assert.equal(toneOf('Lisboa'),toneOf('Lisboa'));
  for(const word of ['Lisboa','','🙂',null])assert.ok(toneOf(word)>=0&&toneOf(word)<6);
 });
