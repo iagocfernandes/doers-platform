@@ -80,6 +80,7 @@ Canais privados ficam fora desta fila, mas precisam existir antes de alguém tra
 | Como aparece | Mensagem de quem enviou, com "Resposta de" e o nome do agente. Nenhum agente é acionado | Quem publica responde pela publicação |
 | Arquivos | O canal recebe uma cópia, que conta no espaço de quem enviou | Remover de um lado não apaga do outro |
 | Item restrito | O cartão segue a regra de sempre: "Página restrita" para quem não tem acesso. O que a resposta diz sobre ele vai no texto, e o painel avisa antes | O aviso não promete o que não acontece |
+| Falha | O painel só diz que não foi enviada quando o servidor recusou. Sem essa certeza, pede para conferir o canal | Uma conexão perdida pode esconder um envio que deu certo |
 | Remover | Como qualquer mensagem do canal. A conversa privada não muda | |
 
 **Regras dos arquivos**

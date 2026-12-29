@@ -40,9 +40,10 @@ export function createChannelShare(host,{ask,channels,message,agentName,cards,re
  function sync(){
   if(dead||!open)return;
   const answer=message(open),channel=target(),hub=host.querySelector('.oa-hub'),container=host.querySelector('.oa-workspace');
-  if(loadedContext!==context()||!answer){close();return;}
+  if(loadedContext!==context()){close();return;}
   // It never changes to another channel by itself: the next click would send it to a place nobody chose.
-  if(!channel){close();if(!busy&&channels().length)tell('Este canal não está mais disponível. Nada foi enviado.');return;}
+  if(!channel){close();if(!busy)tell('Este canal não está mais disponível. Nada foi enviado.');return;}
+  if(!answer){close();return;}
   if(!hub||!container)return;
   if(!pane){
    pane=document.createElement('section');pane.className='oa-file-document cs-pane';pane.setAttribute('aria-label','Enviar ao canal');
@@ -77,15 +78,21 @@ export function createChannelShare(host,{ask,channels,message,agentName,cards,re
   const channel=target(),id=open,at=loadedContext,same=channel.id+':'+id;
   // Trying again after a failure never sends it twice.
   if(!keys.has(same))keys.set(same,crypto.randomUUID());
-  busy=true;problem='';sync();let result=null,failed='';
+  busy=true;problem='';sync();let result=null,refused='';
   try{
    result=await ask('channel_post',{channel_id:channel.id,body:{answer:{conversation_id:message(id).conversation_id,message_id:id},idempotency_key:keys.get(same)}});
    keys.delete(same);try{localStorage.setItem(KEY,channel.id);}catch{/* Same as above. */}
-  }catch(error){failed=error?.status===404?'Esta resposta ou este canal não está mais disponível.':String(error?.message||'Não deu para enviar. Tente de novo.');}
+  }catch(error){
+   // Only a refusal says that nothing was sent. A lost reply, or an area left meanwhile, may have been recorded.
+   const status=error?.status||0;
+   if(status>=400&&status<500&&status!==408)refused=status===404?'Esta resposta ou este canal não está mais disponível.':String(error.message||'O pedido foi recusado.');
+  }
   finally{busy=false;}
   if(!result){
    // With the panel gone, the failure is told as the success would be.
-   const seen=!dead&&open===id&&context()===at;if(seen)problem=failed;else tell(`A resposta não foi enviada para #${channel.name}. ${failed}`);
+   const seen=!dead&&open===id&&context()===at;if(seen)problem=refused||'Não deu para confirmar o envio. Tente de novo: a resposta não vai em dobro.';
+   else if(refused)tell(`A resposta não foi enviada para #${channel.name}. ${refused}`);
+   else if(!dead)tell(`Não deu para confirmar o envio para #${channel.name}. Confira o canal antes de enviar de novo.`);
    sync();if(seen)pane?.querySelector('[data-share="send"]')?.focus({preventScroll:true});return;
   }
   if(dead)return;

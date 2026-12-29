@@ -75,7 +75,7 @@ test('the chosen channel receives only which answer it is, and opens with it in 
 test('a failure keeps the panel, says why, and trying again is the same request',async()=>{
  let failing=true;const ui=await open({post:()=>{if(failing)throw Object.assign(new Error('Sem conexão.'),{status:503});}});
  await ui.click(SEND);await ui.click('[data-share="send"]');
- assert.equal(ui.one('.cs-pane .wb-problem').textContent,'Sem conexão.');assert.equal(ui.one('.cv-told'),null);assert.equal(document.activeElement.dataset.share,'send');
+ assert.equal(ui.one('.cs-pane .wb-problem').textContent,'Não deu para confirmar o envio. Tente de novo: a resposta não vai em dobro.');assert.equal(ui.one('.cv-told'),null);assert.equal(document.activeElement.dataset.share,'send');
  failing=false;await ui.click('[data-share="send"]');
  const keys=ui.sent().map(({body})=>body.idempotency_key);assert.equal(keys.length,2);assert.equal(keys[0],keys[1]);
  ui.close();
@@ -110,18 +110,28 @@ test('a failure is told even to whoever closed the panel or went elsewhere',asyn
  for(const leave of [ui=>ui.click('[data-share="close"]'),ui=>ui.key('.cs-pane','Escape'),async ui=>{ui.view.route('c2');await settle();}]){
   let fail;const ui=await open({post:()=>new Promise((_,reject)=>{fail=reject;})});
   await ui.click(SEND);await ui.click('[data-share="send"]');await leave(ui);assert.equal(ui.one('.cs-pane'),null);
-  fail(Object.assign(new Error('Sem conexão.'),{status:503}));await settle();
-  assert.equal(ui.one('.cv-told').textContent,'A resposta não foi enviada para #geral. Sem conexão.');
+  fail(Object.assign(new Error('O canal está arquivado.'),{status:409}));await settle();
+  assert.equal(ui.one('.cv-told').textContent,'A resposta não foi enviada para #geral. O canal está arquivado.');
   ui.close();
  }
 });
-test('a channel archived meanwhile is never changed for another',async()=>{
- const channels=[{id:GERAL,name:'geral',unread:false},{id:VENDAS,name:'vendas',unread:false}],ui=await open({channels});
- await ui.click(SEND);await ui.pick(VENDAS);channels.pop();
+test('without a refusal nobody says that it was not sent',async()=>{
+ for(const [error,left] of [[Object.assign(new Error('Erro'),{status:503}),false],[new TypeError('Failed to fetch'),false],[new window.DOMException('O escritório mudou.','AbortError'),true]]){
+  let fail;const ui=await open({post:()=>new Promise((_,reject)=>{fail=reject;})});
+  await ui.click(SEND);await ui.click('[data-share="send"]');
+  if(left)ui.view.destroy();else await ui.click('[data-share="close"]');
+  fail(error);await settle();
+  assert.equal(ui.one('.cv-told')?.textContent,left?undefined:'Não deu para confirmar o envio para #geral. Confira o canal antes de enviar de novo.');
+  ui.close();
+ }
+});
+test('a channel archived meanwhile is never changed for another',async()=>{for(const only of [false,true]){
+ const channels=[...only?[]:[{id:GERAL,name:'geral',unread:false}],{id:VENDAS,name:'vendas',unread:false}],ui=await open({channels});
+ await ui.click(SEND);if(!only)await ui.pick(VENDAS);channels.pop();
  document.dispatchEvent(new window.Event('visibilitychange'));await settle();
  assert.equal(ui.one('.cs-pane'),null);assert.equal(ui.one('.cv-told').textContent,'Este canal não está mais disponível. Nada foi enviado.');assert.deepEqual(ui.sent(),[]);
  ui.close();
-});
+}});
 test('an answer given before a guidance also goes',async()=>{
  const ui=await open({run:null});await ui.click(SEND);await ui.click('[data-share="send"]');
  assert.equal(ui.sent()[0].body.answer.message_id,'c1-a');ui.close();
