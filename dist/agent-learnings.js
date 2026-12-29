@@ -1,6 +1,6 @@
 import {escapeHTML as esc} from './ui.js';
 
-const KINDS={created:'Skill criada',edited:'Skill alterada',removed:'Skill apagada',archived:'Skill arquivada',restored:'Trazido de volta',undone:'Alteração desfeita',redone:'Alteração refeita',recovered:'Skill recuperada'};
+const KINDS={created:'Skill criada',edited:'Skill alterada',removed:'Skill apagada',archived:'Skill arquivada',restored:'Trazida de volta',undone:'Alteração desfeita',redone:'Alteração refeita',recovered:'Skill recuperada'};
 const ORIGINS={conversation:'pelo agente, durante uma conversa',review:'pelo agente, na revisão depois de uma conversa',maintenance:'na manutenção automática do Hermes'};
 const REASONS={official:'É uma regra oficial da empresa. Só o dono muda, em Regras oficiais.',locked:'Esta skill está travada no Hermes.',protected:'Esta skill é protegida e não muda por aqui.',ambiguous:'Existe mais de uma versão desta skill, ou o nome dela difere da pasta. Arquivar ou trazer de volta por aqui poderia pegar a versão errada.',newer:'O agente apagou uma versão mais nova do que a arquivada. Recupere essa.',changed:'Os arquivos mudaram depois deste registro. Desfazer agora poderia apagar um trabalho mais novo.'};
 const ACTIONS={

@@ -30,7 +30,7 @@ Em 29/12/2026 o titular decidiu usar nomes em inglês nas áreas do painel. Só 
 - Work, Agents, Office e Skills foram escolhidos pelo titular. Os demais são recomendação, apresentada a ele sem objeção.
 - "Processo" vira "skill" também nas frases, porque é o nome que o Hermes usa.
 - Home fica com o ícone da casa. Office ganha o de um prédio.
-- Os registros anteriores a esta data mantêm os nomes antigos. A ferramenta do agente continua se chamando `doers_espaco_de_trabalho`, e o agente entende os dois nomes.
+- Os registros anteriores a esta data mantêm os nomes antigos. A ferramenta do agente continua se chamando `doers_espaco_de_trabalho`, e as instruções ao agente citam os dois nomes. As mensagens do plugin ainda dizem "Integrações" até a próxima atualização dele.
 
 ## Ordem das entregas
 
