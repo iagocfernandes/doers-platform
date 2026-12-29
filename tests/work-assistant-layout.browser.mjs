@@ -42,10 +42,12 @@ try {
    else if(path.includes('/office/conversations'))result={enabled:true,capabilities:{chat:true},conversations:[]};
    else if(path.endsWith('/office'))result={organization_id:org,agent_id:agent,profiles:[profile],observed_at:new Date().toISOString(),source:'fixture',connection:{status:'connected'}};
    else if(path.endsWith('/provider'))result={enabled:false,profile_id:'default'};
-   else throw new Error('Unhandled fixture request: '+path);
+   else if(/\/workspace-(pages|databases)$/.test(path))result={items:[],databases:[],views:[]};
+   else if(path.includes('/integrations/'))result={enabled:false,connected:false};
+  else throw new Error('Unhandled fixture request: '+path);
    await route.fulfill({contentType:'application/json',body:JSON.stringify(result)});
   });
-  await page.goto((process.env.DOERS_FIXTURE_BASE_URL||'http://127.0.0.1:8879')+'/dist/index.html#work');
+  await page.goto((process.env.DOERS_FIXTURE_BASE_URL||'http://127.0.0.1:8879')+'/dist/index.html#work/tasks');
   await page.locator('.wk-toolbar [data-action="new"]').waitFor({timeout:10000}).catch(async error=>{console.error(JSON.stringify({errors,text:(await page.locator('body').innerText()).slice(0,1500)}));throw error;});
   await page.locator('[data-quick-view="review"]').click();assert.equal(await page.locator('.wk-title').count(),1);assert.equal(await page.locator('[data-quick-view="review"]').getAttribute('aria-pressed'),'true');
   await page.locator('[data-quick-view="mine"]').click();assert.equal(await page.locator('.wk-title').count(),0);
