@@ -362,6 +362,12 @@ export function mountTaskEditor(host, { document = null, description = '', readO
     },
     openLinkedViewPicker: () => openLinkedViewPicker(),
     openWorkspacePagePicker: () => openWorkspacePagePicker(),
+    /** The link goes to the end of the page, before the empty line that closes it, wherever the cursor was. */
+    openWorkspacePagePickerAtEnd: () => {
+      const {doc} = editor.state, last = doc.lastChild;
+      const blank = last?.type.name === 'paragraph' && !last.content.size && doc.childCount > 1;
+      return openWorkspacePagePicker({at: doc.content.size - (blank ? last.nodeSize : 0)});
+    },
     getJSON: () => editor.getJSON(),
     getText: () => editor.getText({ blockSeparator: '\n' }),
     destroy: () => { destroyed=true; pendingInsert=null; host.ownerDocument.removeEventListener('pointerdown', onDocumentPointerDown); blockTools.destroy(); editor.destroy(); container.remove(); },

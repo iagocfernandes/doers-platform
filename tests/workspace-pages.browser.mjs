@@ -80,7 +80,7 @@ try {
   await title.press('Enter');
   assert.equal(await editor.evaluate(node => node === document.activeElement), true);
   await editor.fill('Revise as entregas de cada canal.');
-  await workspace.getByRole('status').filter({hasText: /^Salvo$/}).waitFor();
+  await workspace.getByRole('status').filter({hasText: /^Editado agora$/}).waitFor();
   await editor.press('End');
   await editor.press('Enter');
   await editor.pressSequentially('/visualização');
@@ -143,14 +143,13 @@ try {
   assert.equal(await workspace.getByRole('heading', {name: 'Sequência editorial', exact: true})
     .evaluate(heading => heading === document.activeElement), true);
   await title.fill('Sequência editorial · revisada');
-  await workspace.getByRole('status').filter({hasText: /^Salvo$/}).waitFor();
+  await workspace.getByRole('status').filter({hasText: /^Editado agora$/}).waitFor();
   assert.match(await breadcrumb.innerText(), /Lançamento/);
 
   await workspace.getByLabel('Ações da página', {exact: true}).click();
-  await button('Mover página', workspace).click();
-  const move = form('Mover página');
-  await move.getByRole('combobox', {name: 'Mover para', exact: true}).selectOption({label: 'Áreas / Marketing'});
-  await button('Mover página', move).click();
+  const actions = form('Ações de Sequência editorial · revisada');
+  await actions.getByRole('option', {name: 'Mover para', exact: true}).click();
+  await form('Mover Sequência editorial · revisada').getByRole('option', {name: 'Marketing Áreas'}).click();
   await page.waitForFunction(() =>
     document.querySelector('nav[aria-label="Caminho da página"]')?.textContent.includes('Marketing'));
   await button('Marketing', breadcrumb).click();
@@ -231,7 +230,7 @@ try {
   await button('Publicação de catálogo', manuals).click();
   await checkTitle('Publicação de catálogo');
   await title.fill('Publicação revisada');
-  await workspace.getByRole('status').filter({hasText: /^Salvo$/}).waitFor();
+  await workspace.getByRole('status').filter({hasText: /^Editado agora$/}).waitFor();
   await page.goBack();
   await checkTitle('Checklist de publicação');
   await button('Publicação revisada', manuals).waitFor();

@@ -15,13 +15,17 @@ from backend.operations import BrokerError
 MAX_PAGES = 500
 MAX_PARENT_DEPTH = 8
 CHANGE_FIELDS = {'title', 'parent_id', 'document', 'appearance', 'database_source_id'}
+# Our own gallery, drawn by the panel (dist/workspace-appearance.js).
+COVERS = {'mar', 'areia', 'noite', 'mata', 'ceu', 'uva', 'cinza', 'sol'}
 
 
 def appearance(value):
-    if not isinstance(value, dict) or set(value) - {'emoji', 'notion_icon', 'notion_cover'}:
+    if not isinstance(value, dict) or set(value) - {'emoji', 'cover', 'notion_icon', 'notion_cover'}:
         raise BrokerError('invalid_change', 400)
     if 'emoji' in value and ('notion_icon' in value or not isinstance(value['emoji'], str)
                              or not 1 <= len(value['emoji']) <= 16 or any(not char.isprintable() and char != '\u200d' for char in value['emoji'])):
+        raise BrokerError('invalid_change', 400)
+    if 'cover' in value and ('notion_cover' in value or not isinstance(value['cover'], str) or value['cover'] not in COVERS):
         raise BrokerError('invalid_change', 400)
     for key, pattern in [('notion_icon', r'[a-z0-9-]{1,80}_[a-z]{1,16}'),
                          ('notion_cover', r'[a-zA-Z0-9_-]{1,120}\.(?:jpg|jpeg|png|webp)')]:

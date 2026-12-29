@@ -64,10 +64,14 @@ try {
     if (await root.count()) await root.click();
     else await workspace.getByRole('button', {name: 'Operações', exact: true}).first().click();
     await editor.getByText('Tabela', {exact: true}).waitFor();
-    await topbar.waitFor();
-    await sidebar.waitFor();
+    // The page has the only top bar. Beside it the sidebar stays; on a phone it waits to be called.
+    await topbar.waitFor({state: 'hidden'});
     const open = workspace.getByRole('button', {name: 'Abrir navegação', exact: true});
-    await open.waitFor({state: 'hidden'});
+    const ordinary = async () => {
+      await sidebar.waitFor({state: width > 760 ? 'visible' : 'hidden'});
+      await open.waitFor({state: width > 760 ? 'hidden' : 'visible'});
+    };
+    await ordinary();
     await editor.getByRole('link', {name: 'Processos', exact: true}).click();
 
     await open.waitFor();
@@ -90,12 +94,7 @@ try {
     await sidebar.waitFor();
     if (width > 760) await doers.waitFor();
     else {
-      const globalMenu = page.locator('#mobile-menu');
-      await globalMenu.click();
-      await doers.waitFor();
-      await page.keyboard.press('Escape');
-      await doers.waitFor({state: 'hidden'});
-      assert(await focused(globalMenu));
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
       await close.focus();
     }
     await page.keyboard.press('Escape');
@@ -105,11 +104,18 @@ try {
 
     await workspace.getByRole('navigation', {name: 'Caminho da página'})
       .getByRole('button', {name: 'Operações', exact: true}).click();
-    await topbar.waitFor();
-    await sidebar.waitFor();
-    await open.waitFor({state: 'hidden'});
+    await ordinary();
+    if (width === 390) {
+      const globalMenu = page.locator('#mobile-menu');
+      await globalMenu.click();
+      await doers.waitFor();
+      await page.keyboard.press('Escape');
+      await doers.waitFor({state: 'hidden'});
+      assert(await focused(globalMenu));
+    }
     if (width === 1440) {
-      await sidebar.getByRole('button', {name: 'Nova página', exact: true}).click();
+      await sidebar.getByText('Bases de dados', {exact: true}).hover();
+      await sidebar.getByRole('button', {name: 'Nova página a partir de uma base', exact: true}).click();
       const form = workspace.getByRole('dialog', {name: 'Nova página', exact: true});
       await form.getByLabel('Conteúdo inicial').selectOption({label: 'Tabela'});
       assert.equal(await form.getByLabel('Título', {exact: true}).inputValue(), 'Processos');
