@@ -107,9 +107,12 @@ def disk(room, megabytes, units):
     if not file.exists():
         with open(new, 'wb') as stream:
             os.fchmod(stream.fileno(), 0o600)
+            stream.truncate(megabytes * 1024 * 1024)
+        # Sem estas opções, o Linux termina de formatar depois de montar e devolve ao servidor parte do espaço reservado.
+        run('mkfs.ext4', '-q', '-F', '-m', '0', '-E', 'nodiscard,lazy_itable_init=0,lazy_journal_init=0', new)
+        with open(new, 'r+b') as stream:  # Reserva só o que falta; o que já foi gravado fica como está.
             os.posix_fallocate(stream.fileno(), 0, megabytes * 1024 * 1024)
-        # Sem nodiscard, formatar devolve ao servidor o espaço que acabou de ser reservado.
-        run('mkfs.ext4', '-q', '-F', '-m', '0', '-E', 'nodiscard', new)
+            os.fsync(stream.fileno())
         if new.stat().st_blocks * 512 < megabytes * 1024 * 1024:
             raise SystemExit('O servidor não reservou o disco da sala.')
         new.rename(file)

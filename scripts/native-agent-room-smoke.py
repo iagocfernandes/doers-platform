@@ -294,7 +294,8 @@ except OSError:
             found = use(created, 'terminal', command=f'for i in $(seq 20); do head -c 90M /dev/zero > {place}/cheio$i || break; done')
             subprocess.run(['docker', 'exec', 'doers-sala-' + created, 'sh', '-c', f'rm -f {place}/cheio*'], check=True)
             assert 'No space left' in found, found
-        assert image.stat().st_blocks == reserved, (reserved, image.stat().st_blocks)
+        # Encher e apagar não devolve a reserva; a folga de 1 MB é para o próprio sistema de arquivos.
+        assert image.stat().st_blocks >= reserved - 2048, (reserved, image.stat().st_blocks)
         used = free - shutil.disk_usage('/srv').free
         assert used < 100_000_000, f'encher a sala ocupou {used} bytes do servidor'
         folder.rmdir()
