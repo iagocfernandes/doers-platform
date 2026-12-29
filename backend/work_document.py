@@ -139,11 +139,11 @@ def link_of(node):
     return next((mark['attrs']['href'] for mark in node.get('marks', []) if mark['type'] == 'link'), None)
 
 
-def line_text(nodes):
+def line_text(nodes, addresses=True):
     """The words of one line. The address of a link comes after its words, unless they already are the address."""
     found, words, address = [], '', None
     for node in [*nodes, {}]:
-        href = link_of(node)
+        href = link_of(node) if addresses else None
         if href != address:
             found.append(f'{words} ({address})' if address and words not in (address, address.removeprefix('mailto:')) else words)
             words, address = '', href
@@ -151,7 +151,8 @@ def line_text(nodes):
     return ''.join(found) + words
 
 
-def plain_text(value):
+def plain_text(value, addresses=True):
+    """What a page says. Without `addresses` for what leaves the panel: a link may carry a key."""
     if not value:
         return ''
     def render(node):
@@ -159,7 +160,7 @@ def plain_text(value):
         if node['type'] == 'workspacePageLink': return '[Página vinculada]'
         if node['type'] == 'fileAttachment': return '[PDF anexado à tarefa]'
         children = node.get('content', [])
-        if node['type'] in ('paragraph', 'heading'): return line_text(children)
+        if node['type'] in ('paragraph', 'heading'): return line_text(children, addresses)
         separator = ' | ' if node['type'] == 'tableRow' else '\n'
         result = separator.join(render(child) for child in children)
         if node['type'] == 'taskItem':

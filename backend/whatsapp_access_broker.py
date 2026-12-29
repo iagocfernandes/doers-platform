@@ -1100,7 +1100,7 @@ class AccessController:
         try:
             # Render only the selected task's text. Attachment IDs, URL attrs,
             # private conversation links and surrounding catalogs never cross.
-            result['briefing'] = plain_text(item.get('document'))[:8000]
+            result['briefing'] = plain_text(item.get('document'), addresses=False)[:8000]
             result['expected_delivery'] = text(item.get('expected_delivery') or '', 8000)
         except Exception:
             raise BrokerError('policy_resources_unavailable', 503) from None
