@@ -14,7 +14,21 @@ Um texto tem uma cor só: do texto (`red`) ou do fundo (`red_background`). As co
 
 ## No bloco
 
-`attrs.color`, com os mesmos valores, em parágrafo, título, citação, item de lista, tarefa e lista recolhível. Bloco sem cor não guarda o atributo.
+`attrs.color`, com os mesmos valores, em parágrafo, título, citação, item de lista, tarefa, lista recolhível e destaque. Bloco sem cor não guarda o atributo.
+
+## Blocos só das páginas
+
+| Bloco | Tipo guardado | O que guarda |
+| --- | --- | --- |
+| Título 4 | `heading` | `level: 4` |
+| Destaque | `workspaceCallout` | `emoji` e `color`; dentro dele, blocos, a começar por um parágrafo |
+| Código | `codeBlock` | `language`; dentro dele, só texto sem formato |
+| Imagem | `workspaceImage` | `attachmentId` de um anexo da própria página, `width` de 10 a 100 (% da página); o texto é a legenda |
+| Marcador de site | `workspaceBookmark` | `url` com `http` ou `https`, e `title`. O painel não busca nada no endereço |
+| Sumário | `workspaceToc` | Nada: a tela o monta com os títulos da página |
+| Colunas | `workspaceColumns` com 2 a 5 `workspaceColumn` | `width` de cada uma. Só no nível de cima da página: não há coluna dentro de coluna nem de lista |
+
+O agente cria os mesmos blocos com Markdown: `####` é título 4, três crases abrem código, `> [!note]` ou uma citação que começa com emoji é destaque, `[toc]` é sumário.
 
 ## Endereço de um link
 
@@ -22,11 +36,13 @@ Só `https`, `http`, `mailto` ou um item do próprio painel: `#work/pages/<id>`,
 
 Quem lê a página como texto (agentes, busca, execuções) recebe o endereço depois das palavras: `plano (https://…)`. O resumo de tarefa que vai para o WhatsApp fica sem ele, porque um endereço pode carregar uma chave.
 
-## Duas publicações
+## Até onde dá para voltar
 
-1. **Ler.** Servidor e tela aceitam e mostram os formatos, mas nada os cria.
-2. **Criar.** Os gestos das páginas e o Markdown dos agentes passam a usá-los.
+| O que já foi usado | Versão mais antiga segura |
+| --- | --- |
+| Links, sublinhado e cores | `5ac1455` (32ª publicação), a primeira que os lê |
+| Blocos só das páginas, imagem própria de capa ou ícone, largura de coluna em uma base | A que publicou este contrato |
 
-Voltar da segunda para a primeira é seguro. Voltar para antes da primeira não é, depois que alguém usou os formatos: a versão antiga recusa salvar a página ou perde o formato ao editar.
+Uma versão mais antiga recusa salvar a página ou perde o formato ao editar.
 
-Tarefas mostram e preservam os formatos, mas não têm como criá-los pela tela.
+Tarefas mostram e preservam os formatos de texto, mas não têm como criá-los pela tela. Os blocos só das páginas não entram em tarefas.

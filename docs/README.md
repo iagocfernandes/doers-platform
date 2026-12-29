@@ -58,8 +58,10 @@ Para entender o repositório como um todo, comece pelo [README](../README.md) (m
 - [organization-work-sharing.md](specs/organization-work-sharing.md): Trabalho compartilhado pela organização.
 - [organization-logo.md](specs/organization-logo.md): foto da organização.
 - [task-page-blocks.md](specs/task-page-blocks.md): contrato da página nativa de tarefa.
-- [formatos-de-pagina.md](specs/formatos-de-pagina.md): links, sublinhado e cores aceitos em páginas e tarefas.
+- [formatos-de-pagina.md](specs/formatos-de-pagina.md): links, sublinhado e cores aceitos em páginas e tarefas, e os blocos das páginas.
 - [gestos-das-paginas.md](specs/gestos-das-paginas.md): alça, arrastar, menus, atalhos e blocos que mudam de página no Work.
+- [espaco-de-trabalho-paridade-notion.md](specs/espaco-de-trabalho-paridade-notion.md): plano, medidas e escopo da versão final do Work.
+- [organizacao-do-work.md](specs/organizacao-do-work.md): home, favoritos, lixeira, busca e quem vê.
 - [task-page-clean-layout.md](specs/task-page-clean-layout.md): layout da página de tarefa.
 - [task-autosave.md](specs/task-autosave.md): salvamento automático de tarefas.
 - [task-deliveries-review.md](specs/task-deliveries-review.md): entregas e revisão dentro da tarefa.

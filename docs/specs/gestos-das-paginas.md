@@ -11,6 +11,7 @@ Como se escreve em uma página do Work. Vale para a página inteira e para a que
 | `src/workspace-gestures.js` | Teclas, menu do bloco e os itens de `/` |
 | `src/workspace-handle.js` | Alça, `+` e arrastar |
 | `src/workspace-writing.js` | Menu de `/` enquanto se digita, barra do texto selecionado e links |
+| `src/workspace-blocks.js` | Destaque, código, imagem, marcador, sumário e colunas |
 | `dist/workspace-menu.js` | Os menus flutuantes, com submenu e busca |
 | `dist/workspace-pages.js` (`blockWays`) | O que depende das outras páginas: destinos, criar página, mover bloco |
 
@@ -30,6 +31,14 @@ Como se escreve em uma página do Work. Vale para a página inteira e para a que
 | Tab e ⇧Tab | Muda o nível |
 | Esc | Escolhe o bloco. Depois: setas andam, Enter edita, Delete apaga |
 
+## Colunas e imagens
+
+- **Criar colunas:** `/` e "2 colunas" a "5 colunas"; ou soltar um bloco na beira direita ou esquerda de outro, onde aparece uma linha em pé. Pelo teclado, o menu do bloco tem "Pôr ao lado do de cima", "Levar à coluna da esquerda" e "Levar à coluna da direita".
+- **Largura:** arrastar a divisa entre duas colunas, ou setas com ela em foco.
+- Coluna que fica vazia some, e a última que sobra vira página comum. No celular e ao lado da conversa, as colunas viram pilha.
+- **Imagem:** `/` e "Imagem", colar ou soltar o arquivo na página. As alças dos lados mudam a largura; dois cliques abrem a imagem inteira.
+- **Código:** três crases ou `/`. Dentro dele não há menu `/` nem barra de formato, e Tab recua.
+
 ## Bloco para outra página
 
 `PATCH …/workspace-pages/{id}` aceita `transfer`, sempre com `document`, que já é a página sem o bloco:
@@ -39,7 +48,7 @@ Como se escreve em uma página do Work. Vale para a página inteira e para a que
 
 As duas páginas mudam na mesma transação, ou nenhuma muda. A pessoa precisa poder editar as duas, e valem as regras de acesso de cada uma. A tela só tira o bloco depois da resposta, e "Desfazer" usa a volta.
 
-Limites: bloco com arquivo ainda não muda de página, porque o arquivo pertence à página de origem; registro de uma base não envia blocos.
+Limites: bloco com arquivo ou imagem ainda não muda de página, porque o arquivo pertence à página de origem; registro de uma base não envia blocos.
 
 ## Endereço de um bloco
 
