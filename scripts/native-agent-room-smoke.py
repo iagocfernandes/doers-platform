@@ -334,9 +334,15 @@ except OSError:
                 with contextlib.suppress(FileNotFoundError):  # o Hermes apaga o pacote enquanto olhamos
                     peak = max(peak, path.stat().st_size)
             time.sleep(.05)
-        time.sleep(20)  # O Hermes tenta baixar até três vezes.
+        # Cada conversa parada fecha por sua vez e tenta até três downloads, com pausas de até 4 segundos.
+        packages, quiet = (lambda: list((top / 'tmp').glob('hermes-sync-back-*'))), time.monotonic()
+        limit = quiet + 180
+        while time.monotonic() - quiet < 15 and time.monotonic() < limit:
+            if packages() or connected():
+                quiet = time.monotonic()
+            time.sleep(.1)
         assert 200_000_000 < peak <= 256 * 1024 * 1024, ('volume baixado', peak)
-        assert not list((top / 'tmp').glob('hermes-sync-back-*')), 'o pacote ficou no servidor'
+        assert not packages() and not connected(), ('o pacote ficou no servidor', packages())
         use(created, 'terminal', command='rm -rf ~/.hermes/cache/x && id -u')
         done.append('volume')
 
