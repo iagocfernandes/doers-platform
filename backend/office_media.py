@@ -15,6 +15,7 @@ from pathlib import Path
 from itertools import islice
 from uuid import UUID, uuid4
 
+from backend.agent_profiles import PANEL_AGENT
 from backend.operations import BrokerError
 
 CHUNK_SIZE = 8192  # Fits the private broker's 16 KiB request envelope after base64.
@@ -34,6 +35,14 @@ TYPES = {
 }
 
 MEDIA = re.compile(r'''MEDIA:\s*(?:"([^"\n]*)"|'([^'\n]*)'|([^\s<>]+))''')
+ROOMS = 'salas'  # Inside the media folder, one folder for each agent with a work room.
+ROOM_INSTRUCTIONS = (
+    'Seu terminal, seus arquivos e seu código rodam na sua própria sala de trabalho, sem internet e sem instalar programas. '
+    'Ela já tem LibreOffice (converta com soffice --headless --convert-to pdf), Python com python-pptx, python-docx, openpyxl, '
+    'reportlab, matplotlib, Pillow, pypdf e weasyprint, e pdftoppm para ver como as páginas ficaram. '
+    'Fora do diretório de entrega, o que você salvar pode ser apagado a qualquer momento. '
+    'Nesta sala não há voz nem transcrição de áudio: se pedirem, diga isso.'
+)
 
 
 def identifier(value):
@@ -352,9 +361,9 @@ class OfficeMedia:
 
     def drop_copies(self, copies):
         """Only the very same content is taken away: a routine may have written a newer file under that name."""
-        for folder, box, name, digest in copies:
+        for place, box, name, digest in ((place, *rest) for folder, *rest in copies for place in self.folders(folder)):
             with suppress(OSError):
-                directory = self._directory_fd(self.root / folder / box)
+                directory = self._directory_fd(place / box)
                 try:
                     descriptor = os.open(name, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0), dir_fd=directory)
                     with os.fdopen(descriptor, 'rb') as stream:
@@ -382,15 +391,39 @@ class OfficeMedia:
             os.close(descriptor)
             raise
 
-    def run_directories(self, run_id):
+    def room(self, profile):
+        """The folder an agent's work room shares with the panel, or None when it has no room.
+
+        Only the server creates it (deploy/ops/sala-do-agente.py). The room sees this folder and nothing else of the office.
+        """
+        if self.root is None or not isinstance(profile, str) or not PANEL_AGENT.fullmatch(profile):
+            return None
+        room = self.root / ROOMS / profile
+        return room if (room / '.ativa').is_file() and not room.is_symlink() and not room.parent.is_symlink() else None
+
+    def text_only(self, profiles):
+        """Agents created by the panel that have no room: they cannot open or create files."""
+        return sorted(p for p in profiles if PANEL_AGENT.fullmatch(p) and self.room(p) is None)
+
+    def folders(self, run_id):
+        """Every place where this run or routine may have left working copies."""
+        identifier(run_id)
+        rooms = self.root / ROOMS
+        found = [self.root / run_id]
+        if rooms.is_dir() and not rooms.is_symlink():
+            found += [room / run_id for room in sorted(rooms.iterdir()) if room.is_dir() and not room.is_symlink()]
+        return [folder for folder in found if folder.is_dir() and not folder.is_symlink()]
+
+    def run_directories(self, run_id, profile=None):
         """Open each generated path component without following symbolic links."""
         identifier(run_id)
         if self.root is None:
             raise BrokerError('native_office_unavailable', 503)
+        root = self.room(profile) or self.root
         flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, 'O_NOFOLLOW', 0)
         root_fd = run_fd = None
         try:
-            root_fd = os.open(self.root, flags)
+            root_fd = self._directory_fd(root)
             try:
                 os.mkdir(run_id, 0o770, dir_fd=root_fd)
             except FileExistsError:
@@ -414,7 +447,7 @@ class OfficeMedia:
                 os.close(run_fd)
             if root_fd is not None:
                 os.close(root_fd)
-        return self.root / run_id / 'inbox', self.root / run_id / 'outbox'
+        return root / run_id / 'inbox', root / run_id / 'outbox'
 
     def _write_input(self, path, data):
         directory = self._directory_fd(path.parent)
@@ -448,7 +481,9 @@ class OfficeMedia:
 
     def native_input(self, run, shared=None):
         """What goes with the request. `shared` are the files of a channel topic, already chosen by the channel."""
-        inbox, outbox = self.run_directories(run['id'])
+        inbox, outbox = self.run_directories(run['id'], run['profile'])
+        # The voice helpers live on the server, out of reach of a room.
+        room = self.room(run['profile']) is not None
         rows = self.db.execute("SELECT * FROM office_media WHERE message=? AND direction='incoming' ORDER BY created,id", (run['round'],)).fetchall()
         # Reviews receive only the previous task delivery's allowlisted artifacts,
         # never the private source conversation or its incoming attachments.
@@ -479,7 +514,9 @@ class OfficeMedia:
             f'Chegam até {MAX_ATTACHMENTS} arquivos por resposta, somando no máximo {MAX_FILE_SIZE // 1048576} MB, nestes formatos: '
             + ', '.join(sorted(e[1:] for e in TYPES)) + '. Para outro formato, entregue uma versão em um destes.'
         )
-        if self.audio_python and self.audio_helper:
+        if room:
+            instructions += ' ' + ROOM_INSTRUCTIONS
+        elif self.audio_python and self.audio_helper:
             helper = ' '.join(shlex.quote(p) for p in (self.audio_python, self.audio_helper, '--profile', run['profile'], '--media-root', str(self.root)))
             speak_provider = ' --provider edge' if self.audio_tts_provider == 'edge' else ''
             provider_description = ('o provedor Edge autorizado para voz no Office' if self.audio_tts_provider == 'edge' else
@@ -511,7 +548,7 @@ class OfficeMedia:
                      'tools.voice_mode.transcribe_recording(file_path) usando seu terminal Python nativo; '
                      'essa função chama tools.transcription_tools.transcribe_audio e usa o provedor configurado no Hermes. '
                      'Se a transcrição falhar, informe a falha sem inventar o conteúdo. Responda ao conteúdo do áudio e ao pedido do usuário.')
-        if files and self.audio_python and self.audio_helper:
+        if files and self.audio_python and self.audio_helper and not room:
             text += ('\nPrefira este helper para transcrever o áudio. Execute pelo terminal este helper nativo e use o transcript do JSON retornado: ' + helper +
                      ' transcribe <path exato do áudio listado>. Se success=false, informe a falha real. Não instale dependências nem altere configurações.')
         content = [{'type': 'text', 'text': text}] + images
@@ -529,7 +566,7 @@ class OfficeMedia:
         return text.strip()
 
     def capture_outputs(self, run, message, output=''):
-        _, outbox = self.run_directories(run['id'])
+        _, outbox = self.run_directories(run['id'], run['profile'])
         context = self.db.execute('SELECT organization,agent,actor,kind FROM office_conversations WHERE id=?', (run['conversation'],)).fetchone()
         if context is None:
             return
@@ -540,7 +577,7 @@ class OfficeMedia:
         """Every run of a routine delivers in the same folder, so only what this one names is its delivery."""
         names = self.named(output)
         try:
-            _, outbox = self.run_directories(routine['id'])
+            _, outbox = self.run_directories(routine['id'], routine['profile'])
         except BrokerError:  # The report is still read, and says that its files are not there.
             self._refuse(message, [(name, 'unreadable') for name in names])
             return

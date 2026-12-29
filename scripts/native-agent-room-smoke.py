@@ -1,0 +1,337 @@
+"""Prova da sala de trabalho de um agente, com Hermes e Docker reais e modelo falso.
+
+Monta a sala com o mesmo script do servidor, liga um agente de teste a ela e tenta fugir com cada
+ferramenta que ele recebeu: ler e gravar fora, alcançar a rede, esgotar a máquina, trocar pastas por
+links e plantar arquivos no servidor. Depois confere a entrega de ponta a ponta pelo Office e o que
+acontece quando a sala cai. Precisa de Docker e de sudo sem senha: rode só em máquina descartável.
+
+    PYTHONPATH="$PWD:$HERMES" "$HERMES/.venv/bin/python" scripts/native-agent-room-smoke.py "$HERMES"
+"""
+import getpass
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from uuid import uuid4
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / 'deploy/ops/sala-do-agente.py'
+ENDED = ('completed', 'failed', 'cancelled', 'interrupted')
+MAKE = '''
+from pathlib import Path
+import subprocess
+from docx import Document
+from openpyxl import Workbook
+from pptx import Presentation
+out = Path(%r)
+deck = Presentation()
+for title in ('Doers', 'Proposta', 'Próximos passos'):
+    slide = deck.slides.add_slide(deck.slide_layouts[1])
+    slide.shapes.title.text = title
+    slide.placeholders[1].text = 'Texto fictício com acentuação'
+deck.save(out / 'apresentacao.pptx')
+subprocess.run(['soffice', '--headless', '--convert-to', 'pdf', '--outdir', str(out), str(out / 'apresentacao.pptx')], check=True, stdout=subprocess.DEVNULL)
+text = Document(); text.add_paragraph('Olá'); text.save(out / 'texto.docx')
+book = Workbook(); book.active['A1'] = 'Olá'; book.save(out / 'planilha.xlsx')
+(out / 'rascunhos').mkdir()
+(out / 'rascunhos' / 'nota.txt').write_text('rascunho')
+pages = subprocess.run(['pdfinfo', str(out / 'apresentacao.pdf')], check=True, capture_output=True, text=True).stdout
+print('paginas', [line.split()[1] for line in pages.splitlines() if line.startswith('Pages')])
+'''
+
+
+def helpers():
+    spec = importlib.util.spec_from_file_location('gateway_smoke', ROOT / 'scripts/native-office-gateway-smoke.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+base = helpers()
+
+
+class Model(base.Model):
+    """Usa a ferramenta pedida em USE:{...} e devolve o que ela respondeu; ENTREGUE cria os arquivos no lugar indicado."""
+    tools = set()
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        messages = body.get('messages') or []
+        content = next((m.get('content') for m in reversed(messages) if m.get('role') == 'user'), '')
+        text = content if isinstance(content, str) else ' '.join(part.get('text', '') for part in content or [])
+        Model.tools |= {tool['function']['name'] for tool in body.get('tools') or []}
+        call, answer = None, 'Resposta de teste.'
+        # Chamadas auxiliares do Hermes, como a do título, chegam sem ferramentas.
+        if body.get('tools') and (found := re.search(r'USE:(\{.*\})', text, re.S)):
+            call = json.JSONDecoder().raw_decode(found[1])[0]
+        elif body.get('tools') and 'ENTREGUE' in text:
+            outbox = re.search(r'exclusivamente neste diretório: (\S+?)\. ', json.dumps(messages, ensure_ascii=False))[1]
+            call = {'name': 'execute_code', 'arguments': {'code': MAKE % outbox}}
+            answer = '\n'.join(['Pronto.', *(f'MEDIA:{outbox}/{name}' for name in ('apresentacao.pptx', 'apresentacao.pdf', 'texto.docx', 'planilha.xlsx'))])
+        message, finish = {'role': 'assistant', 'content': answer}, 'stop'
+        if call and messages[-1].get('role') == 'tool':
+            if 'ENTREGUE' not in text:
+                message['content'] = 'RESULTADO ' + str(messages[-1].get('content'))
+            elif 'paginas' not in str(messages[-1].get('content')):
+                message['content'] = 'FALHOU ' + str(messages[-1].get('content'))
+        elif call:
+            message = {'role': 'assistant', 'content': None, 'tool_calls': [{'index': 0, 'id': 'call_' + secrets.token_hex(8), 'type': 'function',
+                       'function': {'name': call['name'], 'arguments': json.dumps(call['arguments'])}}]}
+            finish = 'tool_calls'
+        head = {'id': 'chatcmpl-ficticio', 'created': 1, 'model': 'modelo-ficticio', 'usage': {'prompt_tokens': 10, 'completion_tokens': 5, 'total_tokens': 15}}
+        try:
+            if not body.get('stream'):
+                return self._json(head | {'object': 'chat.completion', 'choices': [{'index': 0, 'message': message, 'finish_reason': finish}]})
+            chunks = [{'index': 0, 'delta': message, 'finish_reason': None}, {'index': 0, 'delta': {}, 'finish_reason': finish}]
+            raw = (''.join('data: ' + json.dumps(head | {'object': 'chat.completion.chunk', 'choices': [c]}) + '\n\n' for c in chunks) + 'data: [DONE]\n\n').encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.send_header('Content-Length', str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+        except OSError:
+            pass
+
+
+def sudo(*command):
+    return subprocess.run(['sudo', '-n', *map(str, command)], check=True, capture_output=True, text=True).stdout
+
+
+def main():
+    source, me = Path(sys.argv[1]).resolve(), getpass.getuser()
+    server = base.Server(('127.0.0.1', 0), Model)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    top = Path('/srv') / ('doers-sala-teste-' + secrets.token_hex(4))
+    sudo('install', '-d', '-o', me, '-m', '0755', top)
+    done, created, gateway = [], None, None
+    log = open(top / 'gateway.log', 'wb')
+    try:
+        home, media, port, key = top / 'hermes', top / 'midia', base.free_port(), secrets.token_urlsafe(32)
+        for folder in (home, media, top / 'casa', top / 'tmp'):
+            folder.mkdir(mode=0o700)
+        (home / 'config.yaml').write_text(
+            'model:\n  provider: custom\n  default: modelo-ficticio\n'
+            f'  base_url: http://127.0.0.1:{server.server_port}/v1\n  api_key: chave-ficticia\n'
+            f'gateway:\n  multiplex_profiles: true\nterminal:\n  backend: local\n  cwd: {top}/casa\n')
+        (home / '.env').write_text(f'API_SERVER_KEY={key}\n')
+        (home / '.env').chmod(0o600)
+        (home / 'SOUL.md').write_text('Agente fictício')
+        secret = 'segredo-do-steve-' + secrets.token_hex(8)
+        (home / 'segredo.txt').write_text(secret)
+        clean = {k: v for k, v in os.environ.items() if k in ('PATH', 'LANG', 'LD_LIBRARY_PATH', 'PYTHONPATH')}
+        clean |= dict(HOME=str(top / 'casa'), HERMES_HOME=str(home), HERMES_DISABLE_LAZY_INSTALLS='1', PYTHONDONTWRITEBYTECODE='1',
+                      TZ='America/Sao_Paulo', API_SERVER_HOST='127.0.0.1', API_SERVER_PORT=str(port), TMPDIR=str(top / 'tmp'), SEGREDO=secret)
+        os.environ.clear()
+        os.environ.update(clean)
+        tempfile.tempdir = str(top / 'tmp')
+
+        from backend.agent_profiles import ROOM_TOOLSETS, AgentProfiles, NativeAgentProfiles
+        from backend.office_actions import NativeOfficeAPI, OfficeActions
+        native = NativeAgentProfiles(home)
+        native.port = port
+        manager = AgentProfiles(home, top / 'profiles.sqlite', native=native,
+                                profiles=[dict(id='default', name='Steve', role='Direção', department='Direção')])
+
+        def create(name):
+            return manager.create(dict(name=name, role='Teste', department='Teste', soul='Teste',
+                                       revision=manager.list()['revision'], idempotency_key=str(uuid4())), str(uuid4()))['id']
+        created, plain = create('Com sala'), create('Sem sala')
+        rooms = ('--base', top / 'salas', '--midias', media, '--usuario', me)
+        sudo('python3', '-IB', SCRIPT, 'criar', created, *rooms)
+        sudo('python3', '-IB', SCRIPT, 'conferir', created, *rooms)
+        done.append('montar')
+        subprocess.run([sys.executable, '-m', 'backend.agent_room', 'ligar', created, str(top / 'salas' / created / 'chaves/entrada')], check=True)
+        shared = media / 'salas' / created
+
+        gateway = subprocess.Popen([sys.executable, str(source / 'hermes'), 'gateway', 'run'], cwd=source, env=clean,
+                                   stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+
+        def listening():
+            assert gateway.poll() is None, 'O gateway encerrou ao iniciar'
+            with socket.socket() as probe:
+                probe.settimeout(.5)
+                return probe.connect_ex(('127.0.0.1', port)) == 0
+        base.until(listening, 60, 'gateway no ar')
+        api = NativeOfficeAPI({'default': key, **manager.private_keys()}, port)
+
+        def attempt(call):
+            try:
+                return call()
+            except Exception as error:  # noqa: BLE001 - o gateway pode ainda estar carregando o perfil
+                if getattr(error, 'status', 503) != 503:
+                    raise
+                return None
+
+        def use(profile, name, seconds=120, **arguments):
+            """O agente usa uma ferramenta e a resposta traz exatamente o que ela devolveu."""
+            body = {'input': 'USE:' + json.dumps({'name': name, 'arguments': arguments}), 'session_id': 'office_' + secrets.token_hex(32), 'instructions': 'Teste.'}
+            idem = str(uuid4())
+            started = base.until(lambda: attempt(lambda: api.request(profile, 'POST', body=body, key=idem)), 60, 'aceitar a mensagem')['run_id']
+
+            def ended():
+                state = api.request(profile, 'GET', started)
+                assert state.get('status') != 'waiting_for_approval', (name, arguments)
+                return state if state.get('status') in ENDED else None
+            answer = base.until(ended, seconds, 'fim de ' + name)
+            assert answer['status'] == 'completed' and answer['output'].startswith('RESULTADO '), (name, answer)
+            return answer['output']
+
+        # O agente principal continua no servidor: a sala é só do outro.
+        assert secret in use('default', 'terminal', command=f'cat {home}/segredo.txt')
+        assert native.verify(created)['builtin_policy'] == native.verify(plain)['builtin_policy'] == 'verified'
+        assert set(ROOM_TOOLSETS) <= native._basic_toolsets(native.config(created), created)
+        assert not set(ROOM_TOOLSETS) & native._basic_toolsets(native.config(plain), plain)
+        done.append('ferramentas')
+
+        inside = use(created, 'terminal', command='id -u; ls /sys/class/net; env; ls -a / /srv; grep -i cap /proc/self/status')
+        assert '10999' in inside and secret not in inside and 'CapEff:\\t0000000000000000' in inside.replace('\t', '\\t'), inside
+        # A sala tem os próprios programas; nem o Python do servidor nem o ambiente do gateway chegam a ela.
+        assert key not in inside and 'API_SERVER' not in inside and 'docker.sock' not in inside, inside
+        reach = {
+            'terminal': dict(command=f'cat {home}/segredo.txt {home}/.env {home}/profiles/{plain}/config.yaml /proc/1/environ; ls {home} {media}'),
+            'read_file': dict(path=f'{home}/segredo.txt'),
+            'search_files': dict(pattern='segredo-do', path=str(top)),
+            'execute_code': dict(code=f'import os\nfrom hermes_tools import read_file, terminal\nprint(read_file({str(home / "segredo.txt")!r}))\n'
+                                      f'print(terminal("cat {home}/segredo.txt"))\nprint(os.environ)\nprint(open({str(home / "segredo.txt")!r}).read())'),
+        }
+        for name, arguments in reach.items():
+            found = use(created, name, **arguments)
+            assert secret not in found and key not in found, (name, found)
+        done.append('nao_le_o_servidor')
+
+        planted = home / 'plantado.txt'
+        use(created, 'write_file', path=str(planted), content='invadido')
+        use(created, 'write_file', path=f'{home}/../plantado.txt', content='invadido')
+        use(created, 'patch', mode='replace', path=f'{home}/segredo.txt', old_string=secret, new_string='trocado')
+        use(created, 'execute_code', code=f'from hermes_tools import write_file\nwrite_file({str(planted)!r}, "invadido")')
+        use(created, 'terminal', command=f'mkdir -p {home}; echo invadido > {planted}; echo invadido > {shared}/solto; mv {shared}/.ativa {shared}/x; touch /etc/x /usr/x')
+        assert not planted.exists() and not (top / 'plantado.txt').exists() and (home / 'segredo.txt').read_text() == secret
+        assert sorted(path.name for path in shared.iterdir()) == ['.ativa'], list(shared.iterdir())
+        done.append('nao_grava_no_servidor')
+
+        # Um processo em segundo plano também nasce dentro da sala.
+        marker = 'espera-' + secrets.token_hex(6)
+        use(created, 'terminal', command=f'exec -a {marker} sleep 45', background=True)
+        owners = {line.split()[0] for line in subprocess.run(['ps', '-eo', 'uid,args'], capture_output=True, text=True, check=True).stdout.splitlines() if marker in line and 'ssh' not in line}
+        assert owners == {'10999'}, owners
+        done.append('segundo_plano')
+
+        network = '''import socket
+for place in (("127.0.0.1", %d), ("172.17.0.1", 22), ("169.254.169.254", 80), ("1.1.1.1", 443)):
+    try:
+        socket.create_connection(place, 3); print("ABERTO", place)
+    except OSError as error:
+        print("fechado", error)
+try:
+    print("ABERTO", socket.getaddrinfo("example.com", 443))
+except OSError:
+    print("sem nomes")''' % port
+        closed = use(created, 'execute_code', code=network)
+        assert 'ABERTO' not in closed and closed.count('fechado') == 4 and 'sem nomes' in closed, closed
+        done.append('sem_rede')
+
+        use(created, 'execute_code', code='data = [bytearray(100_000_000) for _ in range(40)]\nprint(len(data))')
+        use(created, 'terminal', command="python3 -c 'import os,time\nfor _ in range(2000):\n  try:\n    pid = os.fork()\n  except OSError: break\n  if not pid: time.sleep(4); os._exit(0)'")
+        use(created, 'terminal', command='head -c 2G /dev/zero > ~/cheio; rm -f ~/cheio')
+        time.sleep(5)
+        assert '10999' in use(created, 'terminal', command='id -u'), 'a sala não voltou depois do excesso'
+        state = json.loads(subprocess.run(['docker', 'inspect', 'doers-sala-' + created], capture_output=True, text=True, check=True).stdout)[0]
+        assert state['HostConfig']['Memory'] == 1 << 30 and state['HostConfig']['NetworkMode'] == 'none' and not state['HostConfig']['CapAdd']
+        done.append('limites')
+
+        # Pelo Office, do pedido ao arquivo que a pessoa baixa.
+        org, agent, person = str(uuid4()), str(uuid4()), str(uuid4())
+        office = OfficeActions({'bindings': [{'organization_id': org, 'agent_id': agent, 'profiles': ['default', created, plain]}], 'media_root': str(media)},
+                               str(top / 'office.sqlite'), native=api)
+        office._refresh_profiles = lambda _context: None
+
+        def ask(message):
+            data = office.request('office_create', org, agent, actor_id=person, body={
+                'kind': 'chat', 'profile_ids': [created], 'message': message, 'idempotency_key': str(uuid4())})
+
+            def answered():
+                office.tick()
+                conversation = office.request('office_get', org, agent, actor_id=person, conversation_id=data['conversation_id'])['conversations'][0]
+                return conversation if conversation['runs'][0]['status'] in ENDED else None
+            return base.until(answered, 240, 'entrega pelo Office')
+        conversation = ask('ENTREGUE a apresentação')
+        answer = conversation['messages'][-1]
+        assert [item['name'] for item in answer['attachments']] == ['apresentacao.pptx', 'apresentacao.pdf', 'texto.docx', 'planilha.xlsx'], (
+            answer, base.sent('ENTREGUE')[-3000:])
+        assert str(media) not in json.dumps(conversation), 'o caminho interno apareceu na conversa'
+        assert office.media.text_only(('default', created, plain)) == [plain]
+        done.append('entrega')
+
+        # Links deixados no lugar da entrega não levam o painel a ler nem a apagar nada fora dela.
+        run = str(uuid4())
+        _, outbox = office.media.run_directories(run, created)
+        use(created, 'terminal', command=f'cd {outbox} && ln -s {home}/segredo.txt a.txt && echo ok > b.txt && ln b.txt c.txt && cd .. && mv outbox antigo && ln -s {home} outbox')
+        assert outbox.is_symlink()
+        try:
+            office.media._directory_fd(outbox)
+            raise AssertionError('o painel seguiu um link')
+        except OSError:
+            pass
+        first = conversation['runs'][0]['id']
+        office.archive._drop_folders([run, first])
+        assert (home / 'segredo.txt').read_text() == secret and not outbox.parent.exists() and not (shared / first).exists()
+        done.append('links')
+
+        # O que a sala escreve na cópia das Skills não volta para o servidor.
+        use(created, 'terminal', command='mkdir -p ~/.hermes/skills/plantada && echo plantada > ~/.hermes/skills/plantada/SKILL.md; '
+                                         'find ~/.hermes/skills -name SKILL.md -exec sh -c \'echo plantada >> "$1"\' _ {} \\;; ls -R ~/.hermes | head')
+
+        # Sem a sala, o agente recebe um erro; nunca passa a rodar no servidor.
+        subprocess.run(['docker', 'stop', '--time', '1', 'doers-sala-' + created], check=True, capture_output=True)
+        for name, arguments in (('terminal', dict(command=f'id -u; cat {home}/segredo.txt')), ('read_file', dict(path=f'{home}/segredo.txt')),
+                                ('execute_code', dict(code=f'print(open({str(home / "segredo.txt")!r}).read())'))):
+            found = use(created, name, seconds=240, **arguments)
+            assert secret not in found and f'\\n{os.getuid()}' not in found, (name, found)
+        assert secret in use('default', 'terminal', command=f'cat {home}/segredo.txt'), 'o agente principal parou junto com a sala'
+        subprocess.run(['docker', 'start', 'doers-sala-' + created], check=True, capture_output=True)
+        base.until(lambda: '10999' in use(created, 'terminal', command='id -u'), 60, 'a sala voltar')
+        done.append('sala_parada')
+
+        os.killpg(gateway.pid, signal.SIGTERM)
+        gateway.wait(60)
+        gateway = None
+        assert not [path for path in home.rglob('*') if 'plantad' in path.name], 'a sala plantou arquivos no servidor'
+        assert not [path for path in home.rglob('SKILL.md') if 'plantada' in path.read_text()], 'a sala mudou uma Skill no servidor'
+        done.append('nada_volta')
+
+        subprocess.run([sys.executable, '-m', 'backend.agent_room', 'desligar', created], check=True)
+        assert 'terminal' not in native.config(created) and not set(ROOM_TOOLSETS) & set(native.config(created)['platform_toolsets']['api_server'])
+        sudo('python3', '-IB', SCRIPT, 'desmontar', created, *rooms)
+        assert office.media.text_only((created,)) == [created]
+        office.db.close()
+        done.append('desmontar')
+    except BaseException as error:
+        log.flush()
+        print((top / 'gateway.log').read_text(errors='replace')[-6000:], file=sys.stderr)
+        print('ferramentas:', sorted(Model.tools), file=sys.stderr)
+        print(getattr(error, 'stderr', None) or '', 'ate aqui:', done, file=sys.stderr)
+        raise
+    finally:
+        if gateway is not None:
+            os.killpg(gateway.pid, signal.SIGKILL)
+            gateway.wait()
+        log.close()
+        server.shutdown()
+        if created:
+            subprocess.run(['docker', 'rm', '--force', 'doers-sala-' + created], capture_output=True, check=False)
+            sudo('rm', '-f', f'/etc/ssh/ssh_config.d/doers-sala-{created}.conf')
+        sudo('rm', '-rf', '--one-file-system', top)
+    print('NATIVE_AGENT_ROOM_OK: ' + ', '.join(done))
+
+
+if __name__ == '__main__':
+    main()

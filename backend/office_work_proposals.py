@@ -25,6 +25,10 @@ WORK_INSTRUCTIONS = (
     'timezone (America/Sao_Paulo). Exatamente um responsável deve estar preenchido. '
     'create somente registra. Delegação para humano usa create: nunca execute em nome do humano. '
     'Delegação imediata para outro agente usa run_now; não faça a entrega delegada neste turno. '
+    'Os perfis em text_only_profile_ids não abrem nem geram arquivos: entregam só texto. Se o pedido precisa de PDF, '
+    'apresentação, documento, planilha ou imagem, não passe a parte do arquivo a eles: faça você mesmo e diga isso à pessoa. '
+    'Cada agente tem só as próprias integrações e não vê esta conversa nem os anexos dela: escreva em description todo o '
+    'conteúdo de que ele precisa, não apenas um link. '
     'run_now para seu próprio perfil exige que você já entregue o trabalho completo neste mesmo turno; '
     'o servidor vincula a entrega ao registro sem repetir execução. Se apenas registrar, use create. '
     'schedule agenda somente quando o usuário pede execução futura e o horário é inequívoco; '
@@ -71,10 +75,10 @@ def ordinary_chat(conversation):
     return conversation['kind'] == 'chat' and conversation['purpose'] in (None, 'panel_assistant')
 
 
-def work_instructions(profiles, current_profile, now, authorization=None, tasks=()):
+def work_instructions(profiles, current_profile, now, authorization=None, tasks=(), text_only=()):
     context = {'current_time': datetime.fromtimestamp(now, timezone.utc).isoformat(),
                'timezone': TIMEZONE, 'authorized_profile_ids': sorted(profiles),
-               'current_profile_id': current_profile, 'default_task_manager': 'doers',
+               'current_profile_id': current_profile, 'text_only_profile_ids': list(text_only), 'default_task_manager': 'doers',
                'verified_external_managers': [],
                'can_manage_work': bool(authorization and authorization['role'] in ('owner', 'operator')),
                'authorized_members': authorization['members'] if authorization else [],

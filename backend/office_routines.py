@@ -124,11 +124,11 @@ class OfficeRoutines:
         except (ValueError, TypeError, AttributeError) as error:
             fail('routine_sensitive' if str(error) == 'sensitive_prompt' else 'invalid_change')
 
-    def _asked(self, routine, prompt):
+    def _asked(self, routine, prompt, profile):
         """What Hermes receives. The folder is the routine's own, so every edit keeps the same one."""
         if self.office.media.root is None:
             return prompt.strip()
-        _, outbox = self.office.media.run_directories(routine)
+        _, outbox = self.office.media.run_directories(routine, profile)
         return prompt.strip() + (f'{FILES}Se gerar arquivo para a equipe, salve em {outbox} e termine a resposta com uma linha '
                                  f'MEDIA:<caminho absoluto> para cada arquivo. São até {MAX_ATTACHMENTS} por vez.')
 
@@ -151,7 +151,7 @@ class OfficeRoutines:
         profile, now = body['profile_id'], time.time()
         # Known before the routine exists, and the same when the request is tried again.
         routine = step(':'.join((*context, key)), 'routine')
-        change['prompt'] = self._asked(routine, change['prompt'])
+        change['prompt'] = self._asked(routine, change['prompt'], profile)
         job = self._control('routine_create', context, profile, actor_id=context[2], change=change)['command']['routine_id']
         # From here on the routine exists in Hermes and is always kept in the channel. The next reading fills in the rest.
         state = {'name': body['name'].strip(), 'prompt': body['prompt'].strip(), 'schedule': body['schedule'], 'enabled': True,
@@ -181,7 +181,7 @@ class OfficeRoutines:
         if change:
             if 'prompt' in change:
                 self._valid(validate_prompt, change['prompt'])
-                change['prompt'] = self._asked(row['id'], change['prompt'])
+                change['prompt'] = self._asked(row['id'], change['prompt'], row['profile'])
             self._control('mutate', context, row['profile'], job_id=row['job'], actor_id=context[2],
                           change=change | {'revision': body['revision'], 'idempotency_key': step(body['idempotency_key'], 'mutate')})
         state = self._state(context, row['profile'], row['job']) or fail('not_found', 404)
@@ -265,7 +265,7 @@ class OfficeRoutines:
         row = self._test(test)
         context = (row['organization'], row['agent'], row['actor'])
         if row['job'] is None:
-            change = {'name': 'Teste de rotina', 'prompt': self._asked(test, row['prompt']), 'schedule': TEST_SCHEDULE, 'skills': [], 'idempotency_key': step(test, 'create')}
+            change = {'name': 'Teste de rotina', 'prompt': self._asked(test, row['prompt'], row['profile']), 'schedule': TEST_SCHEDULE, 'skills': [], 'idempotency_key': step(test, 'create')}
             job = self._control('routine_create', context, row['profile'], actor_id=context[2], change=change)['command']['routine_id']
             with self.lock:
                 self.db.execute('UPDATE office_channel_routine_tests SET job=? WHERE id=?', (job, test))

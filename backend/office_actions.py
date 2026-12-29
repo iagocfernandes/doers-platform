@@ -1526,7 +1526,8 @@ class OfficeActions:
                             self.db.execute('INSERT OR IGNORE INTO office_work_turn_context VALUES(?,?)',
                                             (run['id'], work_instructions(profiles, run['profile'], time.time(),
                                                 self.chat_work.authority(run['id']),
-                                                self.chat_work.trusted_tasks(conversation['id'], (conversation['organization'], conversation['agent'], conversation['actor'])))))
+                                                self.chat_work.trusted_tasks(conversation['id'], (conversation['organization'], conversation['agent'], conversation['actor'])),
+                                                self.media.text_only(profiles))))
                             context = self.db.execute('SELECT instructions FROM office_work_turn_context WHERE run=?', (run['id'],)).fetchone()
                         instructions += '\n' + context['instructions']
                     selection = self.db.execute('SELECT model,provider FROM office_run_models WHERE run=?', (run['id'],)).fetchone()
