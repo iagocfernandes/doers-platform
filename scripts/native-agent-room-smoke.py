@@ -289,7 +289,8 @@ except OSError:
         folder.mkdir()
         folder.chmod(0o770)
         for place in ('/run/sala', folder):
-            found = use(created, 'terminal', command=f'for i in $(seq 20); do head -c 90M /dev/zero > {place}/cheio$i || break; done; rm -f {place}/cheio*')
+            found = use(created, 'terminal', command=f'for i in $(seq 20); do head -c 90M /dev/zero > {place}/cheio$i || break; done')
+            subprocess.run(['docker', 'exec', 'doers-sala-' + created, 'sh', '-c', f'rm -f {place}/cheio*'], check=True)
             assert 'No space left' in found, found
         assert free - shutil.disk_usage('/srv').free < 100_000_000, 'encher a sala ocupou o disco do servidor'
         folder.rmdir()
