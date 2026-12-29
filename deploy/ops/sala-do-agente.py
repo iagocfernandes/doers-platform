@@ -108,7 +108,10 @@ def disk(room, megabytes, units):
         with open(new, 'wb') as stream:
             os.fchmod(stream.fileno(), 0o600)
             os.posix_fallocate(stream.fileno(), 0, megabytes * 1024 * 1024)
-        run('mkfs.ext4', '-q', '-F', '-m', '0', new)
+        # Sem nodiscard, formatar devolve ao servidor o espaço que acabou de ser reservado.
+        run('mkfs.ext4', '-q', '-F', '-m', '0', '-E', 'nodiscard', new)
+        if new.stat().st_blocks * 512 < megabytes * 1024 * 1024:
+            raise SystemExit('O servidor não reservou o disco da sala.')
         new.rename(file)
     folder(room / 'disco', 0, 0, 0o755)
     write(units / unit_name(room), mount_unit(room), 0, 0, 0o644)

@@ -283,7 +283,9 @@ except OSError:
         found = use(created, 'terminal', command='head -c 2G /dev/zero > ~/cheio; stat -c "tamanho %s" ~/cheio; rm -f ~/cheio')
         assert 0 < int(re.search(r'tamanho (\d+)', found)[1]) <= 104857600, found
         # As duas pastas que a sala grava no servidor dividem um disco de tamanho fixo, já reservado.
-        free = shutil.disk_usage('/srv').free
+        image = halls / created / 'disco.img'
+        reserved, free = image.stat().st_blocks, shutil.disk_usage('/srv').free
+        assert reserved * 512 >= 300 * 1024 * 1024, reserved
         run = str(uuid4())
         folder = shared / run
         folder.mkdir()
@@ -292,7 +294,9 @@ except OSError:
             found = use(created, 'terminal', command=f'for i in $(seq 20); do head -c 90M /dev/zero > {place}/cheio$i || break; done')
             subprocess.run(['docker', 'exec', 'doers-sala-' + created, 'sh', '-c', f'rm -f {place}/cheio*'], check=True)
             assert 'No space left' in found, found
-        assert free - shutil.disk_usage('/srv').free < 100_000_000, 'encher a sala ocupou o disco do servidor'
+        assert image.stat().st_blocks == reserved, (reserved, image.stat().st_blocks)
+        used = free - shutil.disk_usage('/srv').free
+        assert used < 100_000_000, f'encher a sala ocupou {used} bytes do servidor'
         folder.rmdir()
         time.sleep(5)
         assert '10999' in use(created, 'terminal', command='id -u'), 'a sala não voltou depois do excesso'
