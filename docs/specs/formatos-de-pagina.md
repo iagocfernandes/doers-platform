@@ -20,7 +20,7 @@ Um texto tem uma cor só: do texto (`red`) ou do fundo (`red_background`). As co
 
 Só `https`, `http`, `mailto` ou um item do próprio painel: `#work/pages/<id>`, `#work/pages/<id>/<bloco>`, `#work/tasks/<id>` e `#work/databases/<id>`, com até 2.000 caracteres. O resto é recusado ao salvar e, na tela, aparece como texto sem endereço. Link para fora abre em outra aba, sem dizer de onde a pessoa veio.
 
-Quem lê a página como texto (agentes, busca, execuções) recebe o endereço depois das palavras: `plano (https://…)`.
+Quem lê a página como texto (agentes, busca, execuções) recebe o endereço depois das palavras: `plano (https://…)`. O resumo de tarefa que vai para o WhatsApp fica sem ele, porque um endereço pode carregar uma chave.
 
 ## Duas publicações
 
