@@ -146,6 +146,31 @@ class OfficeWorkspaceFiles:
                 'total': total, 'limit': limit, 'offset': offset, 'has_more': more,
                 'next_offset': offset + len(rows) if more else None, 'capabilities': {'upload_files': access is None or context[2] in access.editors}}
 
+    def copy(self, context, page_id, copy_id, wanted):
+        """Gives a copy of a page its own files, inside the transaction that makes it. Returns the new id of each one."""
+        names = {}
+        for row in self.db.execute('''SELECT m.id,m.size FROM office_workspace_files f JOIN office_media m ON m.id=f.media_id
+                WHERE f.page_id=? AND f.finalized IS NOT NULL AND m.status='attached' AND m.organization=? AND m.agent=?''', (page_id, *context[:2])).fetchall():
+            if row['id'] not in wanted:
+                continue
+            self.office.media.check_quota(context, row['size'])
+            names[row['id']], now = str(uuid4()), time.time()
+            self.db.execute('''INSERT INTO office_media(id,organization,agent,actor,filename,mime,size,sha256,status,received,created,storage_scope)
+                SELECT ?,organization,agent,?,filename,mime,size,sha256,status,received,?,storage_scope FROM office_media WHERE id=?''',
+                (names[row['id']], context[2], now, row['id']))
+            self.db.execute('INSERT INTO office_media_chunks SELECT ?,offset,data FROM office_media_chunks WHERE media=?', (names[row['id']], row['id']))
+            self.db.execute('INSERT INTO office_workspace_files VALUES(?,?,?)', (names[row['id']], copy_id, now))
+        return names
+
+    def require_images(self, context, page_id, ids):
+        """Images already kept among the files of this page."""
+        if page_id is None:
+            raise BrokerError('invalid_change', 400)
+        for file_id in ids:
+            row = self.owned(context, page_id, file_id)
+            if row['finalized'] is None or row['status'] != 'attached' or not row['mime'].startswith('image/'):
+                raise BrokerError('media_incomplete', 409)
+
     def validate_document(self, context, page_id, document):
         ids = file_ids(document)
         if len(ids) > MAX_PAGE_FILES:

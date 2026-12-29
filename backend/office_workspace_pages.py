@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from backend.office_view import iso
 from backend.office_work import identifier, text
-from backend.office_workspace_access import VISIBLE, require_compatible
+from backend.office_workspace_access import VISIBLE, live, require_compatible
 from backend.operations import BrokerError
 
 
@@ -19,14 +19,24 @@ CHANGE_FIELDS = {'title', 'parent_id', 'document', 'appearance', 'database_sourc
 COVERS = {'mar', 'areia', 'noite', 'mata', 'ceu', 'uva', 'cinza', 'sol'}
 
 
-def appearance(value):
-    if not isinstance(value, dict) or set(value) - {'emoji', 'cover', 'notion_icon', 'notion_cover'}:
+ICONS, PICTURES = ('emoji', 'icon_file', 'notion_icon'), ('cover', 'cover_file', 'notion_cover')
+
+
+def appearance(value, require_images):
+    """The icon and the cover of a page: ours, or an image kept among its own files. `require_images` checks those."""
+    if (not isinstance(value, dict) or set(value) - {*ICONS, *PICTURES, 'cover_y'}
+            or any(sum(key in value for key in keys) > 1 for keys in (ICONS, PICTURES))):
         raise BrokerError('invalid_change', 400)
-    if 'emoji' in value and ('notion_icon' in value or not isinstance(value['emoji'], str)
-                             or not 1 <= len(value['emoji']) <= 16 or any(not char.isprintable() and char != '\u200d' for char in value['emoji'])):
+    if 'emoji' in value and (not isinstance(value['emoji'], str) or not 1 <= len(value['emoji']) <= 16
+                             or any(not char.isprintable() and char != '\u200d' for char in value['emoji'])):
         raise BrokerError('invalid_change', 400)
-    if 'cover' in value and ('notion_cover' in value or not isinstance(value['cover'], str) or value['cover'] not in COVERS):
+    if 'cover' in value and (not isinstance(value['cover'], str) or value['cover'] not in COVERS):
         raise BrokerError('invalid_change', 400)
+    # Which part of a tall image shows, from the top to the bottom.
+    if 'cover_y' in value and ('cover_file' not in value or type(value['cover_y']) is not int or not 0 <= value['cover_y'] <= 100):
+        raise BrokerError('invalid_change', 400)
+    if images := [identifier(value[key]) for key in ('cover_file', 'icon_file') if key in value]:
+        require_images(images)
     for key, pattern in [('notion_icon', r'[a-z0-9-]{1,80}_[a-z]{1,16}'),
                          ('notion_cover', r'[a-zA-Z0-9_-]{1,120}\.(?:jpg|jpeg|png|webp)')]:
         if key in value and (not isinstance(value[key], str) or not re.fullmatch(pattern, value[key])):
@@ -73,17 +83,21 @@ class OfficeWorkspacePages:
         return self.entry(row) | self.access.metadata(context, self.access.get('page', row['id']))
 
     def list(self, context):
+        """Every page in the order people gave, with the home of the company and what this person keeps at hand."""
         rows = self.db.execute('''SELECT page.id,page.parent_id,page.title,page.revision,page.created,
                    page.updated,page.appearance,page.database_source_id FROM office_workspace_pages page
             LEFT JOIN office_workspace_access acl ON acl.kind='page' AND acl.id=page.id
-            WHERE page.organization=? AND page.agent=? AND ''' + VISIBLE + '''
-            ORDER BY page.created,page.id LIMIT ?''', (*context, MAX_PAGES))
-        return {'pages': [self.summary(context, row) for row in rows]}
+            LEFT JOIN office_workspace_order place ON place.organization=page.organization AND place.agent=page.agent
+              AND place.scope=coalesce(page.parent_id,'pages') AND place.item_id=page.id
+            WHERE page.organization=? AND page.agent=? AND ''' + VISIBLE + ' AND ' + live('page') + '''
+            ORDER BY place.position IS NULL,place.position,page.created,page.id LIMIT ?''', (*context, MAX_PAGES)).fetchall()
+        library = self.office.workspace_library
+        return {'pages': [self.summary(context, row) for row in rows], 'home_id': library.home_id(context), 'favorites': library.favorites(context)}
 
     def find(self, context, page_id):
         return self.db.execute('''SELECT page.* FROM office_workspace_pages page
             LEFT JOIN office_workspace_access acl ON acl.kind='page' AND acl.id=page.id
-            WHERE page.id=? AND page.organization=? AND page.agent=? AND ''' + VISIBLE,
+            WHERE page.id=? AND page.organization=? AND page.agent=? AND ''' + VISIBLE + ' AND ' + live('page'),
             (identifier(page_id), *context)).fetchone()
 
     def owned(self, context, page_id):
@@ -117,7 +131,7 @@ class OfficeWorkspacePages:
 
     def validate_parent(self, context, page_id, parent_id):
         parents = {row['id']: row['parent_id'] for row in self.db.execute(
-            'SELECT id,parent_id FROM office_workspace_pages WHERE organization=? AND agent=?', context[:2])}
+            'SELECT id,parent_id FROM office_workspace_pages page WHERE organization=? AND agent=? AND ' + live('page'), context[:2])}
         children = defaultdict(list)
         for child, parent in parents.items():
             children[parent].append(child)
@@ -206,7 +220,7 @@ class OfficeWorkspacePages:
         if existing is not None and existing['revision'] != body['expected_revision']:
             raise BrokerError('work_revision_conflict', 409)
         if existing is None:
-            count = self.db.execute('SELECT COUNT(*) FROM office_workspace_pages WHERE organization=? AND agent=?',
+            count = self.db.execute('SELECT COUNT(*) FROM office_workspace_pages page WHERE organization=? AND agent=? AND ' + live('page'),
                                     context[:2]).fetchone()[0]
             if count >= MAX_PAGES:
                 raise BrokerError('work_limit', 429)
@@ -237,7 +251,8 @@ class OfficeWorkspacePages:
         except UnicodeError:
             raise BrokerError('invalid_change', 400) from None
         if existing is None or 'document' in body:
-            value = self.office.work_blocks.workspace_document(context, saved_id, body.get('document'), access=access)
+            value = self.office.work_blocks.workspace_document(context, saved_id, body.get('document'), access=access,
+                                                               previous=json.loads(existing['document']) if existing else None)
             serialized = json.dumps(value)
         else:
             serialized = existing['document']
@@ -254,7 +269,7 @@ class OfficeWorkspacePages:
             self.db.execute('''UPDATE office_workspace_pages SET title=?,parent_id=?,document=?,database_source_id=?,revision=?,updated=?
                 WHERE id=? AND organization=? AND agent=?''', (title, parent_id, serialized, database_source_id, revision, now, saved_id, *context[:2]))
         if 'appearance' in body:
-            style = appearance(body['appearance'])
+            style = appearance(body['appearance'], lambda images: self.office.workspace_files.require_images(context, saved_id, images))
             self.db.execute('UPDATE office_workspace_pages SET appearance=? WHERE id=?', (json.dumps(style), saved_id))
         self.office.work_registry.audit(context, saved_id, 'workspace_page', 'update' if existing else 'create', revision)
         return saved_id

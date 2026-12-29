@@ -218,7 +218,7 @@ class WorkspacePagesTests(unittest.TestCase):
         for org, agent in ((self.other_org, self.agent), (self.org, self.other_agent)):
             def request(operation, **kwargs):
                 return self.office.request('office_work_workspace_pages_' + operation, org, agent, actor_id=self.actor, **kwargs)
-            self.assertEqual(request('list'), {'pages': []})
+            self.assertEqual(request('list')['pages'], [])
             self.error('not_found', request, 'get', page_id=root['id'])
             self.error('not_found', request, 'update', page_id=root['id'], body={'title': 'Forjada',
                        'expected_revision': root['revision'], 'idempotency_key': str(uuid4())})
