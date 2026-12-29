@@ -29,7 +29,13 @@ export function mountWork(container,{api,url,requestFile=null,profiles=[],member
  pagesSurface.className='wk-pages-surface';
  pagesSurface.hidden=true;
  pagesSurface.innerHTML='<div data-workspace-pages-host></div>';
- container.replaceChildren(host,pagesSurface);
+ // The list of tasks opens beside the same navigation as the pages. When that is closed, the strip above the list opens it.
+ const area=container.ownerDocument.createElement('div'),strip=container.ownerDocument.createElement('header');
+ area.className='wk-area';strip.className='wk-strip';strip.hidden=true;
+ strip.innerHTML=`<button type="button" aria-label="Abrir navegação" title="Abrir navegação">${icon('sidebar')}</button><span aria-hidden="true">Tarefas</span>`;
+ strip.querySelector('button').addEventListener('click',()=>workspacePages?.setNavigation(true));
+ area.append(pagesSurface,strip,host);
+ container.replaceChildren(area);
  let workspacePages=null,workspaceOpen=false,workspaceTaskTrigger=null,workspaceRowsQueued=false;
  const workspaceRowsListeners=new Set();
  const storageKey='doers.work.quick-view:'+(storageScope||url(''));
@@ -63,35 +69,42 @@ export function mountWork(container,{api,url,requestFile=null,profiles=[],member
    if(!disposed&&workspaceOpen&&visible)for(const update of workspaceRowsListeners)update();
   });
  }
- function showWorkspace(open,pageId=null,{notify=false,databaseId=null,blockId=null}={}){
-  if(disposed || open&&embedded)return;
-  const changed=workspaceOpen!==open;
-  workspaceOpen=open;
-  if(open&&!workspacePages){
-   workspacePages=mountWorkspacePages(pagesSurface.querySelector('[data-workspace-pages-host]'),{
-    request,requestFile,readOnly,migrationScope,spaceName,storageScope:{scope:storageScope||url(''),actor:actorId},onAuth:onSessionExpired,loadEditor,
-    listViews:()=>views.map(({id,name,layout})=>({id,name,layout})),
-    properties:()=>properties,projects:()=>projects,projectName:id=>project(id)?.name,assigneeName:taskPerson,
-    createLinkedView:saveWorkspaceView,onBackToTasks:backToTasks,
-    subscribeRows:update=>{workspaceRowsListeners.add(update);return ()=>workspaceRowsListeners.delete(update);},
-    onNavigate:id=>{if(workspaceOpen&&visible&&!embedded)onWorkspaceLocationChange(true,id);},
-    onOpenTask:id=>{
-     workspaceTaskTrigger=pagesSurface.contains(host.ownerDocument.activeElement)?host.ownerDocument.activeElement:null;
-     void openItem(id);
-    },
-   });
-  }
-  if(changed){
-   render();
-   workspacePages?.setVisible(open&&visible);
-  }
-  if(open)void workspacePages.openPage(pageId,blockId);
-  if(open&&databaseId)workspacePages.openDatabase(databaseId);
-  if(notify)onWorkspaceLocationChange(open,pageId);
+ /** Opens a place of the area: the home, a page, the bases or the tasks. A task with an address opens over its list. */
+ function open(place){
+  if(disposed)return;
+  showPlace(place);
+  if(place.kind==='tasks'&&place.id)void openItem(place.id);
  }
- function backToTasks(){
-  showWorkspace(false,null,{notify:true});
-  host.querySelector('[data-action=workspace-pages]')?.focus({preventScroll:true});
+ function showPlace(place){
+  const pages=place.kind!=='tasks',changed=workspaceOpen!==pages;
+  if(!embedded&&!workspacePages)mountPages();
+  if(!workspacePages)return;
+  workspaceOpen=pages;
+  if(changed)render();
+  else syncDialogLayout();
+  workspacePages.setVisible(visible);
+  workspacePages.show(place);
+ }
+ /** The person went somewhere inside the area: the screen and the address follow. */
+ function follow(place){
+  if(disposed||embedded||!visible)return;
+  if(workspaceOpen!==(place.kind!=='tasks'))showPlace(place);
+  onWorkspaceLocationChange(place);
+ }
+ function mountPages(){
+  workspacePages=mountWorkspacePages(pagesSurface.querySelector('[data-workspace-pages-host]'),{
+   request,requestFile,readOnly,migrationScope,spaceName,storageScope:{scope:storageScope||url(''),actor:actorId},onAuth:onSessionExpired,loadEditor,
+   listViews:()=>views.map(({id,name,layout})=>({id,name,layout})),
+   properties:()=>properties,projects:()=>projects,projectName:id=>project(id)?.name,assigneeName:taskPerson,
+   createLinkedView:saveWorkspaceView,tasks:true,
+   people:async()=>{if(!members.length&&loadMembers)members=list((await loadMembers())?.members);return members;},
+   subscribeRows:update=>{workspaceRowsListeners.add(update);return ()=>workspaceRowsListeners.delete(update);},
+   onNavigate:follow,onNavigationChange:open=>{strip.classList.toggle('is-navigation-open',open);},
+   onOpenTask:id=>{
+    workspaceTaskTrigger=pagesSurface.contains(host.ownerDocument.activeElement)?host.ownerDocument.activeElement:null;
+    void openItem(id);
+   },
+  });
  }
  async function saveWorkspaceView({name,layout,projectId,idempotencyKey}){
   if(readOnly||disposed)throw Error('Seu acesso não permite criar visualizações.');
@@ -460,7 +473,7 @@ export function mountWork(container,{api,url,requestFile=null,profiles=[],member
    const container=oldList.querySelector(scrollable);
    workScroll={top:scroller?.scrollTop||0,container:container?.classList[0],left:container?.scrollLeft||0};
   }
-  host.innerHTML=`${workspaceOpen?'':expanded&&dialog==='task'?'<section class="wk" hidden></section>':`<section class="wk"><p class="sr-only" aria-live="polite" data-work-announcement></p><header class="wk-heading"><div><h1 lang="en">Work</h1><p>${items.length} ${items.length===1?'tarefa':'tarefas'}${shared?' · Compartilhado com sua organização':''}</p></div>${embedded?'':`<button type="button" class="wk-browse-pages" data-action="workspace-pages">${icon('document')} Páginas</button>`}</header>${recoveryMarkup()}${toolbarMarkup()}<select class="wk-view-select" ${views.length?'':'hidden'} name="selectedView" aria-label="Visualização salva">${option('','Visualizações salvas',selectedView)}${views.map(v=>option(v.id,v.name,selectedView)).join('')}</select><div class="wk-quick-views" role="group" aria-label="Atalhos de tarefas">${[['today','Hoje'],['mine','Minhas tarefas'],['review','Para revisar']].map(([key,name])=>`<button type="button" data-quick-view="${key}" aria-pressed="${quickView===key}" ${key==='mine'?'title="Sob sua responsabilidade" aria-description="Sob sua responsabilidade"':''}><span>${name}</span><b>${items.filter(x=>quickMatch(x,key)).length}</b></button>`).join('')}</div>${filterMarkup()}${error&&!dialog?`<div class="wk-alert" role="alert">${esc(error)}</div>`:''}${notice?`<div class="wk-notice" role="status">${esc(notice)}</div>`:''}<div role="tabpanel" id="${panelId}" aria-label="${esc(viewTabs().find(tab=>tab.active)?.name||'Tarefas')}">${loading?'<div class="wk-empty" role="status">Carregando tarefas…</div>':content(xs)}</div></section>`}${dialog?dialogHTML():''}`;const modal=host.querySelector('dialog.wk-overlay');if(modal&&!modal.open&&typeof modal.showModal==='function'){
+  host.innerHTML=`${workspaceOpen?'':expanded&&dialog==='task'?'<section class="wk" hidden></section>':`<section class="wk"><p class="sr-only" aria-live="polite" data-work-announcement></p><header class="wk-heading"><div><h1>Tarefas</h1><p>${items.length} ${items.length===1?'tarefa':'tarefas'}${shared?' · Compartilhado com sua organização':''}</p></div></header>${recoveryMarkup()}${toolbarMarkup()}<select class="wk-view-select" ${views.length?'':'hidden'} name="selectedView" aria-label="Visualização salva">${option('','Visualizações salvas',selectedView)}${views.map(v=>option(v.id,v.name,selectedView)).join('')}</select><div class="wk-quick-views" role="group" aria-label="Atalhos de tarefas">${[['today','Hoje'],['mine','Minhas tarefas'],['review','Para revisar']].map(([key,name])=>`<button type="button" data-quick-view="${key}" aria-pressed="${quickView===key}" ${key==='mine'?'title="Sob sua responsabilidade" aria-description="Sob sua responsabilidade"':''}><span>${name}</span><b>${items.filter(x=>quickMatch(x,key)).length}</b></button>`).join('')}</div>${filterMarkup()}${error&&!dialog?`<div class="wk-alert" role="alert">${esc(error)}</div>`:''}${notice?`<div class="wk-notice" role="status">${esc(notice)}</div>`:''}<div role="tabpanel" id="${panelId}" aria-label="${esc(viewTabs().find(tab=>tab.active)?.name||'Tarefas')}">${loading?'<div class="wk-empty" role="status">Carregando tarefas…</div>':content(xs)}</div></section>`}${dialog?dialogHTML():''}`;const modal=host.querySelector('dialog.wk-overlay');if(modal&&!modal.open&&typeof modal.showModal==='function'){
    modal.addEventListener('cancel',event=>{event.preventDefault();if(!busy)close();});
    modal.showModal();
   }
@@ -645,10 +658,7 @@ export function mountWork(container,{api,url,requestFile=null,profiles=[],member
   }finally{busy=false;render();}
  }
  function click(e){if(e.target.closest('[data-task-editor],[data-work-property-popup],[data-work-drag]'))return;const quick=e.target.closest('[data-quick-view]');if(quick){const next=quickView===quick.dataset.quickView?'':quick.dataset.quickView;if(selectedView)quickView=next;else setQuick(next);if(next==='today')month=local(new Date()).slice(0,7);render();return;}const removed=e.target.closest('[data-remove-filter]');if(removed){const key=removed.dataset.removeFilter;if(key==='projectFilter')projectFilter='';else if(key==='statusFilter')statusFilter='';else if(key==='personFilter')personFilter='';else if(key==='priorityFilter')priorityFilter='';else if(key.startsWith('custom:'))config.filters=list(config.filters).filter((_,i)=>i!==Number(key.slice(7)));render();return;}const opened=e.target.closest('[data-open]');if(opened){openItem(opened.dataset.open);return;}const tab=e.target.closest('[data-layout],[data-view]');if(tab){activateViewTab(tab);return;}const rule=e.target.closest('[data-rule-edit]');if(rule){openRule(Number(rule.dataset.ruleEdit));return;}const recovered=e.target.closest('[data-recover-task]');if(recovered){openRecovered(recovered.dataset.recoverTask);return;}const action=e.target.closest('[data-action]')?.dataset.action;if(!action)return;if(action==='retry-autosave'){if(autoEntry){capture();void autosave.flush(autoEntry,{retry:true});}}else if(action==='conflict-refresh'){if(autoEntry)void autosaveConflict(autoEntry,null);}else if(action==='conflict-current'){resolveConflict(true);}else if(action==='conflict-draft'){resolveConflict(false);}else if(action==='completion-open'){const menu=host.querySelector('.wk-page-menu');if(menu)menu.open=false;openCompletion();}else if(action==='completion-close'){completionTask='';render();host.querySelector('.wk-page-menu summary')?.focus({preventScroll:true});}else if(action==='completion-confirm'){void confirmCompletion();}else if(action==='page-history'){const menu=host.querySelector('.wk-page-menu');if(menu)menu.open=false;historyOpen=true;render();host.querySelector('[data-action=history-close]')?.focus({preventScroll:true});}else if(action==='history-close'){historyOpen=false;render();host.querySelector('.wk-page-menu summary')?.focus({preventScroll:true});}else if(action==='refresh-task-deliveries'){const menu=host.querySelector('.wk-page-menu');if(menu)menu.open=false;void load();}else if(action==='expand-page'){capture();expanded=!expanded;render();}else if(action==='new-subtask'){if(readOnly||busy||!draft?.id)return;const parent=draft;openCreate({parent_id:parent.id,project_id:parent.project_id});}else if(action==='toggle-filters'){filtersOpen=!filtersOpen;render();}
- else if(action==='workspace-pages'){
-  showWorkspace(true,null,{notify:true});
-  pagesSurface.querySelector('.workspace-pages__sidebar button:not([hidden])')?.focus({preventScroll:true});
- }else if(action==='toggle-search'){searchOpen=!searchOpen;if(!searchOpen)search='';render();if(searchOpen)host.querySelector('[name=search]')?.focus();}else if(action==='clear-filters'){projectFilter=statusFilter=personFilter=priorityFilter='';config.filters=[];render();}else if(action==='help'){capture();if(expanded){expanded=false;render();}onHelp(getAssistantContext());}else if(action==='new'||action==='new-row')newTaskInView();
+ else if(action==='toggle-search'){searchOpen=!searchOpen;if(!searchOpen)search='';render();if(searchOpen)host.querySelector('[name=search]')?.focus();}else if(action==='clear-filters'){projectFilter=statusFilter=personFilter=priorityFilter='';config.filters=[];render();}else if(action==='help'){capture();if(expanded){expanded=false;render();}onHelp(getAssistantContext());}else if(action==='new'||action==='new-row')newTaskInView();
  else if(action==='new-on-date'){
   const time=e.target.closest('[data-day]').dataset.day+'T09:00';
   const field=config.calendar_date_field;
@@ -709,8 +719,10 @@ export function mountWork(container,{api,url,requestFile=null,profiles=[],member
   const overlay=host.querySelector('.wk-overlay'),panel=host.querySelector('.wk-dialog'),main=host.querySelector('.wk');
   const assistant=document.body.classList.contains('panel-assistant-open'),peek=isSidePeek(),covered=assistant&&narrow?.matches&&!expanded;
   const completion=!!completionTask;
-  pagesSurface.hidden=!visible||!workspaceOpen||expanded&&dialog==='task';
+  pagesSurface.hidden=!visible||embedded||!workspacePages||expanded&&dialog==='task';
   pagesSurface.classList.toggle('wk',!pagesSurface.hidden);
+  strip.hidden=pagesSurface.hidden||workspaceOpen;
+  area.classList.toggle('has-tasks',!strip.hidden);
   pagesSurface.inert=!!dialog&&(!peek||completion);
   document.body.classList.toggle('work-dialog-open',visible&&!!dialog&&!peek);
   if(main){
@@ -739,5 +751,5 @@ export function mountWork(container,{api,url,requestFile=null,profiles=[],member
  let boardDrag=mountWorkBoardDrag(host,{getItem:id=>!readOnly&&!busy&&!activeExecution(item(id))?item(id):null,getGroup:boardGroupKey,onMove:moveBoardItem,onAnnounce:announce});
  const propertyPicker=mountWorkPropertyPicker(host,{getModel:propertyModel,onError:e=>{error=e.message;}});
  const submit=e=>{if(e.target.matches('.wk-form')){e.preventDefault();if(dialog==='task'){if(autoEntry){capture();autosave.changed(autoEntry);void autosave.flush(autoEntry,{retry:true});}}else void saveCatalogDialog();}};
- host.ownerDocument.defaultView.addEventListener('resize',resizeTitle);const dismissPageMenu=e=>{for(const menu of host.querySelectorAll('.wk-page-menu[open],.wk-view-menu[open]'))if(!menu.contains(e.target))menu.open=false;};host.ownerDocument.addEventListener('pointerdown',dismissPageMenu,true);const beforeUnload=e=>{if(!readOnly&&autosave.storageError&&autosave.hasPendingDrafts()){e.preventDefault();e.returnValue='';}};host.ownerDocument.defaultView.addEventListener('beforeunload',beforeUnload);const compositionStart=e=>{if(e.target.closest('.wk-dialog'))composing=true;},compositionEnd=e=>{if(composing){composing=false;markTaskDirty();}},pageHide=()=>{if(!disposed&&dialog==='task'&&autoEntry&&autosave.hasPending(autoEntry)){capture();autosave.changed(autoEntry);autosave.persist();}};host.addEventListener('compositionstart',compositionStart);host.addEventListener('compositionend',compositionEnd);host.ownerDocument.defaultView.addEventListener('pagehide',pageHide);host.addEventListener('click',click);host.addEventListener('input',change);host.addEventListener('change',change);host.addEventListener('submit',submit);container.addEventListener('keydown',key);render();load();return {openCreate,openItem,showWorkspace,getAssistantContext,flushAssistantContext,updateItem,setEmbedded(value){embedded=!!value;syncDialogLayout();},setVisible(value){visible=!!value;if(!visible){propertyPicker.close();datePicker.close({restoreFocus:false});}workspacePages?.setVisible(visible&&workspaceOpen);syncDialogLayout();},getItems:()=>structuredClone(items),getProperties:()=>structuredClone(properties),getProjects:()=>structuredClone(projects),getMembers:()=>structuredClone(members),refresh:load,destroy(){if(!disposed&&dialog==='task'&&autoEntry&&!readOnly&&autosave.hasPending(autoEntry)){capture();autosave.changed(autoEntry);autosave.persist();}disposed=true;workspacePages?.destroy();workspaceRowsListeners.clear();boardDrag.destroy();propertyPicker.destroy();deliveriesPanel.destroy();releaseEditor();autosave.dispose();pageDrafts.clear();completionDrafts.clear();completionBusyTasks.clear();datePicker.destroy();layoutObserver?.disconnect();narrow?.removeEventListener?.('change',syncDialogLayout);document.body.classList.remove('work-dialog-open');epoch++;clearTimeout(pollTimer);host.removeEventListener('compositionstart',compositionStart);host.removeEventListener('compositionend',compositionEnd);host.ownerDocument.defaultView.removeEventListener('pagehide',pageHide);host.ownerDocument.defaultView.removeEventListener('beforeunload',beforeUnload);host.ownerDocument.removeEventListener('pointerdown',dismissPageMenu,true);host.ownerDocument.defaultView.removeEventListener('resize',resizeTitle);host.removeEventListener('click',click);host.removeEventListener('input',change);host.removeEventListener('change',change);host.removeEventListener('submit',submit);container.removeEventListener('keydown',key);host.remove();pagesSurface.remove();}};
+ host.ownerDocument.defaultView.addEventListener('resize',resizeTitle);const dismissPageMenu=e=>{for(const menu of host.querySelectorAll('.wk-page-menu[open],.wk-view-menu[open]'))if(!menu.contains(e.target))menu.open=false;};host.ownerDocument.addEventListener('pointerdown',dismissPageMenu,true);const beforeUnload=e=>{if(!readOnly&&autosave.storageError&&autosave.hasPendingDrafts()){e.preventDefault();e.returnValue='';}};host.ownerDocument.defaultView.addEventListener('beforeunload',beforeUnload);const compositionStart=e=>{if(e.target.closest('.wk-dialog'))composing=true;},compositionEnd=e=>{if(composing){composing=false;markTaskDirty();}},pageHide=()=>{if(!disposed&&dialog==='task'&&autoEntry&&autosave.hasPending(autoEntry)){capture();autosave.changed(autoEntry);autosave.persist();}};host.addEventListener('compositionstart',compositionStart);host.addEventListener('compositionend',compositionEnd);host.ownerDocument.defaultView.addEventListener('pagehide',pageHide);host.addEventListener('click',click);host.addEventListener('input',change);host.addEventListener('change',change);host.addEventListener('submit',submit);container.addEventListener('keydown',key);render();load();return {openCreate,openItem,open,getAssistantContext,flushAssistantContext,updateItem,setEmbedded(value){embedded=!!value;syncDialogLayout();},setVisible(value){visible=!!value;if(!visible){propertyPicker.close();datePicker.close({restoreFocus:false});}workspacePages?.setVisible(visible&&!embedded);syncDialogLayout();},getItems:()=>structuredClone(items),getProperties:()=>structuredClone(properties),getProjects:()=>structuredClone(projects),getMembers:()=>structuredClone(members),refresh:load,destroy(){if(!disposed&&dialog==='task'&&autoEntry&&!readOnly&&autosave.hasPending(autoEntry)){capture();autosave.changed(autoEntry);autosave.persist();}disposed=true;workspacePages?.destroy();workspaceRowsListeners.clear();boardDrag.destroy();propertyPicker.destroy();deliveriesPanel.destroy();releaseEditor();autosave.dispose();pageDrafts.clear();completionDrafts.clear();completionBusyTasks.clear();datePicker.destroy();layoutObserver?.disconnect();narrow?.removeEventListener?.('change',syncDialogLayout);document.body.classList.remove('work-dialog-open');epoch++;clearTimeout(pollTimer);host.removeEventListener('compositionstart',compositionStart);host.removeEventListener('compositionend',compositionEnd);host.ownerDocument.defaultView.removeEventListener('pagehide',pageHide);host.ownerDocument.defaultView.removeEventListener('beforeunload',beforeUnload);host.ownerDocument.removeEventListener('pointerdown',dismissPageMenu,true);host.ownerDocument.defaultView.removeEventListener('resize',resizeTitle);host.removeEventListener('click',click);host.removeEventListener('input',change);host.removeEventListener('change',change);host.removeEventListener('submit',submit);container.removeEventListener('keydown',key);area.remove();}};
 }

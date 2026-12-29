@@ -28,6 +28,7 @@ MAX_FOUND = 20
 # How much text one search opens, newest first, after looking at every title.
 MAX_SCAN, OPEN_COST = 2_000_000, 200
 SNIPPET = 120
+STANDS_FOR = re.compile(r'\[(?:Visualização vinculada de tarefas|Página vinculada|PDF anexado à tarefa|Marcador de site|Imagem)\]')
 UUIDS = re.compile('[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 
 
@@ -207,7 +208,7 @@ class OfficeWorkspaceLibrary:
             'databases': ("SELECT id,created FROM office_workspace_database_items WHERE organization=? AND agent=? AND kind='database'", context[:2]),
             'favorites': ('SELECT item_id AS id,created FROM office_workspace_favorites WHERE organization=? AND agent=? AND actor=?', context),
         }.get(scope, (None, None))
-        name = f'favorites:{context[2]}' if scope == 'favorites' else scope
+        name, linked = f'favorites:{context[2]}' if scope == 'favorites' else scope, {}
         if rows is None:
             item_id = identifier(scope)
             if row := self.databases.find(context, 'view', item_id) or self.databases.find(context, 'database', item_id):
@@ -217,11 +218,11 @@ class OfficeWorkspaceLibrary:
                 rows, params = "SELECT id,created FROM office_workspace_database_items WHERE kind='record' AND database_id=?", (base,)
             else:
                 self.access.require_edit(context, self.pages.access_to(context, item_id))
-                rows, params = 'SELECT id,created FROM office_workspace_pages WHERE parent_id=?', (item_id,)
-        found = self.db.execute(f'''SELECT item.id FROM ({rows}) item LEFT JOIN office_workspace_order place
+                rows, params, linked = 'SELECT id,created FROM office_workspace_pages WHERE parent_id=?', (item_id,), self.pages.linked({item_id})
+        found = self.db.execute(f'''SELECT item.id,place.position,? AS parent_id FROM ({rows}) item LEFT JOIN office_workspace_order place
             ON place.organization=? AND place.agent=? AND place.scope=? AND place.item_id=item.id
-            ORDER BY place.position IS NULL,place.position,item.created,item.id''', (*params, *context[:2], name))
-        return name, [row['id'] for row in found]
+            ORDER BY place.position IS NULL,place.position,item.created,item.id''', (scope, *params, *context[:2], name)).fetchall()
+        return name, [row['id'] for row in self.pages.arranged(found, linked)]
 
     def place(self, context, scope, item_id, *, before=None, after=None):
         name, ids = self.ordered(context, scope)
@@ -547,7 +548,9 @@ class OfficeWorkspaceLibrary:
             for value in data.get('values', {}).values():
                 words += value if isinstance(value, list) else [value]
         said = [str(value) for value in words if not isinstance(value, bool) and not UUIDS.fullmatch(str(value))]
-        return ' '.join(filter(None, [plain_text(json.loads(row['body'] or 'null')), *said]))
+        # What stands for a block without words of its own is not something the person wrote.
+        body = STANDS_FOR.sub(' ', plain_text(json.loads(row['body'] or 'null')))
+        return ' '.join(filter(None, [body, *said]))
 
     def look(self, context, q):
         """The search of a person: each item with its place and the stretch of text where the words are."""

@@ -18,6 +18,7 @@ MAX_PARENT_DEPTH = 8
 CHANGE_FIELDS = {'title', 'parent_id', 'document', 'appearance', 'database_source_id'}
 # Our own gallery, drawn by the panel (dist/workspace-appearance.js).
 COVERS = {'mar', 'areia', 'noite', 'mata', 'ceu', 'uva', 'cinza', 'sol'}
+PAGE_LINK = re.compile('"pageId": ?"([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"')
 
 
 ICONS, PICTURES = ('emoji', 'icon_file', 'notion_icon'), ('cover', 'cover_file', 'notion_cover')
@@ -85,14 +86,31 @@ class OfficeWorkspacePages:
     def list(self, context):
         """Every page in the order people gave, with the home of the company and what this person keeps at hand."""
         rows = self.db.execute('''SELECT page.id,page.parent_id,page.title,page.revision,page.created,
-                   page.updated,page.appearance,page.database_source_id FROM office_workspace_pages page
+                   page.updated,page.appearance,page.database_source_id,place.position FROM office_workspace_pages page
             LEFT JOIN office_workspace_access acl ON acl.kind='page' AND acl.id=page.id
             LEFT JOIN office_workspace_order place ON place.organization=page.organization AND place.agent=page.agent
               AND place.scope=coalesce(page.parent_id,'pages') AND place.item_id=page.id
             WHERE page.organization=? AND page.agent=? AND ''' + VISIBLE + ' AND ' + live('page') + '''
             ORDER BY place.position IS NULL,place.position,page.created,page.id LIMIT ?''', (*context, MAX_PAGES)).fetchall()
         library = self.office.workspace_library
+        rows = self.arranged(rows, self.linked({row['parent_id'] for row in rows if row['parent_id'] is not None}))
         return {'pages': [self.summary(context, row) for row in rows], 'home_id': library.home_id(context), 'favorites': library.favorites(context)}
+
+    def linked(self, parent_ids):
+        """Where the text of each of these pages and records names the ones inside it."""
+        found, ids = {}, json.dumps(sorted(parent_ids))
+        for row in self.db.execute('''SELECT id,document FROM office_workspace_pages WHERE id IN (SELECT value FROM json_each(?))
+                UNION ALL SELECT record_id,document FROM office_workspace_record_documents
+                WHERE record_id IN (SELECT value FROM json_each(?))''', (ids, ids)):
+            for page_id in PAGE_LINK.findall(row['document']):
+                found.setdefault((row['id'], page_id), len(found))
+        return found
+
+    @staticmethod
+    def arranged(rows, linked):
+        """The order people gave; where nobody gave one, the pages follow the text of the page above, and then their age."""
+        return sorted(rows, key=lambda row: (row['position'] is None,
+                                             linked.get((row['parent_id'], row['id']), len(linked)) if row['position'] is None else row['position']))
 
     def find(self, context, page_id):
         return self.db.execute('''SELECT page.* FROM office_workspace_pages page

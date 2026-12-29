@@ -74,7 +74,7 @@ function valuesFromFilters(database, config) {
   return Object.fromEntries([...values].filter(([id]) => !conflicts.has(id)));
 }
 
-export function mountWorkspaceDatabases(host, {request, readOnly = false, onChange = () => {}, onAuth = () => {}, onOpenRecord, beside = false} = {}) {
+export function mountWorkspaceDatabases(host, {request, readOnly = false, onChange = () => {}, onAuth = () => {}, onOpenRecord, onOpenDatabase = null, beside = false} = {}) {
   const doc = host.ownerDocument;
   const databases = new Map(), views = new Map();
   let selected = null, selectedView = null, visible = false, started = false, destroyed = false;
@@ -177,6 +177,12 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
     }
   }
 
+  /** The person asked for a base: whoever has the navigation takes them there. */
+  function go(id) {
+    if (onOpenDatabase) onOpenDatabase(id);
+    else if (visible) browse(id, true);
+  }
+
   function browse(id, focus = false) {
     if (destroyed || selected === id) return;
     selected = id || null;
@@ -199,7 +205,7 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
     const list = element('ul');
     for (const db of titlesInOrder(databases.values())) {
       const li = element('li');
-      const link = button(db.name, () => browse(db.id, true), {glyph: 'table', className: 'workspace-db__rail-link'});
+      const link = button(db.name, () => go(db.id), {glyph: 'table', className: 'workspace-db__rail-link'});
       link.dataset.workspaceDatabase = db.id;
       link.title = db.name;
       if (db.id === selected) link.setAttribute('aria-current', 'page');
@@ -239,7 +245,7 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
       const items = element('ul', 'workspace-db__overview');
       for (const db of titlesInOrder(databases.values())) {
         const item = element('li');
-        item.append(button(db.name, () => browse(db.id, true), {glyph: 'table', className: 'workspace-db__overview-link'}));
+        item.append(button(db.name, () => go(db.id), {glyph: 'table', className: 'workspace-db__overview-link'}));
         items.append(item);
       }
       page.append(items);
@@ -469,7 +475,7 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
     }
     const header = element('div', 'workspace-db__header');
     const heading = element('div');
-    heading.append(button('Bases de dados', () => browse(null, true), {className: 'workspace-db__crumb'}));
+    heading.append(button('Bases de dados', () => go(null), {className: 'workspace-db__crumb'}));
     titleRoot(heading, db.name);
     if (db.description) heading.append(element('p', 'workspace-pages__database-description', db.description));
     header.append(heading);
@@ -729,7 +735,7 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
         if (destroyed) return;
         track(item, databases);
         recordMutation({kind: 'database', item});
-        if (!db && visible) browse(item.id, true);
+        if (!db) go(item.id);
         return db ? 'Base atualizada.' : 'Base criada.';
       },
     });
@@ -1020,6 +1026,17 @@ export function mountWorkspaceDatabases(host, {request, readOnly = false, onChan
     },
     openDatabase(id) {
       browse(id || null, true);
+    },
+    createDatabase() {
+      if (destroyed || readOnly) return;
+      if (!started) start();
+      editDatabase();
+    },
+    async editDatabase(id) {
+      if (destroyed || readOnly) return;
+      if (!started) start();
+      if (!databases.has(id)) await getCatalog({refresh: true});
+      if (canEdit(databases.get(id))) editDatabase(databases.get(id));
     },
     async refresh() {
       if (destroyed || !visible) return;

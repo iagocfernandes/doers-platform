@@ -426,6 +426,8 @@ def seed_work_preview(office):
             attrs['config'] = config
         preview_document(target, description, {'type': 'linkedWorkView', 'attrs': attrs})
 
+    home = page('Início da equipe')
+    office.request('office_work_workspace_library_home', A, AA, actor_id=U, body={'page_id': home['id']})
     projects_page = page('Projetos')
     launch = page('Lançamento', projects_page['id'])
     page('Checklist de publicação', launch['id'])
@@ -471,6 +473,7 @@ def seed_work_preview(office):
         'filters': [{'field': area, 'operator': 'equals', 'value': 'Marketing'}],
         'group_by': state, 'visible_properties': ['title', owner, review, published],
     })
+    link_preview(home, processes_view, 'O que a equipe está fazendo agora.', {'layout': 'gallery'})
     link_preview(projects_page, processes_view, 'Processos de Operações para os projetos em andamento.', {
         'filters': [{'field': area, 'operator': 'equals', 'value': 'Operações'}],
     })

@@ -130,7 +130,8 @@ class OrderTests(LibraryCase):
         self.assertEqual(self.titles()[-1], 'Nova')
         children = [self.page(name, two) for name in ('A', 'B')]
         self.library('arrange', scope=two['id'], id=children[1]['id'], before=children[0]['id'])
-        self.assertEqual([page['title'] for page in self.call('pages_list')['pages'] if page['parent_id'] == two['id']], ['B', 'A'])
+        inside = lambda: [page['title'] for page in self.call('pages_list')['pages'] if page['parent_id'] == two['id']]
+        self.assertEqual(inside(), ['B', 'A'])
         bases = [self.base(name) for name in ('Primeira', 'Segunda')]
         self.library('arrange', scope='databases', id=bases[1]['id'], before=bases[0]['id'])
         self.assertEqual([base['name'] for base in self.call('databases_list')['databases']], ['Segunda', 'Primeira'])
@@ -138,6 +139,20 @@ class OrderTests(LibraryCase):
         self.error('not_found', self.library, 'arrange', scope='pages', id=one['id'], before=children[0]['id'])
         for body in ({'scope': 'pages', 'id': one['id']}, {'scope': 'pages', 'id': one['id'], 'after': None}, {'scope': 'x', 'id': one['id'], 'before': None}):
             self.error('invalid_change', self.library, 'arrange', **body)
+
+    def test_until_somebody_arranges_them_pages_follow_the_text_above(self):
+        link = lambda page: {'type': 'workspacePageLink', 'attrs': {'pageId': page['id']}}
+        for parent in (self.page('Guia'), self.record(self.base('Clientes'), 'Aurora')):
+            with self.subTest(parent=parent['title']):
+                children = [self.page(name, parent) for name in ('A', 'B', 'C', 'D')]
+                inside = lambda: [page['title'] for page in self.call('pages_list')['pages'] if page['parent_id'] == parent['id']]
+                self.assertEqual(inside(), ['A', 'B', 'C', 'D'])
+                parent = self.change(parent, document=doc(link(children[3]), link(children[1]), link(children[3])))
+                self.assertEqual(inside(), ['D', 'B', 'A', 'C'])
+                self.library('arrange', scope=parent['id'], id=children[0]['id'], before=children[1]['id'])
+                self.assertEqual(inside(), ['D', 'A', 'B', 'C'])
+                self.change(parent, document=doc(link(children[2]), link(children[1])))
+                self.assertEqual(inside(), ['D', 'A', 'B', 'C'])
 
     def test_each_view_has_its_order_and_a_rule_still_wins(self):
         base = self.base(properties=[{'name': 'Ordem', 'type': 'number'}])

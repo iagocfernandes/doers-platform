@@ -59,6 +59,10 @@ function answer(url,method){
  const thread=org===ORG_A?'c1':'b1';if(/^office\/conversations\/[cb]1$/.test(resource)&&!resource.endsWith(thread))return null;
  if(resource==='office/conversations')return {organization_id:org,agent_id:agent,enabled:true,capabilities:{chat:true},conversations:[{id:thread,kind:'chat',title:'Conversa '+owner(org,'default'),profile_ids:['default'],status:'completed',messages:[{id:'m',role:'assistant',text:'Resposta '+owner(org,'default'),created_at:now}],runs:[],updated_at:now}]};
  if(resource.startsWith('office/conversations/'))return {organization_id:org,agent_id:agent,enabled:true,capabilities:{chat:true},conversation:{id:thread,kind:'chat',title:'Conversa '+owner(org,'default'),profile_ids:['default'],status:'completed',messages:[{id:'m',role:'assistant',text:'Resposta '+owner(org,'default'),created_at:now}],runs:[]}};
+ const page={id:org===ORG_A?'11111111-1111-4111-8111-1111111111aa':'11111111-1111-4111-8111-1111111111bb',title:'Página '+owner(org,'default'),parent_id:null,revision:1,document:null,appearance:{},can_edit:true};
+ if(resource==='work/workspace-pages')return {pages:[page],home_id:page.id,favorites:[]};
+ if(resource==='work/workspace-pages/'+page.id)return {item:page};
+ if(resource==='work/workspace-databases')return {databases:[],views:[]};
  if(resource==='work')return {organization_id:org,agent_id:agent,work_items:[{id:'t1',title:'Tarefa '+owner(org,'default'),status:'todo',revision:1,priority:'normal',property_values:{},execution:{state:'unscheduled'}}],projects:[],property_definitions:[],views:[],capabilities:{create:true,edit:true},total:1};
  return null;
 }

@@ -3,8 +3,10 @@ import {icon} from './ui.js';
 const plain = text => String(text || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
 /** The floating menus of the workspace. One at a time, above everything, whole by keyboard, and a sheet from below on a phone.
- *  Items: {label, glyph | mark, detail, hint, danger, checked, also, run | sub}, {heading}, {line} or {grid: [{label, text | cover, run}], columns}.
- *  `sub` gives the items of the next menu, `hint` is the shortcut at the right and `also` has other words that find the item. */
+ *  Items: {label, glyph | mark, detail, text, hint, danger, checked, disabled, also, run | sub}, {heading}, {line} or {grid: [{label, text | cover, run}], columns}.
+ *  `sub` gives the items of the next menu, `hint` is the shortcut at the right, `text` is a second line and `also` has other words that find the item.
+ *  With `content`, a node of the caller takes the place of the items: a small panel, placed and closed as the menus are.
+ *  With `remote`, the items of each search come from it, already chosen and in order. `chosen` says the same of the ones from `onQuery`. */
 export function createWorkspaceMenu(host) {
   const doc = host.ownerDocument, win = doc.defaultView;
   // The first is the menu; the ones after it came out of an item of the one before.
@@ -21,6 +23,7 @@ export function createWorkspaceMenu(host) {
   function drop(from) {
     win.clearTimeout(hover);
     for (const panel of panels.splice(from)) {
+      win.clearTimeout(panel.wait);
       panel.root.remove();
       panel.source?.setAttribute('aria-expanded', 'false');
       if (panel.inline) for (const name of ['aria-controls', 'aria-activedescendant']) panel.holder.removeAttribute(name);
@@ -108,7 +111,7 @@ export function createWorkspaceMenu(host) {
 
   function run(panel, index, focus = true) {
     const act = panel.acts[index], depth = panels.indexOf(panel) + 1;
-    if (!act) return;
+    if (!act || act.item.disabled) return;
     if (!act.item.sub) {
       close();
       act.item.run();
@@ -153,7 +156,7 @@ export function createWorkspaceMenu(host) {
       plain([item.label, item.detail, item.also].join(' ')).includes(query)].indexOf(true);
     const pool = !query ? items : items.flatMap(item => !item.label ? [] : [item,
       ...(item.sub ? item.sub().filter(inner => inner.label && !inner.sub).map(inner => ({...inner, from: item.label})) : [])]);
-    const shown = query ? pool.filter(item => rank(item) >= 0).sort((a, b) => rank(a) - rank(b)) : items;
+    const shown = query && !panel.remote && !panel.chosen ? pool.filter(item => rank(item) >= 0).sort((a, b) => rank(a) - rank(b)) : items;
     for (const item of shown) {
       if (item.line || item.heading) {
         const part = el('div', item.line ? 'ws-menu__line' : 'ws-menu__heading', item.heading);
@@ -179,7 +182,15 @@ export function createWorkspaceMenu(host) {
           item.mark.setAttribute('aria-hidden', 'true');
           node.append(item.mark);
         } else if (item.glyph) node.insertAdjacentHTML('beforeend', icon(item.glyph));
-        node.append(el('span', 'ws-menu__label', item.label));
+        const label = el('span', 'ws-menu__label', item.label);
+        node.append(label);
+        if (item.disabled) node.setAttribute('aria-disabled', 'true');
+        if (item.text) {
+          node.classList.add('has-text');
+          const more = el('span', 'ws-menu__text');
+          more.append(item.text);
+          label.append(more);
+        }
         if (item.detail || item.from) node.append(el('small', '', item.detail || item.from));
         if (item.checked) node.insertAdjacentHTML('beforeend', icon('check'));
         if (item.hint) {
@@ -196,7 +207,7 @@ export function createWorkspaceMenu(host) {
       }
     }
     if (!panel.acts.length) {
-      const none = el('p', 'ws-menu__heading', 'Nenhum resultado');
+      const none = el('p', 'ws-menu__heading', panel.waiting ? 'Buscando…' : panel.failed || 'Nenhum resultado');
       none.setAttribute('role', 'presentation');
       list.append(none);
     }
@@ -206,7 +217,7 @@ export function createWorkspaceMenu(host) {
   function press(panel, event) {
     const {acts, index, holder, input} = panel, count = acts.length;
     const columns = Number(acts[index]?.node.dataset.columns) || 1;
-    const step = {ArrowDown: columns, ArrowUp: -columns, ...(!holder && columns > 1 && {ArrowRight: 1, ArrowLeft: -1})}[event.key];
+    const step = {ArrowDown: columns, ArrowUp: -columns, ...((!holder || input && !input.value) && columns > 1 && {ArrowRight: 1, ArrowLeft: -1})}[event.key];
     const ends = {Home: 0, End: count - 1}[event.key];
     if (step) {
       if (!count) return true;
@@ -217,7 +228,11 @@ export function createWorkspaceMenu(host) {
     } else if (!input && ends !== undefined) mark(panel, ends);
     else if (event.key === 'ArrowRight' && acts[index]?.item.sub && (!input || input.selectionStart === input.value.length)) run(panel, index);
     else if (event.key === 'ArrowLeft' && panels.length > 1) back();
-    else if (event.key === 'Enter' && holder) run(panel, index);
+    else if (event.key === 'Enter' && holder) {
+      // Whoever types and presses Enter at once means what is being searched, not what was on the screen.
+      if (panel.waiting) panel.enter = true;
+      else run(panel, index);
+    }
     else if (event.key === 'Tab') {
       if (panel.inline) run(panel, index);
       else close();
@@ -225,15 +240,15 @@ export function createWorkspaceMenu(host) {
     return true;
   }
 
-  function show({label, items, find = '', foot = [], width = 265, source = null, inline = false, ...rest}) {
+  function show({label, items = [], find = '', foot = [], width = 265, source = null, inline = false, content = null, ...rest}) {
     const root = el('div', 'ws-menu'), id = 'ws-menu-' + crypto.randomUUID();
     root.setAttribute('popover', 'manual');
-    root.setAttribute('role', find ? 'dialog' : inline ? 'presentation' : 'menu');
+    root.setAttribute('role', find || content ? 'dialog' : inline ? 'presentation' : 'menu');
     root.setAttribute('aria-label', label);
     root.style.width = width + 'px';
     const list = el('div', 'ws-menu__list');
     list.id = id;
-    const panel = {root, list, items, id, source, inline, acts: [], index: 0, query: '', input: null, holder: inline || null, ...rest};
+    const panel = {root, list, items, id, source, inline, content, acts: [], index: 0, query: '', input: null, holder: inline || null, ...rest};
     if (source) {
       // On a phone the menus cover each other: this is the way back.
       const last = el('button', 'ws-menu__back');
@@ -261,7 +276,10 @@ export function createWorkspaceMenu(host) {
       list.setAttribute('role', 'listbox');
       list.setAttribute('aria-label', label);
     }
-    root.append(list);
+    if (content) {
+      root.classList.add('is-panel');
+      root.append(content);
+    } else root.append(list);
     if (foot.length) {
       const last = el('div', 'ws-menu__foot');
       last.append(...foot.map(text => el('span', '', text)));
@@ -269,13 +287,14 @@ export function createWorkspaceMenu(host) {
     }
     root.addEventListener('keydown', event => {
       if (event.isComposing) return;
-      if (press(panel, event)) event.preventDefault();
+      if (!content && press(panel, event)) event.preventDefault();
       event.stopPropagation();
     });
     panels.push(panel);
     host.append(root);
     root.showPopover?.();
-    draw(panel);
+    if (panel.remote) void ask(panel);
+    if (!content) draw(panel);
     place(panel);
     mark(panel, 0, false);
     return panel;
@@ -284,10 +303,36 @@ export function createWorkspaceMenu(host) {
   function filter(panel, query) {
     if (panels.length > 1) drop(1);
     panel.query = query;
+    if (panel.remote) {
+      Object.assign(panel, {waiting: true, enter: false});
+      win.clearTimeout(panel.wait);
+      panel.wait = win.setTimeout(() => void ask(panel), 140);
+      return;
+    }
     if (panel.onQuery) panel.items = panel.onQuery(query);
     draw(panel);
     mark(panel, 0);
     place(panel);
+  }
+
+  /** What was found stays on the screen until the next answer. An answer that is late for what is now written is left out. */
+  async function ask(panel) {
+    const {query} = panel;
+    Object.assign(panel, {waiting: true, failed: ''});
+    panel.list.setAttribute('aria-busy', 'true');
+    let items = [], failed = '';
+    try {
+      items = await panel.remote(query);
+    } catch (error) {
+      failed = error?.message || 'Não deu para buscar agora.';
+    }
+    if (!panels.includes(panel) || panel.query !== query) return;
+    Object.assign(panel, {items, failed, waiting: false});
+    panel.list.removeAttribute('aria-busy');
+    draw(panel);
+    mark(panel, 0);
+    place(panel);
+    if (panel.enter) run(panel, 0);
   }
 
   /** `anchor` is the control that opened it, a rectangle, or a function that gives one, for what can move. Asking again from the same control closes it.
@@ -299,8 +344,9 @@ export function createWorkspaceMenu(host) {
     const rectNow = typeof anchor === 'function' ? anchor : null;
     const panel = show({align: 'start', ...options, opener, rectNow, rect: opener || rectNow ? null : anchor});
     opener?.setAttribute('aria-expanded', 'true');
-    const {input, inline} = panel;
-    if (!input && !inline) panel.acts[0]?.node.focus({preventScroll: true});
+    const {input, inline, content} = panel;
+    if (content) (content.querySelector('[autofocus]') || content.querySelector('button, input, select') || content).focus({preventScroll: true});
+    else if (!input && !inline) panel.acts[0]?.node.focus({preventScroll: true});
     // On a touch screen the keyboard only comes up when the person asks for it.
     else if (input && !win.matchMedia?.('(pointer: coarse)').matches) input.focus({preventScroll: true});
     doc.addEventListener('pointerdown', outside, true);
@@ -313,6 +359,8 @@ export function createWorkspaceMenu(host) {
     open, close,
     key: event => panels[0]?.inline ? press(top(), event) : false,
     filter: query => panels[0] && filter(panels[0], query),
+    /** A panel that changed its size goes back to its place. */
+    settle: () => panels[0] && place(panels[0]),
     get isOpen() {return panels.length > 0;},
     get count() {return panels[0]?.acts.length || 0;},
   };

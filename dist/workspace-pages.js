@@ -2,9 +2,15 @@ import {icon} from './ui.js';
 import {createWorkAutosave, sameWorkValue} from './work-autosave.js';
 import {mountWorkspaceFiles} from './work-task-files.js';
 import {viewLayouts} from './work-view-config.js';
-import {anyOf, coverNames, coverOf, iconOf, pageEmojis} from './workspace-appearance.js';
+import {dressed, iconOf} from './workspace-appearance.js';
 import {mountWorkspaceDatabases, workspaceViewLayouts} from './workspace-databases.js';
+import {createPageHead} from './workspace-head.js';
+import {createImageStore} from './workspace-images.js';
 import {createWorkspaceMenu} from './workspace-menu.js';
+import {openWorkspaceSearch} from './workspace-search.js';
+import {openShare} from './workspace-share.js';
+import {createWorkspaceSidebar} from './workspace-sidebar.js';
+import {openTrash} from './workspace-trash.js';
 
 const databaseResource = '/workspace-databases';
 const NO_DATABASE = '';
@@ -13,6 +19,7 @@ const resource = '/workspace-pages';
 const maxParentDepth = 8;
 const blankTitle = 'Nova página';
 const sidebarKey = 'doers.work.sidebar';
+const lastPlace = 1e9;
 const pagePath = id => resource + '/' + encodeURIComponent(id);
 const uuid = /^[\da-f]{8}-[\da-f]{4}-[1-5][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
 const list = value => Array.isArray(value) ? value : [];
@@ -21,11 +28,13 @@ const titleOrder = new Intl.Collator('pt-BR', {numeric: true, sensitivity: 'base
 const fields = page => ({
   title: page.title.trim(), document: page.document ?? null,
   ...(page.database_id ? {values: page.values ?? {}} : {parent_id: page.parent_id ?? null}),
-  ...(!page.database_id && page.appearance && {appearance: page.appearance}),
+  ...(page.appearance && {appearance: page.appearance}),
 });
-const savedFields = page => fields(page.database_id ? page : {...page, appearance: page.appearance ?? {}});
+const savedFields = page => fields({...page, appearance: page.appearance ?? {}});
 const changesFrom = (values, base) => Object.fromEntries(Object.entries(values).filter(([key, value]) => !sameWorkValue(value, base?.[key])));
 const confirmedPage = (page, id = page?.id) => Boolean(id && page?.id === id && typeof page.title === 'string' && Number.isInteger(page.revision));
+// What a link says about a page that does not open.
+const outOfReach = {trashed: ['Na lixeira', 'trash'], restricted: ['Página restrita', 'lock'], missing: ['Página não encontrada', 'document']};
 
 function* documentBlocks(node, type) {
   if (node?.type === type) yield node.attrs;
@@ -71,33 +80,35 @@ function pageChanges(form, base) {
 export function mountWorkspacePages(host, {
   request, requestFile, readOnly = false, migrationScope = null, storageScope = {}, onOpenTask = () => {}, onNavigate = () => {},
   listViews = () => [], properties = () => [], projectName, assigneeName, projects = () => [],
-  createLinkedView, subscribeRows, loadEditor, onBackToTasks, onAuth = () => {},
+  createLinkedView, subscribeRows, loadEditor, onAuth = () => {}, people = () => [], onNavigationChange = () => {},
   // Beside a conversation only the open item shows; whoever mounted it draws the header and the way back.
-  beside = false, onOpenDatabase = () => {}, onChanged = () => {}, spaceName = '',
+  beside = false, onChanged = () => {}, spaceName = '',
 } = {}) {
   const doc = host.ownerDocument;
   const win = doc.defaultView;
-  const records = new Map();
-  const recordPages = new Map();
+  const records = new Map(), recordPages = new Map();
+  // Where each page is among the others, and the pages this screen only knows by name.
+  const places = new Map(), named = new Map(), asked = new Set();
   const loadingParents = new Set();
   const pageListeners = new Set();
-  const expanded = new Set();
-  let started = false, visible = false, destroyed = false, indexReady = false, indexLoading = false;
+  let started = false, visible = false, destroyed = false, indexReady = false, indexLoading = false, indexAgain = false;
   let indexError = '', selected = null, current = null, editor = null, editorFiles = null, modal = null;
-  let activeLoad = 0, autosave, composing = false, lost = false;
-  let shell, sidebar, tree, bases, openNavigation, closeNavigation, breadcrumbs, actions, content, toast, menus;
-  let coverSlot, iconSlot, controlSlot, article;
+  let activeLoad = 0, autosave, composing = false, lost = false, merges = 0;
+  let shell, sidebar, openNavigation, breadcrumbs, pageTools, baseTools, content, toast, menus, head, article;
+  // What fills the screen beside the navigation: a page, the bases or, in a surface of their own, the tasks.
+  let area = 'page', openBase = null, homeId = null, wantsHome = false, makingHome = false, homeError = '';
+  let favorites = [], recents = [], recentKey = '';
   // The sidebar has three ways of being: the one the person left, a drawer on a phone, and out of the way of a full-page database.
-  let sidebarClosed = false, drawerOpen = false, fullPageOpen = false, narrow = null, clock = 0, toastTimer = 0;
+  let sidebarClosed = false, drawerOpen = false, fullPageOpen = false, narrow = null, clock = 0, toastTimer = 0, revealed = null;
   let creating = false, titleToSelect = null, blockToShow = null;
   const sending = new WeakSet();
-  const blankKeys = new Map(), closedSections = new Set(), edited = new Map();
+  const blankKeys = new Map(), edited = new Map();
   let titleField, descriptionLine, editorSlot, statusLine, recovery, legacyLinks;
 
-  let pageMain, databaseArea, databaseMount, databasesLink, returnToPage, databaseManager;
-  let databaseMode = false, catalogLoad = null, databases = [], databaseViews = [], databaseOrigin;
+  let databaseArea, databaseMount, databaseManager, catalogLoad = null, databases = [], databaseViews = [];
   const importPanels = new Map();
   const databaseListeners = new Set();
+  const images = createImageStore({requestFile, win});
   const allViews = () => [
     ...list(listViews()),
     ...databaseViews.map(view => ({
@@ -120,7 +131,8 @@ export function mountWorkspacePages(host, {
       }
       databases = result.databases;
       databaseViews = result.views;
-      renderBases();
+      sidebar?.render();
+      if (area === 'databases') showBase();
       if (current?.form.database_source_id && descriptionLine) {
         descriptionLine.textContent = databaseById(current.form.database_source_id)?.description || '';
       }
@@ -140,76 +152,95 @@ export function mountWorkspacePages(host, {
     void refreshIndex();
   }
 
-  async function toggleImport({trigger, area, mount, panel}) {
+  async function toggleImport({trigger, area: panelArea, mount, panel}) {
     if (readOnly || !migrationScope || destroyed || !visible || trigger.disabled) return;
-    area.hidden = !area.hidden;
-    trigger.setAttribute('aria-expanded', String(!area.hidden));
-    if (area.hidden || panel) return;
+    panelArea.hidden = !panelArea.hidden;
+    trigger.setAttribute('aria-expanded', String(!panelArea.hidden));
+    if (panelArea.hidden || panel) return;
     trigger.disabled = true;
     try {
       const mountPanel = await mount();
-      if (!destroyed) importPanels.get(trigger).panel = mountPanel(area, {
+      if (!destroyed) importPanels.get(trigger).panel = mountPanel(panelArea, {
         request, scope: migrationScope, onAuth,
         onImported() {
           if (destroyed) return;
           databaseChanged();
           void refreshIndex();
-          if (databaseMode) void databaseManager?.refresh();
+          if (area === 'databases') void databaseManager?.refresh();
         },
       });
     } catch {
-      area.textContent = 'Não foi possível carregar a importação. Feche e abra novamente para tentar.';
+      panelArea.textContent = 'Não foi possível carregar a importação. Feche e abra novamente para tentar.';
     } finally {
       if (!destroyed) trigger.disabled = false;
     }
   }
 
   function addImport(label, suffix, mount) {
-    const area = el('section', 'workspace-pages__import');
-    area.id = `${sidebar.id}-${suffix}`;
-    area.hidden = true;
+    const panelArea = el('section', 'workspace-pages__import');
+    panelArea.id = `workspace-${suffix}-${crypto.randomUUID()}`;
+    panelArea.hidden = true;
     const trigger = button(label, () => void toggleImport(importPanels.get(trigger)), {className:'workspace-pages__button'});
-    trigger.setAttribute('aria-controls', area.id);
+    trigger.setAttribute('aria-controls', panelArea.id);
     trigger.setAttribute('aria-expanded', 'false');
-    importPanels.set(trigger, {trigger, area, mount, panel: null});
-    databaseArea.append(trigger, area);
+    importPanels.set(trigger, {trigger, area: panelArea, mount, panel: null});
+    databaseArea.append(trigger, panelArea);
   }
 
   function getDatabaseManager() {
     if (!databaseManager) databaseManager = mountWorkspaceDatabases(databaseMount, {
       request, readOnly, onChange: databaseChanged, onAuth, beside,
       onOpenRecord: row => navigate(row.id, {announce: true, focus: true}),
+      onOpenDatabase: id => openDatabases(id, {announce: true}),
     });
     return databaseManager;
   }
 
-  function openDatabases(databaseId) {
-    if (!visible || destroyed) return;
-    if (!databaseMode) databaseOrigin = doc.activeElement;
-    databaseMode = true;
-    if (databaseId) onOpenDatabase(databaseId);
-    shell.classList.add('is-database-mode');
+  /** The list of bases, or one of them, with the same navigation and the same path at the top as the pages. */
+  function openDatabases(databaseId = null, {announce = false} = {}) {
+    if (destroyed) return;
+    const moved = area !== 'databases' || openBase !== databaseId;
+    wantsHome = false;
+    openBase = databaseId;
+    setArea('databases');
+    if (databaseId) {
+      visit('database', databaseId);
+    }
+    if (announce && moved) onNavigate(databaseId ? {kind: 'database', id: databaseId} : {kind: 'databases'});
+    if (!started || !moved) return;
     const manager = getDatabaseManager();
-    pageMain.hidden = true;
-    databaseArea.hidden = false;
-    databasesLink.setAttribute('aria-current', 'page');
+    manager.setVisible(visible);
+    void manager.openDatabase(databaseId);
+    showBase();
+  }
+
+  /** The name of the open base and what can be done with it, at the top. */
+  function showBase() {
+    const base = openBase && databaseById(openBase);
+    importPanels.forEach(({trigger, area: panelArea}) => {
+      trigger.hidden = Boolean(openBase);
+      if (openBase) panelArea.hidden = true;
+    });
+    baseTools.replaceChildren(...(base ? itemTools({kind: 'database', id: base.id, title: base.name}, canEdit(base)) : []));
+    renderBreadcrumbs();
+  }
+
+  function setArea(next) {
+    const before = area;
+    area = next;
+    if (!shell) return;
+    if (before === 'page' && next !== 'page' && current?.state === 'dirty' && !composing) void save(current);
+    shell.classList.toggle('is-tasks-mode', next === 'tasks');
+    shell.classList.toggle('is-database-mode', next === 'databases');
+    content.hidden = pageTools.hidden = next !== 'page';
+    databaseArea.hidden = baseTools.hidden = next !== 'databases';
+    if (next !== 'databases') databaseManager?.setVisible(false);
     menus.close(false);
     drawerOpen = false;
     syncNavigation();
-    manager.setVisible(true);
-    returnToPage.focus({preventScroll: true});
-    if (databaseId) void manager.openDatabase(databaseId);
-  }
-
-  function closeDatabases(restoreFocus = false) {
-    if (!databaseMode) return;
-    databaseMode = false;
-    shell.classList.remove('is-database-mode');
-    databaseManager?.setVisible(false);
-    databaseArea.hidden = true;
-    pageMain.hidden = false;
-    databasesLink.removeAttribute('aria-current');
-    if (restoreFocus) (databaseOrigin?.isConnected ? databaseOrigin : databasesLink).focus({preventScroll: true});
+    if (before === next) return;
+    renderBreadcrumbs();
+    sidebar?.render();
   }
 
   async function saveDatabaseView(database, values, idempotencyKey) {
@@ -222,12 +253,12 @@ export function mountWorkspacePages(host, {
     return view;
   }
 
-  const el = (tag, className = '', text = '') => {
+  function el(tag, className = '', text = '') {
     const node = doc.createElement(tag);
     node.className = className;
     node.textContent = text;
     return node;
-  };
+  }
   function button(label, action, {glyph, iconOnly = false, className = ''} = {}) {
     const node = el('button', className);
     node.type = 'button';
@@ -241,25 +272,24 @@ export function mountWorkspacePages(host, {
     node.addEventListener('click', action);
     return node;
   }
-  function pageIcon(appearance) {
-    const known = iconOf(appearance);
-    if (!known) return null;
-    const mark = el('span', 'workspace-page-icon', known.emoji || '');
-    mark.setAttribute('aria-hidden', 'true');
-    if (known.tone) {
-      mark.dataset.tone = known.tone;
-      mark.innerHTML = icon('document');
-    }
-    return mark;
-  }
-  function pageMark(page) {
-    const known = pageIcon(page?.appearance);
-    if (known) return known;
+  function glyphMark(name) {
     const mark = el('span', 'workspace-page-icon');
     mark.setAttribute('aria-hidden', 'true');
-    mark.innerHTML = icon('document');
+    mark.innerHTML = icon(name);
     return mark;
   }
+  function pageIcon(page) {
+    const known = iconOf(page?.appearance);
+    if (!known) return null;
+    const mark = known.tone ? glyphMark('document') : el('span', 'workspace-page-icon', known.emoji || '');
+    mark.setAttribute('aria-hidden', 'true');
+    if (known.file) mark.append(images.draw(doc, page.id, known.file, {soon: true}));
+    if (known.tone) mark.dataset.tone = known.tone;
+    return mark;
+  }
+  const pageMark = page => pageIcon(page) || glyphMark('document');
+  const itemMark = item => item.kind === 'database' ? glyphMark('table') : item.kind === 'task' ? glyphMark('typeTask')
+    : item.kind === 'view' ? glyphMark('list') : pageMark(item);
   /** A short notice. With an action (`{label, run}`), it stays longer and has a button. */
   function say(text, action = null) {
     const hide = () => toast.classList.remove('is-visible');
@@ -272,26 +302,17 @@ export function mountWorkspacePages(host, {
     win.clearTimeout(toastTimer);
     toastTimer = win.setTimeout(hide, action ? 8000 : 2600);
   }
-  const addressOf = (id, block) => new URL('#work/pages/' + [id, block].filter(Boolean).map(encodeURIComponent).join('/'), doc.location.href).href;
-  async function copyAddress(id, block = null) {
+  const addressOf = (id, block, kind = 'page') => new URL(`#work/${kind === 'database' ? 'databases' : 'pages'}/`
+    + [id, block].filter(Boolean).map(encodeURIComponent).join('/'), doc.location.href).href;
+  async function copyAddress(id, block = null, kind = 'page') {
     try {
-      await win.navigator.clipboard.writeText(addressOf(id, block));
+      await win.navigator.clipboard.writeText(addressOf(id, block, kind));
       say('Link copiado');
       return true;
     } catch {
       say('O navegador não deixou copiar o link.');
       return false;
     }
-  }
-  function navButton(id, label, className = '') {
-    const node = button(label, () => navigate(id, {announce: true, focus: true}), {className});
-    if (id) {
-      node.prepend(pageMark(knownPage(id)));
-      node.dataset.workspacePage = id;
-    }
-    if (selected === id) node.setAttribute('aria-current', 'page');
-    node.title = label;
-    return node;
   }
   function message(error, fallback) {
     if (error?.status === 401 && !destroyed) onAuth();
@@ -302,10 +323,8 @@ export function mountWorkspacePages(host, {
     const previous = target.get(page.id);
     if (!previous || previous.revision <= page.revision) {
       target.set(page.id, {id: page.id, title: page.title, parent_id: page.parent_id ?? null,
-        database_id: page.database_id, revision: page.revision,
+        database_id: page.database_id, revision: page.revision, merge: ++merges,
         restricted: page.restricted === true, private: page.private === true, can_edit: page.can_edit,
-        childOrder: page.document ? [...new Set([...documentBlocks(page.document, 'workspacePageLink')].map(attrs => attrs.pageId))]
-          : previous?.revision === page.revision ? previous.childOrder : undefined,
         appearance: page.appearance});
       const at = Date.parse(page.updated_at);
       if (at) edited.set(page.id, at);
@@ -323,25 +342,27 @@ export function mountWorkspacePages(host, {
     }
     return path;
   }
-  function expandAncestors(id) {
-    for (const parent of ancestors(id).slice(0, -1)) expanded.add(parent.id);
+  const childrenOf = id => [...records.values()].filter(page => page.parent_id === id)
+    .sort((a, b) => (places.get(a.id) ?? lastPlace) - (places.get(b.id) ?? lastPlace));
+  const depthUnder = (id, seen = new Set()) => seen.has(id) ? 0
+    : Math.max(0, ...childrenOf(id).map(child => 1 + depthUnder(child.id, new Set([...seen, id]))));
+  /** Whether a page can go inside another: not inside itself, not too deep, and never where what everybody sees would be closed to some. */
+  function fits(page, parentId) {
+    const path = ancestors(parentId), parent = path.at(-1);
+    return Boolean(parent) && canEdit(parent) && !path.some(each => each.id === page.id)
+      && path.length + depthUnder(page.id) <= maxParentDepth && (page.restricted || !parent.restricted);
   }
-  function childrenOf(id) {
-    const children = ordered([...records.values()].filter(page => page.parent_id === id));
-    const order = knownPage(id)?.childOrder;
-    if (!order?.length) return children;
-    const ranks = new Map(order.map((child, index) => [child, index]));
-    return children.sort((a, b) => (ranks.get(a.id) ?? order.length) - (ranks.get(b.id) ?? order.length));
-  }
-  const isFullPage = () => shell.classList.contains('is-full-database-page');
+  const isFullPage = () => area === 'page' && shell.classList.contains('is-full-database-page');
   const navigationOpen = () => narrow?.matches ? drawerOpen : isFullPage() ? fullPageOpen : !sidebarClosed;
 
   function syncNavigation() {
+    if (!sidebar) return;
     const open = navigationOpen();
     shell.classList.toggle('is-navigation-open', open);
-    sidebar.inert = !open;
+    sidebar.node.inert = !open;
     openNavigation.hidden = open;
-    for (const control of [openNavigation, closeNavigation]) control.setAttribute('aria-expanded', String(open));
+    for (const control of [openNavigation, sidebar.closeNavigation]) control.setAttribute('aria-expanded', String(open));
+    onNavigationChange(open);
   }
 
   function setNavigation(open, focus = false) {
@@ -353,11 +374,11 @@ export function mountWorkspacePages(host, {
     }
     menus.close(false);
     syncNavigation();
-    if (focus) (open ? tree.querySelector('[aria-current="page"]') || closeNavigation : openNavigation).focus({preventScroll: true});
+    if (focus) (open ? sidebar.current() || sidebar.closeNavigation : openNavigation).focus({preventScroll: true});
   }
 
   function shortcuts(event) {
-    if (event.defaultPrevented || !visible || modal || databaseMode || beside || doc.querySelector('#sidebar.open')) return;
+    if (event.defaultPrevented || !visible || modal || beside || host.closest('[inert]') || doc.querySelector('#sidebar.open')) return;
     if (event.key === 'Escape' && navigationOpen() && (narrow?.matches || isFullPage())) {
       event.preventDefault();
       setNavigation(false, true);
@@ -375,22 +396,68 @@ export function mountWorkspacePages(host, {
 
   const placeOf = page => ancestors(page.id).slice(0, -1).map(parent => parent.title).join(' / ');
 
+  // What was open lately stays in this browser, only by its number: the names come from what the person may see now.
+  function readRecents() {
+    try {
+      recents = list(JSON.parse(win.localStorage.getItem(recentKey)))
+        .filter(item => uuid.test(item?.id) && ['page', 'record', 'database'].includes(item.kind)).slice(0, 12);
+    } catch {}
+  }
+  function visit(kind, id) {
+    if (beside || id === homeId) return;
+    recents = [{kind, id}, ...recents.filter(item => item.id !== id)].slice(0, 12);
+    try {win.localStorage.setItem(recentKey, JSON.stringify(recents));} catch {}
+    sidebar?.render();
+  }
+  function resolved({kind, id}) {
+    if (kind === 'database') return databaseById(id) && {kind, id, title: databaseById(id).name};
+    const page = knownPage(id) || named.get(id);
+    return page && {...page, kind: page.database_id ? 'record' : kind, id};
+  }
+  const lately = count => recents.map(resolved).filter(item => item && !item.unavailable).slice(0, count);
+
+  /** The names of pages that are not in the list: records of a base, and what a text still links to after it went away. */
+  async function learnNames(ids) {
+    const wanted = [...new Set(ids)].filter(id => uuid.test(id) && !knownPage(id) && !asked.has(id)).slice(0, 40);
+    if (!wanted.length) return;
+    wanted.forEach(id => asked.add(id));
+    try {
+      const result = await request('/cards?' + wanted.map(id => 'ref=' + encodeURIComponent('page:' + id)).join('&'));
+      if (destroyed) return;
+      for (const card of list(result?.cards)) named.set(card.id, card);
+      sidebar?.render();
+      for (const listener of pageListeners) listener();
+    } catch {
+      wanted.forEach(id => asked.delete(id));
+    }
+  }
+
+  const openItem = (kind, id) => {
+    if (kind === 'tasks') goTasks();
+    else if (kind === 'task') onOpenTask(id);
+    else if (kind === 'database') openDatabases(id, {announce: true});
+    else navigate(id, {announce: true, focus: true});
+  };
+  function goTasks() {
+    wantsHome = false;
+    setArea('tasks');
+    onNavigate({kind: 'tasks'});
+  }
+
   function openSearch() {
-    const width = Math.min(560, win.innerWidth - 32), left = (win.innerWidth - width) / 2;
-    menus.open({left, right: left + width, top: 86, bottom: 86}, {
-      label: 'Buscar páginas', find: 'Buscar páginas', width,
-      items: ordered(records.values()).map(page => ({
-        label: page.title, detail: placeOf(page), mark: pageMark(page),
-        run: () => navigate(page.id, {announce: true, focus: true}),
-      })),
+    openWorkspaceSearch({
+      menus, doc, request, mark: itemMark, open: openItem, lately: () => lately(6),
+      byName: query => ordered(records.values()).filter(page => !query || page.title.toLowerCase().includes(query.toLowerCase())).slice(0, 30)
+        .map(page => ({...page, kind: 'page', detail: placeOf(page)})),
+      create: readOnly ? null : title => void createBlank(null, {title: title.slice(0, 160)}),
     });
   }
 
   /** A blank page right away, as somebody who just wants to write expects. A second try after a lost answer does not make two. */
-  async function createBlank(parentId, {alone = false, insert = null} = {}) {
+  async function createBlank(parentId, {alone = false, insert = null, title = blankTitle} = {}) {
     if (readOnly || creating || destroyed) return;
     creating = true;
-    const body = {title: blankTitle, parent_id: parentId, ...(alone && {access: ownAccess})}, same = JSON.stringify(body);
+    const body = {title, parent_id: parentId, ...(alone && {access: ownAccess})}, same = JSON.stringify(body);
     if (!blankKeys.has(same)) blankKeys.set(same, crypto.randomUUID());
     try {
       const page = (await request(resource, {method: 'POST', body: {...body, idempotency_key: blankKeys.get(same)}}))?.item;
@@ -398,12 +465,12 @@ export function mountWorkspacePages(host, {
       blankKeys.delete(same);
       if (destroyed) return;
       mergeRecord(page);
-      if (parentId) expanded.add(parentId);
+      if (parentId) sidebar?.expanded.add(parentId);
       onChanged();
       // Without the link in its text, the parent still lists the page under it.
       insert?.(page.id);
       if (visible) {
-        titleToSelect = page.id;
+        if (title === blankTitle) titleToSelect = page.id;
         navigate(page.id, {announce: true, focus: true});
       } else refreshNavigation();
     } catch (error) {
@@ -416,12 +483,12 @@ export function mountWorkspacePages(host, {
 
   /** Inside the page that is open, the new one also enters the text, as when it is made with "/". */
   function createInside(id) {
-    if (current?.form.id !== id || !editor?.openWorkspacePagePickerAtEnd) return void createBlank(id);
+    if (area !== 'page' || current?.form.id !== id || !editor?.openWorkspacePagePickerAtEnd) return void createBlank(id);
     editor.openWorkspacePagePickerAtEnd();
   }
 
   function renamePage(id) {
-    if (current?.form.id === id && titleField) {
+    if (area === 'page' && current?.form.id === id && titleField) {
       titleField.focus();
       titleField.select();
       return;
@@ -432,20 +499,80 @@ export function mountWorkspacePages(host, {
 
   const canNest = page => canEdit(page) && ancestors(page.id).length <= maxParentDepth;
 
-  function pageActions(page, opener) {
-    const open = current?.form.id === page.id, editable = canEdit(open ? current.form : page), record = Boolean(page.database_id);
-    const at = edited.get(page.id), words = open ? wordsIn(current.form.document) : 0;
+  // What can be done with a page, a record or a base, from the navigation, from the top of the page or from its menu.
+
+  const isFavorite = id => favorites.some(item => item.id === id);
+  function showFavorites() {
+    sidebar?.render();
+    for (const star of shell.querySelectorAll('[data-workspace-star]')) {
+      const on = isFavorite(star.dataset.workspaceStar), label = on ? 'Remover dos favoritos' : 'Adicionar aos favoritos';
+      star.innerHTML = icon(on ? 'starFilled' : 'star');
+      star.classList.toggle('is-on', on);
+      star.setAttribute('aria-pressed', String(on));
+      star.setAttribute('aria-label', label);
+      star.title = label;
+    }
+  }
+  async function keepAtHand({kind, id, title, appearance}, favorite) {
+    const before = favorites;
+    favorites = favorite ? [...favorites, {kind, id, title, appearance}] : favorites.filter(item => item.id !== id);
+    showFavorites();
+    try {
+      favorites = list((await persistently(() => request('/workspace/favorites', {method: 'POST', body: {kind, id, favorite}})))?.favorites);
+    } catch (error) {
+      favorites = before;
+      if (!destroyed) say(message(error, 'Não deu para mudar os favoritos agora.'));
+    }
+    if (!destroyed) showFavorites();
+  }
+
+  function shareItem({kind, id}, opener) {
+    const base = kind === 'record' && databaseById(knownPage(id)?.database_id);
+    openShare(opener, {
+      menus, el, button, request, people, actorId, kind, id, message, address: addressOf(id, null, kind), copy: () => copyAddress(id, null, kind),
+      note: kind === 'record' ? `Quem vê a base${base ? ' ' + base.name : ''}` : '',
+      onChange(result) {
+        if (result.apart) say(result.apart === 1 ? 'Uma página de outra pessoa saiu daqui e continua com ela.' : `${result.apart} páginas de outras pessoas saíram daqui e continuam com elas.`);
+        void refreshIndex();
+        databaseChanged();
+      },
+    });
+  }
+
+  function itemTools(item, editable) {
+    const star = readOnly ? null : button('Adicionar aos favoritos', () => void keepAtHand({...item, ...resolved(item)}, !isFavorite(item.id)),
+      {glyph: 'star', iconOnly: true, className: 'workspace-pages__icon-button'});
+    if (star) star.dataset.workspaceStar = item.id;
+    const share = button('Compartilhar', () => shareItem(item, share), {glyph: 'group', className: 'workspace-pages__share'});
+    const more = button(item.kind === 'database' ? 'Ações da base' : 'Ações da página', () => itemActions({...item, ...resolved(item)}, more),
+      {glyph: 'more', iconOnly: true, className: 'workspace-pages__icon-button'});
+    for (const control of [share, more]) control.setAttribute('aria-haspopup', 'dialog');
+    queueMicrotask(showFavorites);
+    return [share, button(item.kind === 'database' ? 'Copiar link da base' : 'Copiar link da página', () => void copyAddress(item.id, null, item.kind),
+      {glyph: 'link', iconOnly: true, className: 'workspace-pages__icon-button workspace-pages__copy'}), ...(star ? [star] : []), ...(editable ? [more] : [])];
+  }
+
+  function itemActions(item, opener) {
+    const {kind, id} = item, open = area === 'page' && current?.form.id === id, base = kind === 'database';
+    const page = base ? null : knownPage(id) || item, editable = canEdit(base ? databaseById(id) : open ? current.form : page);
+    const at = edited.get(id), words = open ? wordsIn(current.form.document) : 0, kept = isFavorite(id);
     menus.open(opener, {
-      label: 'Ações de ' + page.title, find: 'Buscar ações…', width: 257, align: opener.closest('nav') ? 'start' : 'end',
-      returnTo: () => tree.querySelector(`[data-workspace-actions="${page.id}"]`),
+      label: 'Ações de ' + item.title, find: 'Buscar ações…', width: 257, align: opener.closest('nav') ? 'start' : 'end',
+      returnTo: () => sidebar?.actionsOf(id),
       items: [
-        {label: 'Copiar link', glyph: 'link', run: () => void copyAddress(page.id)},
+        ...(readOnly ? [] : [{label: kept ? 'Remover dos favoritos' : 'Adicionar aos favoritos', glyph: kept ? 'starFilled' : 'star',
+          run: () => void keepAtHand(item, !kept)}, {line: true}]),
+        {label: 'Copiar link', glyph: 'link', run: () => void copyAddress(id, null, kind)},
         ...(editable ? [
-          {label: 'Renomear', glyph: 'edit', run: () => renamePage(page.id)},
-          ...(canNest(page) ? [{label: 'Nova página dentro', glyph: 'plus', run: () => createInside(page.id)}] : []),
-          ...(record ? [] : [{label: 'Mover para', glyph: 'move', run: () => openMove(page, opener)}]),
+          {label: 'Duplicar', glyph: 'copy', run: () => void duplicate(item)},
+          {label: 'Renomear', glyph: 'edit', run: () => base ? renameBase(id) : renamePage(id)},
+          ...(base || !canNest(page) ? [] : [{label: 'Nova página dentro', glyph: 'plus', run: () => createInside(id)}]),
+          ...(kind === 'page' ? [{label: 'Mover para', glyph: 'move', run: () => openMove(page, opener)}] : []),
+          ...(kind === 'page' && id !== homeId && !page.restricted ? [{label: 'Usar como página inicial', glyph: 'home', also: 'home', run: () => void makeHome(page)}] : []),
+          ...(kind === 'record' ? [] : [{label: 'Quem pode abrir', glyph: 'group', also: 'compartilhar acesso privada', run: () => shareItem(item, opener)}]),
           ...(open && editor?.openLinkedViewPicker ? [{line: true},
             {label: 'Inserir visualização', glyph: 'table', run: () => editor?.openLinkedViewPicker()}] : []),
+          ...(id === homeId ? [] : [{line: true}, {label: 'Mover para a lixeira', glyph: 'trash', danger: true, also: 'excluir apagar remover', run: () => void discard(item)}]),
         ] : []),
       ],
       foot: [at && 'Última edição: ' + new Date(at).toLocaleString('pt-BR', {dateStyle: 'medium', timeStyle: 'short'}),
@@ -453,120 +580,95 @@ export function mountWorkspacePages(host, {
     });
   }
 
-  function section(name, pages, {add, hint} = {}) {
-    const group = el('section', 'workspace-pages__section'), head = el('div', 'workspace-pages__section-head');
-    const open = !closedSections.has(name);
-    const toggle = button(name, () => {
-      if (open) closedSections.add(name);
-      else closedSections.delete(name);
-      renderTree();
-    }, {className: 'workspace-pages__section-name'});
-    toggle.dataset.workspaceSection = name;
-    toggle.setAttribute('aria-expanded', String(open));
-    head.append(toggle);
-    if (add) head.append(button('Nova página em ' + name, add, {glyph: 'plus', iconOnly: true, className: 'workspace-pages__row-button'}));
-    group.append(head);
-    if (open) group.append(pages.length ? branch(pages) : el('p', 'workspace-pages__tree-message', hint));
-    return group;
+  function renameBase(id) {
+    openDatabases(id, {announce: true});
+    getDatabaseManager().editDatabase(id);
   }
 
-  function toggleBranch(page) {
-    if (expanded.has(page.id)) expanded.delete(page.id);
-    else {
-      expanded.add(page.id);
-      if (!page.childOrder) void request(pagePath(page.id)).then(response => {
-        if (destroyed || !confirmedPage(response?.item, page.id)) return;
-        mergeRecord(response.item);
-        if (expanded.has(page.id)) renderTree();
-      }).catch(() => {});
-    }
-    renderTree();
-  }
-
-  function branch(pages, parents = new Set(), depth = 0) {
-    const ul = el('ul');
-    for (const page of pages) {
-      if (parents.has(page.id)) continue;
-      const children = childrenOf(page.id).filter(child => child.id !== page.id && !parents.has(child.id));
-      const li = el('li'), row = el('div', 'workspace-pages__tree-row'), open = expanded.has(page.id);
-      row.style.setProperty('--ws-depth', Math.min(depth, 8));
-      row.classList.toggle('has-children', children.length > 0);
-      row.classList.toggle('is-current', page.id === selected);
-      const expand = button((open ? 'Recolher ' : 'Expandir ') + page.title, () => toggleBranch(page),
-        {glyph: 'chevron', iconOnly: true, className: 'workspace-pages__expand'});
-      expand.dataset.workspaceExpand = page.id;
-      expand.setAttribute('aria-expanded', String(open));
-      const more = button('Ações de ' + page.title, () => pageActions(page, more),
-        {glyph: 'more', iconOnly: true, className: 'workspace-pages__row-button'});
-      more.dataset.workspaceActions = page.id;
-      more.setAttribute('aria-haspopup', 'dialog');
-      row.append(navButton(page.id, page.title, 'workspace-pages__tree-link'), expand, more);
-      if (canNest(page)) row.append(button('Nova página dentro de ' + page.title, () => createInside(page.id),
-        {glyph: 'plus', iconOnly: true, className: 'workspace-pages__row-button'}));
-      li.append(row);
-      if (open) {
-        if (children.length) li.append(branch(children, new Set([...parents, page.id]), depth + 1));
-        else {
-          const none = el('p', 'workspace-pages__tree-none', 'Nenhuma página dentro');
-          none.style.setProperty('--ws-depth', Math.min(depth + 1, 8));
-          li.append(none);
-        }
-      }
-      ul.append(li);
-    }
-    return ul;
-  }
-
-  function renderTree() {
-    const held = tree.contains(doc.activeElement) ? {...doc.activeElement.dataset} : null, top = tree.scrollTop;
-    tree.replaceChildren();
-    if (!records.size && !indexReady) {
-      tree.append(el('p', 'workspace-pages__tree-message', indexLoading ? 'Carregando páginas…' : indexError));
-      if (!indexLoading && indexError) tree.append(button('Tentar novamente', refreshIndex, {className: 'workspace-pages__button'}));
+  /** To the trash, with the way back at once. What was typed in the page goes first, so that it comes back whole. */
+  async function discard({kind, id, title}) {
+    const inside = kind !== 'database' && ancestors(selected).some(page => page.id === id), above = knownPage(id)?.parent_id;
+    if (inside && current?.state === 'dirty') await save(current);
+    try {
+      await persistently(() => request('/workspace/trash', {method: 'POST', body: {kind, id}}));
+    } catch (error) {
+      if (!destroyed) say(message(error, 'Não deu para excluir agora. Tente de novo.'));
       return;
     }
-    const roots = childrenOf(null), alone = roots.filter(page => page.private);
-    const few = roots.filter(page => page.restricted && !page.private);
-    tree.append(section('Empresa', roots.filter(page => !page.restricted),
-      {add: !readOnly && (() => void createBlank(null)), hint: 'Nenhuma página ainda.'}));
-    if (few.length) tree.append(section('Compartilhadas', few));
-    if (alone.length || !readOnly && ownAccess) tree.append(section('Só para você', alone,
-      {add: !readOnly && ownAccess && (() => void createBlank(null, {alone: true})), hint: 'Nenhuma página ainda.'}));
-    tree.scrollTop = top;
-    if (held) {
-      const key = Object.keys(held)[0];
-      ([...tree.querySelectorAll('button')].find(node => key && node.dataset[key] === held[key]) || closeNavigation).focus({preventScroll: true});
+    if (destroyed) return;
+    const leave = parent => {
+      for (const child of childrenOf(parent)) leave(child.id);
+      records.delete(parent);
+    };
+    if (inside) navigate(above && knownPage(above) ? above : null, {announce: true, focus: true});
+    if (kind !== 'database') leave(id);
+    if (kind === 'database' && openBase === id && area === 'databases') openDatabases(null, {announce: true});
+    favorites = favorites.filter(item => item.id !== id);
+    refreshNavigation();
+    void refreshIndex();
+    if (kind !== 'page') databaseChanged();
+    else onChanged();
+    say(`${title} foi para a lixeira`, {label: 'Desfazer', run: () => void restore({kind, id, title}).catch(error => say(message(error, 'Não deu para restaurar agora.')))});
+  }
+
+  async function restore({kind, id, title}) {
+    await persistently(() => request('/workspace/restore', {method: 'POST', body: {kind, id}}));
+    if (destroyed) return;
+    asked.clear();
+    await Promise.all([refreshIndex(), kind === 'page' ? null : loadDatabaseCatalog().catch(() => {})]);
+    if (destroyed) return;
+    if (kind !== 'page') databaseChanged();
+    say(`${title} voltou`, kind === 'view' ? null : {label: 'Abrir', run: () => openItem(kind, id)});
+  }
+
+  async function duplicate({kind, id, title}) {
+    if (area === 'page' && current?.form.id === id && current.state === 'dirty') await save(current);
+    const body = {kind, id, idempotency_key: crypto.randomUUID()};
+    say('Duplicando…');
+    try {
+      const copy = (await persistently(() => request('/workspace/duplicate', {method: 'POST', body})))?.item;
+      if (!copy?.id) throw Error('A resposta não confirmou a cópia.');
+      if (destroyed) return;
+      await refreshIndex();
+      if (kind !== 'page') databaseChanged();
+      if (visible) openItem(kind, copy.id);
+      say(`Cópia de ${title} pronta`);
+    } catch (error) {
+      if (!destroyed) say(message(error, 'Não deu para duplicar agora. Tente de novo.'));
     }
   }
 
-  function renderBases() {
-    if (!bases) return;
-    const held = bases.contains(doc.activeElement) ? doc.activeElement.dataset.workspaceBase : null;
-    const row = (label, key, action) => {
-      const node = button(label, action, {glyph: 'table', className: 'workspace-pages__tree-link'});
-      node.dataset.workspaceBase = key;
-      node.title = label;
-      const line = el('div', 'workspace-pages__tree-row');
-      line.append(node);
-      return line;
-    };
-    bases.replaceChildren(...(onBackToTasks ? [row('Tarefas', 'tasks', onBackToTasks)] : []),
-      ...databases.map(database => row(database.name, database.id, () => openDatabases(database.id))));
-    if (held) [...bases.querySelectorAll('button')].find(node => node.dataset.workspaceBase === held)?.focus({preventScroll: true});
+  async function makeHome(page) {
+    try {
+      const saved = (await persistently(() => request('/workspace/home', {method: 'POST', body: {page_id: page.id}})))?.item;
+      if (!confirmedPage(saved, page.id)) throw Error('A resposta não confirmou a mudança.');
+      if (destroyed) return;
+      homeId = page.id;
+      refreshNavigation();
+      say(`${page.title} agora abre primeiro no Work, para toda a empresa`);
+    } catch (error) {
+      if (!destroyed) say(message(error, 'Não deu para mudar a página inicial agora.'));
+    }
   }
 
   function renderBreadcrumbs() {
-    const path = el('ol'), trail = selected ? [] : [el('span', 'workspace-pages__current-crumb', 'Páginas')];
-    for (const page of ancestors(selected)) {
+    const path = el('ol'), trail = [];
+    if (area === 'databases') {
+      const base = openBase && databaseById(openBase);
+      if (openBase) trail.push(button('Bases', () => openDatabases(null, {announce: true})));
+      trail.push(el('span', 'workspace-pages__current-crumb', openBase ? base?.name || 'Base' : 'Bases'));
+    } else for (const page of ancestors(selected)) {
       const databaseId = page.database_id;
-      if (databaseId) trail.push(button(databaseById(databaseId)?.name || 'Base de dados', () => openDatabases(databaseId)));
+      if (databaseId) trail.push(button(databaseById(databaseId)?.name || 'Base', () => openDatabases(databaseId, {announce: true})));
+      const mark = pageIcon(page);
       if (page.id !== selected) {
-        const crumb = navButton(page.id, page.title);
-        if (!iconOf(page.appearance)) crumb.querySelector('.workspace-page-icon').remove();
+        const crumb = button(page.title, () => navigate(page.id, {announce: true, focus: true}));
+        crumb.title = page.title;
+        if (mark) crumb.prepend(mark);
         trail.push(crumb);
         continue;
       }
-      const crumb = el('span', 'workspace-pages__current-crumb'), mark = pageIcon(page.appearance);
+      const crumb = el('span', 'workspace-pages__current-crumb');
       if (mark) crumb.append(mark);
       crumb.append(el('span', '', page.title));
       trail.push(crumb);
@@ -608,41 +710,62 @@ export function mountWorkspacePages(host, {
     }
   }
 
-  function renderIndex() {
-    const page = el('section', 'workspace-pages__index');
-    const heading = el('h1', '', 'Páginas');
-    heading.tabIndex = -1;
-    page.append(heading);
-    if (!indexReady) {
-      const text = el('p', 'workspace-pages__message', indexError || 'Carregando páginas…');
-      text.setAttribute('role', indexError ? 'alert' : 'status');
-      page.append(text);
-      if (indexError) page.append(button('Tentar novamente', refreshIndex, {className: 'workspace-pages__button'}));
-    } else if (!childrenOf(null).length) {
-      const empty = el('div', 'workspace-pages__empty');
-      const mark = el('div', 'workspace-pages__empty-icon');
-      mark.innerHTML = icon('document');
-      empty.append(mark, el('h2', '', 'Nenhuma página ainda'));
-      empty.append(el('p', '', readOnly ? 'As páginas compartilhadas vão aparecer aqui.' : 'Crie uma página para reunir conteúdo, subpáginas e visualizações de tarefas.'));
-      if (!readOnly) empty.append(button(blankTitle, () => void createBlank(null), {glyph: 'plus', className: 'workspace-pages__primary'}));
-      page.append(empty);
-    } else {
-      const roots = el('ul', 'workspace-pages__root-links');
-      for (const row of childrenOf(null)) {
-        const li = el('li'), link = navButton(row.id, row.title, 'workspace-pages__root-link');
-        link.insertAdjacentHTML('beforeend', icon('chevron'));
-        li.append(link);
-        roots.append(li);
-      }
-      page.append(roots);
+  /** The shape of a page while it comes. A quick answer never shows it. */
+  function skeleton(text) {
+    const node = el('div', 'workspace-pages__document workspace-pages__skeleton'), note = el('p', '', text);
+    note.setAttribute('role', 'status');
+    node.append(note, el('i'), el('i'), el('i'), el('i'));
+    return node;
+  }
+
+  /** The home, on the way or missing. Each company has its own: who can edit makes it only by opening it. */
+  function renderHomeless() {
+    const problem = homeError || indexError;
+    if (indexReady && readOnly && !problem) {
+      const empty = el('section', 'workspace-pages__empty'), mark = el('div', 'workspace-pages__empty-icon');
+      mark.innerHTML = icon('home');
+      empty.append(mark, el('h1', '', spaceName || 'Work'), el('p', '', 'A página inicial ainda não foi criada. Quem edita o Work cria ao abrir esta tela.'));
+      content.replaceChildren(empty);
+    } else if (problem) {
+      const failed = el('section', 'workspace-pages__empty'), note = el('p', '', problem);
+      note.setAttribute('role', 'alert');
+      failed.append(note, button('Tentar novamente', () => {
+        homeError = '';
+        if (indexReady) void ensureHome();
+        else void refreshIndex();
+        renderHomeless();
+      }, {className: 'workspace-pages__button'}));
+      content.replaceChildren(failed);
+    } else if (!content.querySelector('.workspace-pages__skeleton')) content.replaceChildren(skeleton('Abrindo a página inicial…'));
+  }
+
+  async function ensureHome() {
+    if (makingHome || homeId || destroyed || readOnly) return;
+    makingHome = true;
+    homeError = '';
+    try {
+      const page = (await persistently(() => request('/workspace/home', {method: 'POST', body: {name: (spaceName || 'Início').slice(0, 120)}})))?.item;
+      if (!confirmedPage(page)) throw Error('A resposta não confirmou a página inicial.');
+      if (destroyed) return;
+      homeId = page.id;
+      mergeRecord(page);
+      if (wantsHome) navigate(homeId);
+      void refreshIndex();
+    } catch (error) {
+      if (destroyed) return;
+      homeError = message(error, 'Não deu para abrir a página inicial agora.');
+      if (wantsHome) renderHomeless();
+    } finally {
+      makingHome = false;
     }
-    content.replaceChildren(page);
-    return heading;
   }
 
   function refreshNavigation() {
-    expandAncestors(selected);
-    renderTree();
+    if (selected && revealed !== selected && indexReady && knownPage(selected)) {
+      revealed = selected;
+      for (const parent of ancestors(selected).slice(0, -1)) sidebar?.expanded.add(parent.id);
+    }
+    sidebar?.render();
     renderBreadcrumbs();
     renderSubpages();
     for (const listener of pageListeners) listener();
@@ -653,37 +776,55 @@ export function mountWorkspacePages(host, {
         if (destroyed || !confirmedPage(response?.item, missingParent)) return;
         mergeRecord(response.item);
         if (response.item.database_id && !databaseById(response.item.database_id)) await loadDatabaseCatalog();
+        revealed = null;
         if (!destroyed) refreshNavigation();
       }).catch(() => {}).finally(() => loadingParents.delete(missingParent));
     }
   }
 
   async function refreshIndex() {
-    if (indexLoading || destroyed) return;
+    if (destroyed) return;
+    if (indexLoading) {
+      indexAgain = true;
+      return;
+    }
     indexLoading = true;
+    indexAgain = false;
     indexError = '';
-    renderTree();
-    if (!selected) renderIndex();
+    const before = merges;
+    if (!indexReady) sidebar?.render();
     try {
       const result = await request(resource);
       if (destroyed) return;
       if (!Array.isArray(result?.pages)) throw Error('Não foi possível conferir a lista de páginas.');
       const listed = new Set(result.pages.map(row => row.id));
-      for (const [id, row] of records) {
-        if (row.restricted && !listed.has(id)) records.delete(id);
-      }
+      // What is no longer in the list went to the trash or was closed to this person. A page made after the question stays.
+      for (const [id, row] of records) if (!listed.has(id) && row.merge <= before) records.delete(id);
       for (const row of result.pages) if (confirmedPage(row)) mergeRecord(row);
-      if (current?.form.restricted && !current.form.database_id && !listed.has(current.form.id)) {
+      places.clear();
+      result.pages.forEach((row, index) => places.set(row.id, index));
+      homeId = result.home_id || null;
+      favorites = list(result.favorites);
+      for (const [id, card] of named) if (card.unavailable || knownPage(id)) {
+        named.delete(id);
+        asked.delete(id);
+      }
+      const {form} = current || {};
+      if (form && !form.database_id && !records.has(form.id)) {
         navigate(null, {announce: true, focus: true});
+        if (!beside) say('A página que estava aberta foi para a lixeira ou não está mais aberta para você.');
       }
       indexReady = true;
+      void learnNames(recents.filter(item => item.kind !== 'database').map(item => item.id));
     } catch (error) {
       if (!destroyed) indexError = message(error, 'Não foi possível carregar as páginas.');
     } finally {
       if (!destroyed) {
         indexLoading = false;
         refreshNavigation();
-        if (!selected) renderIndex();
+        showFavorites();
+        if (wantsHome) navigate(null);
+        if (indexAgain) void refreshIndex();
       }
     }
   }
@@ -750,7 +891,7 @@ export function mountWorkspacePages(host, {
       }
     }
     if (entry === current && titleField && doc.activeElement !== titleField) titleField.value = entry.form.title;
-    if (entry === current) renderAppearance(entry);
+    if (entry === current) head.render(entry);
     return true;
   }
 
@@ -789,8 +930,8 @@ export function mountWorkspacePages(host, {
     editorFiles?.dispose();
     editor = editorFiles = null;
     composing = false;
-    editorSlot = titleField = descriptionLine = statusLine = recovery = legacyLinks = null;
-    coverSlot = iconSlot = controlSlot = article = null;
+    editorSlot = titleField = descriptionLine = statusLine = recovery = legacyLinks = article = null;
+    head?.leave();
   }
 
   function change(entry, patch) {
@@ -816,7 +957,7 @@ export function mountWorkspacePages(host, {
         const unsubscribe = subscribeRows?.(callback);
         return () => {databaseListeners.delete(callback);unsubscribe?.();};
       },
-      openDatabase: id => {if (stillOpen()) openDatabases(id);},
+      openDatabase: id => {if (stillOpen()) openDatabases(id, {announce: true});},
       createRecord: !canEdit(entry.form) ? undefined : async view => {
         if (!visible || !stillOpen() || !view?.database_id) return;
         await loadDatabaseCatalog();
@@ -865,8 +1006,15 @@ export function mountWorkspacePages(host, {
   function pageLinks(entry) {
     return {
       href: id => uuid.test(id) ? '#work/pages/' + id : '',
-      title: id => knownPage(id)?.title,
-      icon: id => pageMark(knownPage(id)),
+      title: id => {
+        const page = knownPage(id) || named.get(id);
+        if (!page && indexReady) queueMicrotask(() => void learnNames([id]));
+        return page?.unavailable ? outOfReach[page.unavailable]?.[0] : page?.title;
+      },
+      icon: id => {
+        const page = knownPage(id) || named.get(id);
+        return page?.unavailable ? glyphMark(outOfReach[page.unavailable]?.[1] || 'document') : pageMark(page);
+      },
       subscribe(listener) {
         pageListeners.add(listener);
         return () => pageListeners.delete(listener);
@@ -903,7 +1051,7 @@ export function mountWorkspacePages(host, {
       if (!confirmedPage(page)) throw Error('A resposta não confirmou a criação.');
       if (destroyed) return null;
       mergeRecord(page);
-      expanded.add(entry.form.id);
+      sidebar?.expanded.add(entry.form.id);
       refreshNavigation();
       onChanged();
       return page.id;
@@ -1028,106 +1176,14 @@ export function mountWorkspacePages(host, {
 
   /** What the page wears. It is saved with the rest of the page, and shows in the sidebar at once. */
   function dress(entry, changes) {
-    if (current !== entry || !canEdit(entry.form)) return;
-    const next = Object.fromEntries(Object.entries({...entry.form.appearance, ...changes}).filter(([, value]) => value));
-    change(entry, {appearance: next});
-    const known = records.get(entry.form.id);
-    if (known) known.appearance = next;
-    renderAppearance(entry);
+    if (destroyed || !canEdit(entry.form)) return;
+    entry.form.appearance = dressed(entry.form.appearance, changes);
+    autosave.changed(entry);
+    const known = knownPage(entry.form.id);
+    if (known) known.appearance = entry.form.appearance;
+    if (current !== entry) return;
+    head.render(entry);
     refreshNavigation();
-  }
-
-  function openIcons(entry, opener) {
-    const pick = emoji => dress(entry, {emoji, notion_icon: null});
-    menus.open(opener, {
-      label: 'Ícone da página', width: 350, returnTo: () => iconSlot?.querySelector('button') || controlSlot?.querySelector('button'),
-      items: [
-        {columns: 9, grid: pageEmojis.map(emoji => ({label: 'Usar ' + emoji, text: emoji, run: () => pick(emoji)}))},
-        {line: true},
-        {label: 'Sortear um ícone', glyph: 'smile', run: () => pick(anyOf(pageEmojis))},
-        {label: 'Remover ícone', glyph: 'trash', danger: true, run: () => dress(entry, {emoji: null, notion_icon: null})},
-      ],
-    });
-  }
-
-  function openCovers(entry, opener) {
-    menus.open(opener, {
-      label: 'Capa da página', width: 360, align: 'end', returnTo: () => coverSlot?.querySelector('button'),
-      items: [{heading: 'Cores e texturas'}, {columns: 4, grid: coverNames.map(([cover, name]) => (
-        {label: 'Capa ' + name, cover, run: () => dress(entry, {cover, notion_cover: null})}))}],
-    });
-  }
-
-  function renderAppearance(entry) {
-    if (!coverSlot || current !== entry) return;
-    const {appearance} = entry.form, edit = canEdit(entry.form) && !entry.form.database_id;
-    const drawn = JSON.stringify([appearance, edit]);
-    if (article.dataset.appearance === drawn) return;
-    article.dataset.appearance = drawn;
-    const mark = pageIcon(appearance), coverName = coverOf(appearance);
-    article.classList.toggle('has-icon', Boolean(mark));
-    article.classList.toggle('has-cover', Boolean(coverName));
-    iconSlot.replaceChildren();
-    if (mark && edit) {
-      const change = button('Trocar ícone', () => openIcons(entry, change), {iconOnly: true, className: 'workspace-pages__title-icon'});
-      change.setAttribute('aria-haspopup', 'menu');
-      change.append(mark);
-      iconSlot.append(change);
-    } else if (mark) {
-      const still = el('span', 'workspace-pages__title-icon');
-      still.append(mark);
-      iconSlot.append(still);
-    }
-    coverSlot.hidden = !coverName;
-    coverSlot.replaceChildren();
-    if (coverName) {
-      coverSlot.dataset.cover = coverName;
-      if (edit) {
-        const tools = el('div'), change = button('Trocar capa', () => openCovers(entry, change));
-        change.setAttribute('aria-haspopup', 'menu');
-        tools.append(change, button('Remover', () => {
-          dress(entry, {cover: null, notion_cover: null});
-          controlSlot?.querySelector('button:last-child')?.focus({preventScroll: true});
-        }));
-        coverSlot.append(tools);
-      }
-    }
-    controlSlot.replaceChildren();
-    controlSlot.hidden = !edit;
-    if (!edit) return;
-    if (!mark) controlSlot.append(button('Adicionar ícone', () => {
-      dress(entry, {emoji: anyOf(pageEmojis), notion_icon: null});
-      iconSlot?.querySelector('button')?.focus({preventScroll: true});
-    }, {glyph: 'smile'}));
-    if (!coverName) controlSlot.append(button('Adicionar capa', () => {
-      dress(entry, {cover: anyOf(coverNames)[0], notion_cover: null});
-      coverSlot?.querySelector('button')?.focus({preventScroll: true});
-    }, {glyph: 'image'}));
-  }
-
-  function shareControl(entry) {
-    const share = el('details', 'workspace-pages__share'), trigger = el('summary');
-    trigger.innerHTML = icon('group');
-    trigger.append(el('span', '', 'Compartilhar'));
-    trigger.setAttribute('aria-label', 'Compartilhar link da página');
-    const popover = el('div'), url = el('input'), feedback = el('span'), known = knownPage(entry.form.id);
-    const who = el('p');
-    who.innerHTML = icon('group');
-    who.append(el('span', '', known?.private ? 'Só você' : entry.form.restricted ? 'Algumas pessoas' : 'Todos da empresa'));
-    url.readOnly = true;
-    url.value = addressOf(entry.form.id);
-    url.setAttribute('aria-label', 'Endereço da página');
-    feedback.setAttribute('role', 'status');
-    const copy = button('Copiar link', async () => {
-      if (await copyAddress(entry.form.id)) return;
-      url.focus();
-      url.select();
-      feedback.textContent = 'Use o comando de copiar do navegador.';
-    }, {glyph: 'link'});
-    share.addEventListener('toggle', () => {feedback.textContent = '';});
-    popover.append(el('strong', '', 'Quem pode abrir'), who, url, copy, feedback);
-    share.append(trigger, popover);
-    return share;
   }
 
   function showBlock() {
@@ -1146,16 +1202,10 @@ export function mountWorkspacePages(host, {
     statusLine = el('span', 'workspace-pages__save-status');
     statusLine.setAttribute('role', 'status');
     statusLine.classList.toggle('is-read-only', !edit);
-    actions.replaceChildren(statusLine, shareControl(entry),
-      button('Copiar link da página', () => void copyAddress(id), {glyph: 'link', iconOnly: true, className: 'workspace-pages__icon-button'}));
+    pageTools.replaceChildren(statusLine, ...itemTools({kind: entry.form.database_id ? 'record' : 'page', id, title: entry.form.title}, edit));
     if (!edit) {
       heading.textContent = entry.form.title;
     } else {
-      const more = button('Ações da página', () => pageActions(knownPage(id), more),
-        {glyph: 'more', iconOnly: true, className: 'workspace-pages__icon-button'});
-      more.setAttribute('aria-haspopup', 'dialog');
-      actions.append(more);
-
       titleField = el('textarea', 'workspace-pages__title');
       titleField.rows = 1;
       titleField.maxLength = 160;
@@ -1167,7 +1217,7 @@ export function mountWorkspacePages(host, {
         heading.setAttribute('aria-label', title.trim() || blankTitle);
         change(entry, {title});
         // The sidebar and the path follow what is being typed.
-        for (const node of [...tree.querySelectorAll(`[data-workspace-page="${id}"] > span:last-child`),
+        for (const node of [...(sidebar?.node.querySelectorAll(`:is([data-workspace-page="${id}"], [data-workspace-favorite="${id}"], [data-workspace-recent="${id}"]) > span:last-child`) || []),
           ...breadcrumbs.querySelectorAll('.workspace-pages__current-crumb > span:last-child')]) node.textContent = title.trim() || blankTitle;
       });
       titleField.addEventListener('blur', () => {if (entry.state === 'dirty' && !composing) void save(entry);});
@@ -1197,12 +1247,9 @@ export function mountWorkspacePages(host, {
     editorRegion.append(editorSlot, legacyLinks);
     page.addEventListener('compositionstart', () => {composing = true;});
     page.addEventListener('compositionend', () => {composing = false;});
-    const head = el('div', 'workspace-pages__head');
-    coverSlot = el('div', 'workspace-pages__cover');
-    iconSlot = el('div');
-    controlSlot = el('div', 'workspace-pages__controls');
-    head.append(iconSlot, controlSlot, heading);
-    page.append(head);
+    const top = el('div', 'workspace-pages__head');
+    top.append(head.icon, head.controls, heading);
+    page.append(top);
     if (entry.form.database_source_id) {
       descriptionLine = el('p', 'workspace-pages__database-description', databaseById(entry.form.database_source_id)?.description || '');
       page.append(descriptionLine);
@@ -1211,8 +1258,8 @@ export function mountWorkspacePages(host, {
     const properties = recordProperties(entry);
     if (properties) page.append(properties);
     page.append(editorRegion);
-    content.replaceChildren(coverSlot, page);
-    renderAppearance(entry);
+    content.replaceChildren(head.cover, page);
+    head.render(entry, page, edit);
     renderSubpages();
     describeSave(entry);
     mountEditor(entry, editorSlot);
@@ -1235,7 +1282,7 @@ export function mountWorkspacePages(host, {
       cached.state = 'conflict';
       autosave.persist();
     }
-    if (!record.database_id) cached.form.appearance ??= record.appearance ?? {};
+    cached.form.appearance ??= record.appearance ?? {};
     cached.form.database_source_id = record.database_source_id;
     cached.form.restricted = server.restricted;
     cached.form.can_edit = server.can_edit;
@@ -1244,10 +1291,7 @@ export function mountWorkspacePages(host, {
 
   async function loadPage(id, focus) {
     const ticket = ++activeLoad;
-    const loading = el('p', 'workspace-pages__message', 'Carregando página…');
-    loading.setAttribute('role', 'status');
-    const body = el('div', 'workspace-pages__document');
-    body.append(loading);
+    const body = skeleton('Carregando página…');
     content.replaceChildren(body);
     try {
       // The same page may have a draft in the panel beside a conversation, or the other way round.
@@ -1266,11 +1310,13 @@ export function mountWorkspacePages(host, {
       syncNavigation();
       refreshNavigation();
       renderDocument(current, focus);
+      visit(record.database_id ? 'record' : 'page', id);
       if (canEdit(current.form) && current.state === 'dirty') void save(current);
     } catch (error) {
       if (destroyed || activeLoad !== ticket) return;
       const warning = el('p', 'workspace-pages__message', message(error, 'Não foi possível carregar a página.'));
       warning.setAttribute('role', 'alert');
+      body.classList.remove('workspace-pages__skeleton');
       body.replaceChildren(warning, button('Tentar novamente', () => void loadPage(id, true), {className: 'workspace-pages__button'}));
     }
   }
@@ -1282,7 +1328,7 @@ export function mountWorkspacePages(host, {
     current = null;
     activeLoad++;
     shutdownEditor();
-    actions.replaceChildren();
+    pageTools.replaceChildren();
     const notice = el('p', 'workspace-pages__message', 'Esta página foi aberta em outro lugar do painel.');
     notice.setAttribute('role', 'status');
     content.replaceChildren(notice, button('Abrir aqui', reopen, {className: 'workspace-pages__button'}));
@@ -1294,23 +1340,28 @@ export function mountWorkspacePages(host, {
     void loadPage(selected, false);
   }
 
+  /** Goes to a page. Without one, to the home of the company, or, beside a conversation, to nothing. */
   function navigate(id, {announce = false, focus = false, block = null} = {}) {
-    id = id || null;
     if (destroyed) return;
-    closeDatabases();
+    id = id || (beside ? null : homeId);
+    wantsHome = !id && !beside;
+    const moved = area !== 'page' || selected !== id;
+    setArea('page');
+    const tell = () => {if (announce && moved) onNavigate(!id || id === homeId && !beside ? {kind: 'home'} : {kind: 'page', id});};
     if (selected !== id || block) blockToShow = block;
-    if (selected === id) {
+    if (selected === id && id) {
+      tell();
       if (editor) showBlock();
       return;
     }
     // What a notice offers to undo is of the page being left.
-    if (toast.classList.contains('has-action')) toast.classList.remove('is-visible');
+    if (toast?.classList.contains('has-action')) toast.classList.remove('is-visible');
     lost = false;
     fullPageOpen = drawerOpen = false;
     shell?.classList.remove('is-full-database-page');
     if (titleToSelect !== id) titleToSelect = null;
     selected = id;
-    if (announce) onNavigate(id);
+    tell();
     if (!started) return;
     if (modal && !modal.busy) modal.close();
     menus.close(false);
@@ -1320,12 +1371,13 @@ export function mountWorkspacePages(host, {
     activeLoad++;
     if (previous?.state === 'dirty' && !composing) void save(previous);
     shutdownEditor();
-    actions.replaceChildren();
+    pageTools.replaceChildren();
     refreshNavigation();
     if (id) void loadPage(id, focus);
+    else if (beside) content.replaceChildren();
     else {
-      const heading = renderIndex();
-      if (focus && visible) heading.focus({preventScroll: true});
+      renderHomeless();
+      if (indexReady) void ensureHome();
     }
   }
 
@@ -1452,7 +1504,7 @@ export function mountWorkspacePages(host, {
       const page = response?.item;
       if (!confirmedPage(page)) throw Error('A resposta não confirmou a criação.');
       mergeRecord(page);
-      if (parentId) expanded.add(parentId);
+      if (parentId) sidebar?.expanded.add(parentId);
       refreshNavigation();
       if (visible && selected === sourcePage) {
         if (insertPage) {
@@ -1463,8 +1515,6 @@ export function mountWorkspacePages(host, {
           modal.close();
           navigate(page.id, {announce: true, focus: true});
         }
-      } else if (!selected) {
-        renderIndex();
       }
     });
     if (!form) return;
@@ -1480,22 +1530,13 @@ export function mountWorkspacePages(host, {
 
   function openMove(page, opener) {
     const paths = ordered([...records.values(), ...recordPages.values()]).map(row => ancestors(row.id));
-    let subtreeDepth = 0;
-    const targets = paths.filter(path => {
-      const index = path.findIndex(row => row.id === page.id);
-      if (index < 0) return true;
-      subtreeDepth = Math.max(subtreeDepth, path.length - index - 1);
-      return false;
-    });
     const parent = (current?.form.id === page.id ? current.form : page).parent_id;
-    // What everybody sees does not fit inside what only some people see.
-    const fits = path => path.length + subtreeDepth <= maxParentDepth && canEdit(path.at(-1)) && (page.restricted || !path.at(-1).restricted);
     menus.open(opener, {
       label: 'Mover ' + page.title, find: 'Mover para…', width: 320, align: opener?.closest?.('nav') ? 'start' : 'end',
-      returnTo: () => tree.querySelector(`[data-workspace-actions="${page.id}"]`),
+      returnTo: () => sidebar?.actionsOf(page.id),
       items: [
         {label: 'Nível principal', glyph: 'folder', checked: !parent, run: () => void movePage(page, null)},
-        ...targets.filter(fits).map(path => ({
+        ...paths.filter(path => fits(page, path.at(-1).id)).map(path => ({
           label: path.at(-1).title, detail: path.slice(0, -1).map(row => row.title).join(' / '), mark: pageMark(path.at(-1)),
           checked: path.at(-1).id === parent, run: () => void movePage(page, path.at(-1).id),
         })),
@@ -1503,29 +1544,63 @@ export function mountWorkspacePages(host, {
     });
   }
 
-  async function movePage(page, destination) {
-    if (destination === page.parent_id || destroyed) return;
+  /** True when the page is there. The notice that says so offers the way back. */
+  async function movePage(page, destination, {undoing = false} = {}) {
+    const before = knownPage(page.id)?.parent_id ?? null;
+    if (destination === before || destroyed) return destination === before;
     try {
       if (current?.form.id === page.id) await moveCurrent(current, destination);
       else {
         const pending = autosave.get(page.id);
         if (pending && autosave.hasPending(pending)) throw Error('Esta página ainda está sendo salva. Abra a página e tente de novo.');
         const saved = (await request(pagePath(page.id), {method: 'PATCH',
-          body: {parent_id: destination, expected_revision: page.revision, idempotency_key: crypto.randomUUID()}}))?.item;
-        if (destroyed) return;
+          body: {parent_id: destination, expected_revision: knownPage(page.id).revision, idempotency_key: crypto.randomUUID()}}))?.item;
+        if (destroyed) return false;
         if (!confirmedPage(saved, page.id)) throw Error('A resposta não confirmou a mudança.');
         mergeRecord(saved);
         onChanged();
       }
-      if (destination) expanded.add(destination);
+      if (destination) sidebar?.expanded.add(destination);
       refreshNavigation();
-      say(destination ? 'Movida para ' + knownPage(destination).title : 'Movida para o nível principal');
+      say(undoing ? 'De volta ao lugar' : destination ? 'Movida para ' + knownPage(destination).title : 'Movida para o nível principal',
+        undoing ? null : {label: 'Desfazer', run: () => void movePage(page, before, {undoing: true})});
+      return true;
     } catch (error) {
-      if (destroyed) return;
+      if (destroyed) return false;
       if (error?.status) void refreshIndex();
       say(error?.status === 409 ? 'A página mudou ou não cabe nesse lugar. Confira a lista e tente de novo.'
         : message(error, 'Não deu para mover a página. Tente de novo.'));
+      return false;
     }
+  }
+
+  /** Puts a page inside another one, or before or after one of its new neighbours. */
+  async function arrange(page, parent, spot) {
+    const at = spot.before || spot.after;
+    if (!await movePage(page, parent) || destroyed || !at) return;
+    places.set(page.id, (places.get(at) ?? lastPlace) + (spot.before ? -.5 : .5));
+    await place(parent || 'pages', page.id, spot);
+  }
+
+  /** Keeps the place somebody gave to a page, a base or a favourite. */
+  async function place(scope, id, spot) {
+    const side = spot.before ? 0 : 1, move = items => {
+      const rest = items.filter(item => item.id !== id), index = rest.findIndex(item => item.id === (spot.before || spot.after));
+      rest.splice(index + side, 0, items.find(item => item.id === id));
+      return rest;
+    };
+    if (scope === 'databases') databases = move(databases);
+    if (scope === 'favorites') favorites = move(favorites);
+    refreshNavigation();
+    try {
+      await persistently(() => request('/workspace/order', {method: 'POST', body: {scope, id, ...spot}}));
+      if (!destroyed) onChanged();
+    } catch (error) {
+      if (destroyed) return;
+      say(message(error, 'Não deu para guardar a ordem. Confira a lista e tente de novo.'));
+      if (scope === 'databases') void loadDatabaseCatalog().catch(() => {});
+    }
+    if (!destroyed && scope !== 'databases') void refreshIndex();
   }
 
   async function moveCurrent(entry, destination) {
@@ -1702,9 +1777,15 @@ export function mountWorkspacePages(host, {
   }
 
   function dismissMenu(event) {
-    const menu = actions.querySelector('details[open]');
-    if (menu && !menu.contains(event.target)) menu.open = false;
     if (drawerOpen && event.target.closest?.('.workspace-pages__shade')) setNavigation(false, true);
+  }
+
+  /** Beside the title of the section of bases: every base, a page made from one and, only for who has it, what comes from elsewhere. */
+  function basesMenu(opener) {
+    menus.open(opener, {label: 'Bases', width: 257, items: [
+      {label: 'Ver todas as bases', glyph: 'table', run: () => openDatabases(null, {announce: true})},
+      ...(readOnly ? [] : [{label: 'Nova página a partir de uma base', glyph: 'document', run: () => openCreatePage(null)}]),
+    ]});
   }
 
   function start() {
@@ -1721,69 +1802,57 @@ export function mountWorkspacePages(host, {
     });
 
     shell = el('div', beside ? 'workspace-pages is-beside' : 'workspace-pages');
-    sidebar = el('aside', 'workspace-pages__sidebar');
-    sidebar.id = 'workspace-pages-navigation-' + crypto.randomUUID();
-    sidebar.setAttribute('aria-label', 'Páginas do workspace');
-    const inside = el('div', 'workspace-pages__sidebar-body'), head = el('div', 'workspace-pages__sidebar-head');
-    closeNavigation = button('Recolher navegação', () => setNavigation(false, true), {glyph: 'sidebar', iconOnly: true, className: 'workspace-pages__icon-button'});
-    head.append(el('strong', '', spaceName || 'Páginas'), closeNavigation);
-    if (!readOnly) head.append(button(blankTitle, () => void createBlank(null), {glyph: 'edit', iconOnly: true, className: 'workspace-pages__icon-button'}));
-    const search = button('Buscar', openSearch, {glyph: 'search', className: 'workspace-pages__search'});
-    search.append(el('kbd', '', /Mac|iP/.test(win.navigator.platform) ? '⌘K' : 'Ctrl K'));
-    search.setAttribute('aria-label', 'Buscar páginas');
-    const scroller = el('div', 'workspace-pages__sidebar-scroll');
-    tree = el('nav', 'workspace-pages__tree');
-    tree.setAttribute('aria-label', 'Hierarquia de páginas');
-    const baseArea = el('nav', 'workspace-pages__tree workspace-pages__section'), baseHead = el('div', 'workspace-pages__section-head');
-    baseArea.setAttribute('aria-label', 'Lista de bases');
-    databasesLink = button('Bases de dados', () => openDatabases(), {className: 'workspace-pages__section-name'});
-    baseHead.append(databasesLink);
-    if (!readOnly) baseHead.append(button('Nova página a partir de uma base', () => openCreatePage(null), {glyph: 'plus', iconOnly: true, className: 'workspace-pages__row-button'}));
-    bases = el('div');
-    baseArea.append(baseHead, bases);
-    scroller.append(tree, baseArea);
-    inside.append(head, search, scroller);
-    sidebar.append(inside);
-    pageMain = el('div', 'workspace-pages__main');
+    menus = createWorkspaceMenu(shell);
+    head = createPageHead({host: shell, el, button, menus, images, mark: pageMark, dress, say,
+      upload: (pageId, file, onProgress) => mountWorkspaceFiles({request, requestFile, pageId}).upload(file, {onProgress})});
+    const pageMain = el('div', 'workspace-pages__main'), bar = el('header', 'workspace-pages__toolbar');
+    openNavigation = button('Abrir navegação', () => setNavigation(true, true),
+      {glyph: 'sidebar', iconOnly: true, className: 'workspace-pages__icon-button workspace-pages__navigation-toggle'});
+    breadcrumbs = el('nav', 'workspace-pages__breadcrumbs');
+    breadcrumbs.setAttribute('aria-label', 'Caminho da página');
+    pageTools = el('div', 'workspace-pages__actions');
+    baseTools = el('div', 'workspace-pages__actions');
+    bar.append(openNavigation, breadcrumbs, pageTools, baseTools);
+    content = el('div', 'workspace-pages__content');
     databaseArea = el('section', 'workspace-pages__database-area');
-    databaseArea.hidden = true;
-    returnToPage = button('Voltar às páginas', () => closeDatabases(true), {className:'workspace-pages__button'});
     databaseMount = el('div');
-    databaseArea.append(returnToPage);
     if (!readOnly && migrationScope) {
       addImport('Importar Products', 'products-import', async () => (await import('./workspace-products-import.js')).mountProductsImport);
       addImport('Importar lote do Notion', 'workspace-import', async () => (await import('./workspace-plan-import.js')).mountWorkspacePlanImport);
     }
     databaseArea.append(databaseMount);
-    const bar = el('header', 'workspace-pages__toolbar');
-    openNavigation = button('Abrir navegação', () => setNavigation(true, true),
-      {glyph: 'sidebar', iconOnly: true, className: 'workspace-pages__icon-button workspace-pages__navigation-toggle'});
-    for (const control of [openNavigation, closeNavigation]) control.setAttribute('aria-controls', sidebar.id);
-    breadcrumbs = el('nav', 'workspace-pages__breadcrumbs');
-    breadcrumbs.setAttribute('aria-label', 'Caminho da página');
-    actions = el('div', 'workspace-pages__actions');
-    actions.addEventListener('keydown', e => {
-      const menu = actions.querySelector('details[open]');
-      if (e.key === 'Escape' && menu) {
-        e.stopPropagation();
-        menu.open = false;
-        menu.querySelector('summary').focus();
-      }
-    });
-    bar.append(openNavigation, breadcrumbs, actions);
-    content = el('div', 'workspace-pages__content');
-    pageMain.append(bar, content);
+    pageMain.append(bar, content, databaseArea);
     toast = el('p', 'workspace-pages__toast');
     toast.setAttribute('role', 'status');
-    const shade = el('div', 'workspace-pages__shade');
-    shell.append(sidebar, shade, pageMain, databaseArea, toast);
-    menus = createWorkspaceMenu(shell);
+    if (!beside) {
+      recentKey = 'doers.work.recent:' + localStorageScope;
+      readRecents();
+      const canKeepPrivate = !readOnly && Boolean(ownAccess);
+      sidebar = createWorkspaceSidebar({
+        host: shell, el, button, mark: itemMark, readOnly, spaceName, storageKey: 'doers.work.tree:' + localStorageScope,
+        model: {
+          canKeepPrivate, canEdit, canNest, fits, children: childrenOf,
+          status: () => ({ready: indexReady, loading: indexLoading, error: indexError}),
+          favorites: () => favorites.map(item => ({...item, ...(resolved(item) || {}), kind: item.kind})), recents: () => lately(6), bases: () => databases,
+          here: (kind, id) => kind === 'tasks' ? area === 'tasks' : kind === 'database' ? area === 'databases' && openBase === id : area === 'page' && selected === id,
+        },
+        act: {
+          home: () => navigate(null, {announce: true, focus: true}), open: openItem, close: () => setNavigation(false, true), search: openSearch,
+          create: (parentId, options) => parentId ? createInside(parentId) : void createBlank(null, options),
+          createBase: () => getDatabaseManager().createDatabase(), basesMenu, retry: () => void refreshIndex(),
+          menu: itemActions, arrange: (page, parent, spot) => void arrange(page, parent, spot), place: (scope, id, spot) => void place(scope, id, spot),
+          trash: opener => openTrash(opener, {menus, el, button, request, people, actorId, mark: itemMark, restore, message, readOnly}),
+        },
+      });
+      for (const control of [openNavigation, sidebar.closeNavigation]) control.setAttribute('aria-controls', sidebar.node.id);
+      shell.append(sidebar.node, el('div', 'workspace-pages__shade'));
+      try {sidebarClosed = win.localStorage.getItem(sidebarKey) === 'closed';} catch {}
+    } else openNavigation.hidden = true;
+    shell.append(pageMain, toast);
     host.replaceChildren(shell);
-    try {sidebarClosed = win.localStorage.getItem(sidebarKey) === 'closed';} catch {}
     narrow = win.matchMedia?.('(max-width: 760px)') || null;
     narrow?.addEventListener?.('change', syncNavigation);
-    syncNavigation();
-    renderBases();
+    setArea(area);
     doc.addEventListener('pointerdown', dismissMenu);
     doc.addEventListener('keydown', shortcuts);
     doc.addEventListener('visibilitychange', refreshLinkedBases);
@@ -1809,22 +1878,27 @@ export function mountWorkspacePages(host, {
         fullPageOpen = drawerOpen = false;
         if (shell) syncNavigation();
       }
-      if (databaseMode) databaseManager?.setVisible(visible);
+      if (area === 'databases') databaseManager?.setVisible(visible);
       if (!visible && modal && !modal.busy) modal.close();
       if (!visible && current?.state === 'dirty' && !composing) void save(current);
     },
-    openPage(id, block = null) {
-      navigate(id, {block});
+    /** Shows one place of the area, as its address says: {kind: 'home' | 'page' | 'databases' | 'database' | 'tasks', id, block}. */
+    show({kind, id = null, block = null}) {
+      if (kind === 'tasks') {
+        wantsHome = false;
+        setArea('tasks');
+      } else if (kind === 'databases' || kind === 'database') openDatabases(id);
+      else navigate(id, {block});
     },
-    openDatabase(id) {
-      openDatabases(id);
-    },
+    setNavigation: open => setNavigation(open, true),
     destroy() {
       if (destroyed) return;
       destroyed = true;
       modal?.close();
       shutdownEditor();
       databaseManager?.destroy();
+      sidebar?.destroy();
+      images.destroy();
       for (const entry of importPanels.values()) entry.panel?.destroy();
       importPanels.clear();
       databaseListeners.clear();
