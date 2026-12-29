@@ -30,9 +30,9 @@ UID = 10999  # O mesmo do Dockerfile; não existe no servidor, então fora da sa
 MARK = '.ativa'
 # Ao fechar a conexão, o Hermes baixa a pasta dele na sala inteira antes de conferir o tamanho. O corte fica do lado
 # do servidor, porque dentro da sala o agente poderia desfazê-lo. As entregas não passam por aqui.
+LIMIT = 256 * 1024 * 1024
 DISK = 2048  # MB
 SLACK = 4 << 30  # O que continua livre no servidor depois de reservar o disco de uma sala.
-LIMIT = 256 * 1024 * 1024
 
 
 def run(*command, **options):

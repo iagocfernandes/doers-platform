@@ -45,6 +45,7 @@ Em cada conversa, o painel informa quais agentes entregam só texto. A instruç�
 - Não há voz nem transcrição dentro dela.
 - As conversas do mesmo agente dividem a mesma sala.
 - Cópias de trabalho antigas ocupam o disco da sala até a conversa ser excluída; se ele encher, o agente recebe erro ao gravar, e um pedido novo termina com o aviso de que é preciso excluir conversas antigas. Ainda não há limpeza automática.
+- Um JSON com mais de 1 MB só é conferido como texto, para não gastar memória do painel; ele pode chegar malformado.
 - O painel apaga o que o agente entrega, mas não uma subpasta que o próprio agente feche só para si (permissão 700).
 - Uma rotina de canal criada antes da sala guarda a pasta antiga; ela precisa ser salva de novo.
 - O usuário do Hermes também consegue entrar na sala. Ela protege os outros agentes do agente, não o contrário.

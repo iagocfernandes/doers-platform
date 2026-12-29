@@ -120,7 +120,7 @@ def validate_content(filename, data):
         valid = len(data) >= 12 and data[4:8] == b'ftyp'
     elif ext in ('.docx', '.xlsx', '.pptx'):
         try:
-            # What ZipFile itself reads first. It lists the whole directory in memory before anyone can count the entries.
+            # What ZipFile itself reads first (internal names of Python; a test tells if they change). It lists the whole directory in memory before anyone can count the entries.
             end = zipfile._EndRecData(io.BytesIO(data))
             if not end or end[zipfile._ECD_SIZE] > MAX_ZIP_DIRECTORY:
                 raise zipfile.BadZipFile

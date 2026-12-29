@@ -174,6 +174,7 @@ class BrokerError(SourceError):
             'service_version_mismatch': 'O painel e o serviço de controle estão em versões diferentes. Conclua a publicação antes de alterar.',
             'broker_unavailable': 'O controle deste agente está temporariamente indisponível.',
             'lock_unavailable': 'O agente está atualizando as rotinas. Tente novamente.',
+            'agent_room_full': 'O espaço de arquivos deste agente está cheio. Exclua conversas antigas com ele para liberar espaço e tente de novo.',
             'native_office_unavailable': 'O Hermes ainda não confirmou esta operação. O Office preservou a solicitação para conferir o resultado com segurança.',
             'invalid_media': 'Confira o nome e o tipo do arquivo antes de enviar.',
             'unsupported_media_type': 'Este formato de arquivo não é aceito. Use documentos, imagens ou áudios.',
