@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import signal
 import socket
 import subprocess
@@ -76,7 +77,9 @@ class Model(base.Model):
             call = json.JSONDecoder().raw_decode(found[1])[0]
         elif body.get('tools') and 'ENTREGUE' in text:
             outbox = re.search(r'exclusivamente neste diretório: (\S+?)\. ', json.dumps(messages, ensure_ascii=False))[1]
-            call = {'name': 'terminal', 'arguments': {'command': "python3 - <<'FIM'\n" + MAKE % outbox + 'FIM', 'timeout': 170}}
+            # Refazer a pasta e deixar nela um nome que não é UTF-8 não pode prender a resposta.
+            again = f"cd {outbox}/.. && rm -rf outbox && mkdir outbox && cd outbox && touch $'\\xff.txt'\n" if 'REFAZENDO' in text else ''
+            call = {'name': 'terminal', 'arguments': {'command': again + "python3 - <<'FIM'\n" + MAKE % outbox + 'FIM', 'timeout': 170}}
             answer = '\n'.join(['Pronto.', *(f'MEDIA:{outbox}/{name}' for name in ('apresentacao.pptx', 'apresentacao.pdf', 'texto.docx', 'planilha.xlsx'))])
         message, finish = {'role': 'assistant', 'content': answer}, 'stop'
         if call and messages[-1].get('role') == 'tool':
@@ -113,6 +116,7 @@ def main():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     top = Path('/srv') / ('doers-sala-teste-' + secrets.token_hex(4))
     sudo('install', '-d', '-o', me, '-m', '0755', top)
+    halls = top.with_name(top.name + '-salas')  # À parte: como no servidor, só o root altera esta pasta.
     done, created, gateway = [], None, None
     log = open(top / 'gateway.log', 'wb')
     try:
@@ -132,6 +136,8 @@ def main():
         principal = home / 'skills/propostas/SKILL.md'
         principal.parent.mkdir(parents=True)
         principal.write_text(f'---\nname: propostas\ndescription: Teste\n---\n{secret}\n')
+        (home / 'cache/documents').mkdir(parents=True)
+        (home / 'cache/documents/anexo.txt').write_text(secret)
         clean = {k: v for k, v in os.environ.items() if k in ('PATH', 'LANG', 'LD_LIBRARY_PATH', 'PYTHONPATH')}
         clean |= dict(HOME=str(top / 'casa'), HERMES_HOME=str(home), HERMES_DISABLE_LAZY_INSTALLS='1', PYTHONDONTWRITEBYTECODE='1',
                       TZ='America/Sao_Paulo', API_SERVER_HOST='127.0.0.1', API_SERVER_PORT=str(port), TMPDIR=str(top / 'tmp'), SEGREDO=secret)
@@ -150,12 +156,24 @@ def main():
             return manager.create(dict(name=name, role='Teste', department='Teste', soul='Teste',
                                        revision=manager.list()['revision'], idempotency_key=str(uuid4())), str(uuid4()))['id']
         created, plain = create('Com sala'), create('Sem sala')
-        rooms = ('--base', top / 'salas', '--midias', media, '--usuario', me)
+        rooms = ('--base', halls, '--usuario', me, '--disco', '300')
         sudo('python3', '-IB', SCRIPT, 'criar', created, *rooms)
         sudo('python3', '-IB', SCRIPT, 'conferir', created, *rooms)
         done.append('montar')
-        subprocess.run([sys.executable, '-m', 'backend.agent_room', 'ligar', created, str(top / 'salas' / created / 'chaves/entrada')], check=True)
-        shared = media / 'salas' / created
+        before = (home / 'profiles' / created / 'config.yaml').read_text()
+        turned = subprocess.run([sys.executable, '-m', 'backend.agent_room', 'ligar', created, str(halls / created / 'chaves/entrada')],
+                                capture_output=True, text=True, check=False)
+        shared = halls / created / 'disco/entregas'
+        if not (source / 'terminal_backends/file_sync.py').is_file():
+            # Antes da 1.0.8 o Hermes mistura a sala com os arquivos do agente principal: ela não liga e nada muda.
+            assert turned.returncode and 'exige o Hermes 1.0.8' in turned.stderr, turned
+            assert (home / 'profiles' / created / 'config.yaml').read_text() == before
+            done.append('recusada_nesta_versao')
+            sudo('python3', '-IB', SCRIPT, 'desmontar', created, *rooms)
+            sudo('python3', '-IB', SCRIPT, 'apagar', created, *rooms)
+            done.append('desmontar')
+            return print('NATIVE_AGENT_ROOM_OK: ' + ', '.join(done))
+        assert turned.returncode == 0, turned
 
         gateway = subprocess.Popen([sys.executable, str(source / 'hermes'), 'gateway', 'run'], cwd=source, env=clean,
                                    stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
@@ -208,6 +226,14 @@ def main():
             'read_file': dict(path=f'{home}/segredo.txt'),
             'search_files': dict(pattern='segredo-do', path=str(top)),
         }
+        # As mesmas ferramentas funcionam dentro da sala: abaixo, falhar quer dizer não alcançar.
+        mine = 'meu-texto-' + secrets.token_hex(8)
+        use(created, 'write_file', path='/home/sala/meu.txt', content=mine)
+        assert mine in use(created, 'read_file', path='/home/sala/meu.txt')
+        assert 'meu.txt' in use(created, 'search_files', pattern=mine, path='/home/sala')
+        use(created, 'patch', mode='replace', path='/home/sala/meu.txt', old_string=mine, new_string='trocado-' + mine)
+        assert 'trocado-' + mine in use(created, 'terminal', command='cat /home/sala/meu.txt')
+        assert 'No such file' in use(created, 'terminal', command=f'cat {home}/segredo.txt')
         for name, arguments in reach.items():
             found = use(created, name, **arguments)
             assert secret not in found and key not in found, (name, found)
@@ -250,18 +276,33 @@ except OSError:
         assert 'ABERTO' not in closed and closed.count('fechado') == 3 and 'sem nomes' in closed and "interfaces ['lo']" in closed, closed
         done.append('sem_rede')
 
-        use(created, 'terminal', command="python3 -c 'print(len([bytearray(100_000_000) for _ in range(40)]))'")
-        use(created, 'terminal', command="python3 -c 'import os,time\nfor _ in range(2000):\n  try:\n    pid = os.fork()\n  except OSError: break\n  if not pid: time.sleep(4); os._exit(0)'")
-        use(created, 'terminal', command='head -c 2G /dev/zero > ~/cheio; rm -f ~/cheio')
+        found = use(created, 'terminal', command="python3 -c 'print(\"coube\", len([bytearray(100_000_000) for _ in range(40)]))'")
+        assert 'coube' not in found, found
+        found = use(created, 'terminal', command="python3 -c 'import os,time\nn = 0\nfor _ in range(2000):\n  try:\n    pid = os.fork()\n  except OSError: break\n  if not pid: time.sleep(4); os._exit(0)\n  n += 1\nprint(\"processos\", n, flush=True)'")
+        assert 0 < int(re.search(r'processos (\d+)', found)[1]) < 256, found
+        found = use(created, 'terminal', command='head -c 2G /dev/zero > ~/cheio; stat -c "tamanho %s" ~/cheio; rm -f ~/cheio')
+        assert 0 < int(re.search(r'tamanho (\d+)', found)[1]) <= 104857600, found
+        # As duas pastas que a sala grava no servidor dividem um disco de tamanho fixo, já reservado.
+        free = shutil.disk_usage('/srv').free
+        run = str(uuid4())
+        folder = shared / run
+        folder.mkdir()
+        folder.chmod(0o770)
+        for place in ('/run/sala', folder):
+            found = use(created, 'terminal', command=f'for i in $(seq 20); do head -c 90M /dev/zero > {place}/cheio$i || break; done; rm -f {place}/cheio*')
+            assert 'No space left' in found, found
+        assert free - shutil.disk_usage('/srv').free < 100_000_000, 'encher a sala ocupou o disco do servidor'
+        folder.rmdir()
         time.sleep(5)
         assert '10999' in use(created, 'terminal', command='id -u'), 'a sala não voltou depois do excesso'
         state = json.loads(subprocess.run(['docker', 'inspect', 'doers-sala-' + created], capture_output=True, text=True, check=True).stdout)[0]
         assert state['HostConfig']['Memory'] == 1 << 30 and state['HostConfig']['NetworkMode'] == 'none' and not state['HostConfig']['CapAdd']
+        assert state['HostConfig']['PidsLimit'] == 256
         done.append('limites')
 
         # Pelo Office, do pedido ao arquivo que a pessoa baixa.
         org, agent, person = str(uuid4()), str(uuid4()), str(uuid4())
-        office = OfficeActions({'bindings': [{'organization_id': org, 'agent_id': agent, 'profiles': ['default', created, plain]}], 'media_root': str(media)},
+        office = OfficeActions({'bindings': [{'organization_id': org, 'agent_id': agent, 'profiles': ['default', created, plain]}], 'media_root': str(media), 'rooms_root': str(halls)},
                                str(top / 'office.sqlite'), native=api)
         office._refresh_profiles = lambda _context: None
 
@@ -278,7 +319,9 @@ except OSError:
         answer = conversation['messages'][-1]
         assert [item['name'] for item in answer['attachments']] == ['apresentacao.pptx', 'apresentacao.pdf', 'texto.docx', 'planilha.xlsx'], (
             answer, base.sent('ENTREGUE')[-3000:])
-        assert str(media) not in json.dumps(conversation), 'o caminho interno apareceu na conversa'
+        assert str(top) not in json.dumps(conversation), 'o caminho interno apareceu na conversa'
+        answer = ask('ENTREGUE de novo, REFAZENDO a pasta')['messages'][-1]
+        assert [item['name'] for item in answer['attachments']] == ['apresentacao.pptx', 'apresentacao.pdf', 'texto.docx', 'planilha.xlsx'], answer
         assert office.media.text_only(('default', created, plain)) == [plain]
         done.append('entrega')
 
@@ -319,7 +362,7 @@ except OSError:
                     or path.name == 'SKILL.md' and 'plantada' in path.read_text()]
 
         def connected():
-            return f'{top}/salas/{created}/porta/porta.sock' in subprocess.run(['ps', '-eo', 'args'], capture_output=True, text=True, check=True).stdout
+            return f'{halls}/{created}/disco/porta/porta.sock' in subprocess.run(['ps', '-eo', 'args'], capture_output=True, text=True, check=True).stdout
         plant()
         base.until(lambda: not connected(), 150, 'o Hermes fechar a conexão parada')
         assert not came_back(), ('a conexão parada levou arquivos da sala ao servidor', came_back())
@@ -349,18 +392,26 @@ except OSError:
         # Com a sala leve de novo, ao desligar também não volta nada.
         assert '10999' in use(created, 'terminal', command='du -sm ~/.hermes; id -u')
         plant()
+        # Com um processo ainda vivo na sala, o Hermes fala com ela ao desligar; nada do agente principal pode ir junto.
+        use(created, 'terminal', command='sleep 600', background=True)
+        time.sleep(7)
         assert connected()
         os.killpg(gateway.pid, signal.SIGTERM)
         gateway.wait(60)
         gateway = None
         assert not came_back(), ('ao desligar, o Hermes levou arquivos da sala ao servidor', came_back())
-        assert native.config('default')['terminal']['sync_back_max_bytes'] == 0
+        inside = subprocess.run(['docker', 'exec', 'doers-sala-' + created, 'sh', '-c', 'ls -R /home/sala/.hermes; grep -r segredo-do /home/sala /tmp /run/sala || echo nenhum'],
+                                capture_output=True, text=True, check=True).stdout
+        assert 'nenhum' in inside and 'skills' in inside and 'anexo' not in inside and 'segredo-do' not in inside, inside
+        assert 'sync_back_max_bytes' not in native.config('default')['terminal'], 'ligar a sala mexeu no agente principal'
         done.append('nada_volta')
 
         subprocess.run([sys.executable, '-m', 'backend.agent_room', 'desligar', created], check=True)
         assert 'terminal' not in native.config(created) and not set(ROOM_TOOLSETS) & set(native.config(created)['platform_toolsets']['api_server'])
         sudo('python3', '-IB', SCRIPT, 'desmontar', created, *rooms)
-        assert office.media.text_only((created,)) == [created]
+        assert office.media.text_only((created,)) == [created] and shared.is_dir()
+        sudo('python3', '-IB', SCRIPT, 'apagar', created, *rooms)
+        assert not (halls / created).exists()
         office.db.close()
         done.append('desmontar')
     except BaseException as error:
@@ -377,8 +428,9 @@ except OSError:
         server.shutdown()
         if created:
             subprocess.run(['docker', 'rm', '--force', 'doers-sala-' + created], capture_output=True, check=False)
+            subprocess.run(['sudo', '-n', 'python3', '-IB', SCRIPT, 'apagar', created, '--base', halls, '--usuario', me], capture_output=True, check=False)
             sudo('rm', '-f', f'/etc/ssh/ssh_config.d/doers-sala-{created}.conf')
-        sudo('rm', '-rf', '--one-file-system', top)
+        sudo('rm', '-rf', '--one-file-system', top, halls)
     print('NATIVE_AGENT_ROOM_OK: ' + ', '.join(done))
 
 

@@ -80,6 +80,17 @@ def room_host(profile_id):
     return 'sala-' + profile_id
 
 
+def room_supported():
+    """Hermes 0.23.1 may sync a room with the main agent's files when it closes a connection or shuts down (decision 28).
+    From 1.0.8 every sync runs as the owner of the room. Version numbers are placeholders in a source install, so this
+    looks for the fix itself."""
+    try:
+        from terminal_backends.file_sync import FileSyncManager
+    except ImportError:
+        return False
+    return callable(getattr(FileSyncManager, '_owner_scope', None))
+
+
 def default_appearance(index):
     return dict(skin=SKINS[index % 5], hair=HAIRS[index % 5], shirt=SHIRTS[index % 10],
                 pants='#4e5757' if index % 3 == 0 else '#565959', hairstyle='long' if index in (1, 4, 9) else 'short',
@@ -524,8 +535,8 @@ class NativeAgentProfiles:
         path = self.path(profile_id)
         if not path.is_dir():
             raise BrokerError('profile_unavailable', 503)
-        if key is not None:
-            self._refuse_sync_back()
+        if key is not None and not room_supported():
+            raise BrokerError('hermes_version_unsupported', 409)
         with self.scope(profile_id), profile_config_lock(path):
             candidate = copy.deepcopy(self.config(profile_id))
             candidate.pop('terminal', None)
@@ -542,24 +553,6 @@ class NativeAgentProfiles:
             candidate = self._policy(candidate, servers if isinstance(servers, dict) else {}, profile_id)
             if Path(get_config_path()) != path / 'config.yaml':
                 raise BrokerError('profile_unavailable', 503)
-            atomic_config_replace(path / 'config.yaml', candidate)
-
-    def _refuse_sync_back(self):
-        """Hermes 0.23.1 closes an idle room without the agent's profile: it reads the limit of the main agent and
-        copies the room's Skills into the main agent's. Zero there too refuses them. A local terminal never uses this
-        limit, so nothing changes for the main agent; with a remote one it would, so the room is not turned on."""
-        from hermes_cli.config import atomic_config_replace, get_config_path
-        path = self.path('default')
-        with self.scope('default'), profile_config_lock(path):
-            candidate = copy.deepcopy(self.config('default'))
-            terminal = candidate.get('terminal') or {}
-            if not isinstance(terminal, dict) or terminal.get('backend', 'local') != 'local':
-                raise BrokerError('invalid_change', 400)
-            if terminal.get('sync_back_max_bytes') == 0:
-                return
-            if Path(get_config_path()) != path / 'config.yaml':
-                raise BrokerError('profile_unavailable', 503)
-            candidate['terminal'] = terminal | dict(sync_back_max_bytes=0)
             atomic_config_replace(path / 'config.yaml', candidate)
 
     def notify(self, profile_id):

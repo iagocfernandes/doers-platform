@@ -1,11 +1,14 @@
 import base64
+import contextlib
 import hashlib
 import io
 import json
 import os
+import stat
 import struct
 import tempfile
 import threading
+import types
 import unittest
 import wave
 import zipfile
@@ -54,7 +57,8 @@ class OfficeMediaTests(unittest.TestCase):
         return body, self.request('office_create', body=body)
 
     def room(self, profile):
-        folder = self.office.media.root / 'salas' / profile
+        self.office.media.rooms = Path(self.temp.name).resolve() / 'salas'
+        folder = self.office.media.rooms / profile / 'disco/entregas'
         folder.mkdir(parents=True)
         (folder / '.ativa').touch()
         return folder
@@ -88,10 +92,79 @@ class OfficeMediaTests(unittest.TestCase):
         self.assertEqual(self.office.media.folders(other), [])
         self.assertEqual(self.office.media.folders(run['id']), [room / run['id']])
 
+    def test_what_a_room_leaves_never_stops_the_answer_or_the_others(self):
+        inside = 'agent-' + 'a' * 16
+        room = self.room(inside)
+        self.office.bindings[(ORG_A, AGENT_A)] = frozenset(('default', inside))
+        self.office._refresh_profiles = lambda _context: None
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, 'w') as archive:
+            archive.writestr('[Content_Types].xml', 'x')
+            archive.writestr('word/document.xml', 'x')
+        broken = bytearray(buffer.getvalue())
+        broken[broken.find(b'PK\x01\x02') + 6] = 99  # asks for a ZIP version that does not exist
+        scandir, fchmod = os.scandir, os.fchmod
+
+        def spoiled(outbox):
+            (outbox / 'texto.docx').write_bytes(broken)
+            (outbox / 'nota.md').write_text('# Pronto')
+
+        def again(outbox):
+            outbox.rmdir()
+            outbox.mkdir()
+            (outbox / 'nota.md').write_text('# Pronto')
+
+        def link(outbox):
+            outbox.rmdir()
+            outbox.symlink_to(self.temp.name)
+
+        @contextlib.contextmanager
+        def not_utf8(folder):  # Linux gives names like this one; macOS cannot store them
+            with scandir(folder) as entries:
+                yield iter([types.SimpleNamespace(name=os.fsdecode(b'\xff.txt')), *entries])
+
+        for leave, files in ((spoiled, ['nota.md']), (again, ['nota.md']), (link, [])):
+            with self.subTest(leave.__name__):
+                _, data = self.create(message='Faça', profile_ids=[inside])
+                self.office.tick()
+                run = self.office.db.execute('SELECT * FROM office_runs WHERE conversation=?', (data['conversation_id'],)).fetchone()
+                outbox = room / run['id'] / 'outbox'
+                leave(outbox)
+                made = outbox.stat().st_ino
+                other = os.geteuid() + 1
+
+                def fstat(descriptor, real=os.fstat, made=made, foreign=leave is again):
+                    info = real(descriptor)
+                    return types.SimpleNamespace(st_uid=other) if foreign and info.st_ino == made and stat.S_ISDIR(info.st_mode) else info
+
+                def refuse(descriptor, mode, real=os.fstat, made=made, foreign=leave is again):
+                    if foreign and real(descriptor).st_ino == made:
+                        raise PermissionError(1, 'not the owner')
+                    fchmod(descriptor, mode)
+                self.native.complete('Pronto MEDIA:nota.md')
+                with patch('os.scandir', not_utf8), patch('os.fstat', fstat), patch('os.fchmod', refuse):
+                    self.office.tick()
+                answer = self.request('office_get', conversation_id=data['conversation_id'])['conversations'][0]
+                self.assertEqual((answer['runs'][0]['status'], answer['messages'][-1]['text']), ('completed', 'Pronto'))
+                self.assertEqual([item['name'] for item in answer['messages'][-1].get('attachments') or []], files)
+        # Even something nobody foresaw stays with the run that has it.
+        _, bad = self.create(message='Primeira', profile_ids=[inside])
+        _, good = self.create(message='Segunda')
+        advance = self.office._advance
+
+        def fail_one(run, stopping=False):
+            if run['conversation'] == bad['conversation_id']:
+                raise RuntimeError('unforeseen')
+            return advance(run, stopping)
+        with patch.object(self.office, '_advance', fail_one), self.assertRaises(RuntimeError):
+            self.office.tick()
+        started = dict(self.office.db.execute('SELECT conversation,native_run IS NOT NULL FROM office_runs').fetchall())
+        self.assertEqual((started[bad['conversation_id']], started[good['conversation_id']]), (0, 1))
+
     def test_only_agents_made_by_the_panel_without_a_room_are_text_only(self):
         inside, plain, linked = ('agent-' + letter * 16 for letter in 'abc')
         room = self.room(inside)
-        (room.parent / linked).symlink_to(room)
+        (self.office.media.rooms / linked).symlink_to(room.parent.parent)
         everyone = ('default', 'tobi', inside, plain, linked)
         self.assertEqual(self.office.media.text_only(everyone), [plain, linked])
         self.office.bindings[(ORG_A, AGENT_A)] = frozenset(('default', inside, plain))

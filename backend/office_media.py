@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import sqlite3
 import stat
 import shlex
 import re
@@ -35,7 +36,7 @@ TYPES = {
 }
 
 MEDIA = re.compile(r'''MEDIA:\s*(?:"([^"\n]*)"|'([^'\n]*)'|([^\s<>]+))''')
-ROOMS = 'salas'  # Inside the media folder, one folder for each agent with a work room.
+ROOM_FOLDER = Path('disco/entregas')  # Of each agent, inside the folder of the rooms (deploy/ops/sala-do-agente.py).
 ROOM_INSTRUCTIONS = (
     'Seu terminal e seus arquivos ficam na sua própria sala de trabalho, sem internet e sem instalar programas. '
     'Ela já tem LibreOffice (converta com soffice --headless --convert-to pdf), Python (rode os scripts pelo terminal, com python3) com python-pptx, python-docx, openpyxl, '
@@ -117,15 +118,18 @@ def validate_content(filename, data):
                 valid = (len(entries) <= 4000 and sum(e.file_size for e in entries) <= 100 * 1024 * 1024 and
                          '[Content_Types].xml' in archive.namelist() and any(e.filename.startswith(prefix) for e in entries) and
                          all(not e.flag_bits & 1 and not e.filename.startswith('/') and '..' not in e.filename.split('/') for e in entries))
-        except (zipfile.BadZipFile, OSError, ValueError):
+        except (zipfile.BadZipFile, OSError, ValueError, NotImplementedError):
             pass
     if not valid:
         raise BrokerError('invalid_media_content', 422)
 
 
 class OfficeMedia:
-    def __init__(self, db, root=None, audio_python=None, audio_helper=None, audio_tts_provider=None):
+    def __init__(self, db, root=None, audio_python=None, audio_helper=None, audio_tts_provider=None, rooms=None):
         self.db = db
+        self.rooms = Path(rooms) if rooms is not None else None
+        if self.rooms is not None and not self.rooms.is_absolute():
+            raise ValueError('Invalid folder of the work rooms')
         if audio_tts_provider not in (None, 'edge'):
             raise ValueError('Invalid Office voice provider')
         self.audio_tts_provider = audio_tts_provider
@@ -380,9 +384,10 @@ class OfficeMedia:
 
     def _directory_fd(self, path):
         flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, 'O_NOFOLLOW', 0)
-        descriptor = os.open(self.root, flags)
+        base = self.rooms if self.rooms is not None and path.is_relative_to(self.rooms) else self.root
+        descriptor = os.open(base, flags)
         try:
-            for part in path.relative_to(self.root).parts:
+            for part in path.relative_to(base).parts:
                 child = os.open(part, flags, dir_fd=descriptor)
                 os.close(descriptor)
                 descriptor = child
@@ -396,10 +401,10 @@ class OfficeMedia:
 
         Only the server creates it (deploy/ops/sala-do-agente.py). The room sees this folder and nothing else of the office.
         """
-        if self.root is None or not isinstance(profile, str) or not PANEL_AGENT.fullmatch(profile):
+        if self.rooms is None or not isinstance(profile, str) or not PANEL_AGENT.fullmatch(profile):
             return None
-        room = self.root / ROOMS / profile
-        return room if (room / '.ativa').is_file() and not room.is_symlink() and not room.parent.is_symlink() else None
+        room = self.rooms / profile / ROOM_FOLDER
+        return room if (room / '.ativa').is_file() and not any(p.is_symlink() for p in (room, room.parent, room.parent.parent)) else None
 
     def text_only(self, profiles):
         """Agents created by the panel that have no room: they cannot open or create files."""
@@ -408,10 +413,9 @@ class OfficeMedia:
     def folders(self, run_id):
         """Every place where this run or routine may have left working copies."""
         identifier(run_id)
-        rooms = self.root / ROOMS
         found = [self.root / run_id]
-        if rooms.is_dir() and not rooms.is_symlink():
-            found += [room / run_id for room in sorted(rooms.iterdir()) if room.is_dir() and not room.is_symlink()]
+        if self.rooms is not None and self.rooms.is_dir():
+            found += [room / ROOM_FOLDER / run_id for room in sorted(self.rooms.iterdir()) if room.is_dir() and not room.is_symlink()]
         return [folder for folder in found if folder.is_dir() and not folder.is_symlink()]
 
     def run_directories(self, run_id, profile=None):
@@ -437,7 +441,9 @@ class OfficeMedia:
                     pass
                 directory = os.open(name, flags, dir_fd=run_fd)
                 try:
-                    os.fchmod(directory, 0o770)
+                    # A room may have made this folder again. It is then the room's, and already open to our group.
+                    if os.fstat(directory).st_uid == os.geteuid():
+                        os.fchmod(directory, 0o770)
                 finally:
                     os.close(directory)
         except OSError:
@@ -558,34 +564,33 @@ class OfficeMedia:
         # MEDIA is a private delivery protocol, not a browser link. All attachment URLs are
         # generated by the authenticated public API from attachment IDs.
         text = MEDIA.sub('', text or '')
-        if self.root is not None:
-            text = re.sub(re.escape(str(self.root)) + r'[^\s<>\]\)"\']*', '[arquivo privado]', text)
+        for folder in (self.root, self.rooms):
+            if folder is not None:
+                text = re.sub(re.escape(str(folder)) + r'[^\s<>\]\)"\']*', '[arquivo privado]', text)
         for private_path in (self.audio_python, self.audio_helper):
             if private_path:
                 text = text.replace(private_path, '[ferramenta privada]')
         return text.strip()
 
     def capture_outputs(self, run, message, output=''):
-        _, outbox = self.run_directories(run['id'], run['profile'])
         context = self.db.execute('SELECT organization,agent,actor,kind FROM office_conversations WHERE id=?', (run['conversation'],)).fetchone()
         if context is None:
             return
         # The whole company reads a channel, so a draft left in the folder stays there: only what is named is delivered.
-        self._capture(run['id'], context, run['conversation'], message, output, outbox, only_named=context['kind'] == 'channel')
+        self._capture(run['id'], context, run['conversation'], message, output, run, only_named=context['kind'] == 'channel')
 
     def capture_routine(self, routine, execution, actor, message, output):
         """Every run of a routine delivers in the same folder, so only what this one names is its delivery."""
-        names = self.named(output)
-        try:
-            _, outbox = self.run_directories(routine['id'], routine['profile'])
-        except BrokerError:  # The report is still read, and says that its files are not there.
-            self._refuse(message, [(name, 'unreadable') for name in names])
-            return
         context = {'organization': routine['organization'], 'agent': routine['agent'], 'actor': actor}
-        self._capture(execution, context, routine['channel'], message, output, outbox, only_named=True)
+        self._capture(execution, context, routine['channel'], message, output, routine, only_named=True)
 
-    def _capture(self, source, context, place, message, output, outbox, only_named=False):
-        directory = self._directory_fd(outbox)
+    def _capture(self, source, context, place, message, output, work, only_named=False):
+        try:
+            _, outbox = self.run_directories(work['id'], work['profile'])
+            directory = self._directory_fd(outbox)
+        except (BrokerError, OSError):  # The answer is still read, and says that its files are not there.
+            self._refuse(message, [(name, 'unreadable') for name in self.named(output)])
+            return
         try:
             with os.scandir(directory) as entries:
                 names = sorted(entry.name for entry in islice(entries, 50000 if only_named else 100))
@@ -667,7 +672,9 @@ class OfficeMedia:
                     self.db.execute('INSERT INTO office_media_chunks VALUES(?,?,?)', (attachment_id, offset, data[offset:offset + CHUNK_SIZE]))
                 admitted += 1
                 total += len(data)
-            except (OSError, BrokerError):
+            except sqlite3.Error:
+                raise
+            except Exception:  # noqa: BLE001 - whatever is wrong with one file stays with that file
                 # Unexpected native artifacts never grant access outside the generated outbox.
                 refused.append((name, 'unreadable'))
         return refused

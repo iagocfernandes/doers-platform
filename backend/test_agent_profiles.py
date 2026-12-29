@@ -701,23 +701,16 @@ class NativePolicyTests(unittest.TestCase):
         self.adapter = NativeAgentProfiles(self.home)
         for pid in (me, other):
             (self.home / 'profiles' / pid).mkdir(parents=True)
-        scoped = []
-
-        @contextlib.contextmanager
-        def scope(pid):
-            scoped.append(pid)
-            yield
-            scoped.pop()
-        self.adapter.scope = scope
-        config_module.get_config_path = lambda: self.adapter.path(scoped[-1]) / 'config.yaml'
+        config_module.get_config_path = lambda: self.home / 'profiles' / me / 'config.yaml'
+        self.adapter.scope = lambda _: contextlib.nullcontext()
         original = {'mcp_servers': {'github': {'enabled': True}}, 'terminal': {'backend': 'local'}, 'command_allowlist': ['git push']}
-        root = self.home.name
-        self.adapter.config = lambda pid: saved.get(root if pid == 'default' else pid, original)
+        self.adapter.config = lambda pid: saved.get(pid, original)
+        sync = types.ModuleType('terminal_backends.file_sync')
+        sync.FileSyncManager = type('FileSyncManager', (), {'_owner_scope': lambda self: None})
         with patch.dict('sys.modules', {'hermes_cli': types.ModuleType('hermes_cli'), 'hermes_cli.tools_config': fake,
-                                        'hermes_cli.config': config_module, 'toolsets': toolsets}):
+                                        'hermes_cli.config': config_module, 'toolsets': toolsets,
+                                        'terminal_backends': types.ModuleType('terminal_backends'), 'terminal_backends.file_sync': sync}):
             self.adapter.set_room(me, Path('/chaves/entrada'))
-            # The main agent refuses what comes back from a room, and nothing else of it changes.
-            self.assertEqual(saved.pop(root), original | {'terminal': {'backend': 'local', 'sync_back_max_bytes': 0}})
             room = saved[me]
             self.assertEqual(room['platform_toolsets']['api_server'], [*BASIC_TOOLSETS, *ROOM_TOOLSETS, 'github'])
             self.assertEqual({key: room['terminal'][key] for key in ('backend', 'ssh_host', 'ssh_key', 'sync_back_max_bytes')},
@@ -732,19 +725,22 @@ class NativePolicyTests(unittest.TestCase):
                              (dict(terminal='ssh'), me), ({}, me)):
                 self.assertEqual(self.adapter._basic_toolsets(cfg, pid), set(BASIC_TOOLSETS))
             self.adapter.set_room(me, None)
-            self.assertNotIn(root, saved)
             self.assertNotIn('terminal', saved[me])
             self.assertEqual(saved[me]['command_allowlist'], ['git push'])
             self.assertEqual(saved[me]['platform_toolsets']['api_server'], [*BASIC_TOOLSETS, 'github'])
             for pid in ('default', 'steve', 'agent-ana'):
                 with self.assertRaises(BrokerError):
                     self.adapter.set_room(pid, Path('/chaves/entrada'))
-            # A main agent that works on another machine may need that copy: the room stays off.
+            # Hermes 0.23.1 may mix the room with the main agent's files: there it stays off, and can always be turned off.
+            sync.FileSyncManager = type('FileSyncManager', (), {})
             saved.clear()
-            saved[root] = remote = {'terminal': {'backend': 'ssh'}}
-            with self.assertRaises(BrokerError):
+            with self.assertRaises(BrokerError) as refused:
                 self.adapter.set_room(me, Path('/chaves/entrada'))
-            self.assertEqual(saved, {root: remote})
+            self.assertEqual((refused.exception.code, saved), ('hermes_version_unsupported', {}))
+            with patch.dict('sys.modules', {'terminal_backends.file_sync': None}), self.assertRaises(BrokerError):
+                self.adapter.set_room(me, Path('/chaves/entrada'))
+            self.adapter.set_room(me, None)
+            self.assertIn(me, saved)
 
     def test_panel_plugin_is_granted_only_where_it_is_active(self):
         fake = types.ModuleType('hermes_cli.tools_config')

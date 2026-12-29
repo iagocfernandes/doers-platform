@@ -4,13 +4,14 @@
     python3 -IB sala-do-agente.py criar <perfil>
     python3 -IB sala-do-agente.py conferir <perfil>
     python3 -IB sala-do-agente.py desmontar <perfil>
+    python3 -IB sala-do-agente.py apagar <perfil>
 
 Roda como root. A sala é um container sem rede, sem privilégios e com o sistema só para leitura. Ela
-enxerga uma pasta do painel, a das entregas deste agente. O Hermes entra por um socket, com o terminal
-remoto que ele já tem; nem ele nem a sala recebem acesso ao Docker.
+grava só em um disco próprio, de tamanho fixo, onde fica a pasta das entregas deste agente. O Hermes
+entra por um socket, com o terminal remoto que ele já tem; nem ele nem a sala recebem acesso ao Docker.
 
 Criar não muda o agente: quem liga a sala é `python -m backend.agent_room`. Desmontar guarda as
-entregas; desligue o agente antes.
+entregas; desligue o agente antes. Apagar leva também o disco e as entregas que estão nele.
 """
 import argparse
 import hashlib
@@ -18,6 +19,8 @@ import os
 from pathlib import Path
 import pwd
 import re
+import shutil
+import stat
 import subprocess
 import time
 
@@ -39,24 +42,26 @@ def image():
     return 'doers-sala:' + digest.hexdigest()[:12]
 
 
-def container(profile, base, media, gid):
+def container(profile, base, gid):
     """O comando inteiro que cria a sala: tudo o que ela pode está aqui."""
-    room, shared = base / profile, media / 'salas' / profile
+    room = base / profile
+    shared = room / 'disco/entregas'
+
+    def mount(source, target, *options):  # Ao contrário de --volume, não cria a origem se o disco não estiver montado.
+        return '--mount', ','.join(('type=bind', f'source={source}', f'target={target}', *options))
     return ['docker', 'run', '--detach', '--name', 'doers-sala-' + profile, '--restart', 'unless-stopped', '--init',
             '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
             '--user', f'{UID}:{gid}', '--memory', '1g', '--memory-swap', '1g', '--cpus', '1', '--pids-limit', '256',
             '--ulimit', 'fsize=104857600', '--ulimit', 'core=0', '--log-opt', 'max-size=1m', '--log-opt', 'max-file=2',
             '--tmpfs', f'/home/sala:rw,nosuid,nodev,size=512m,mode=0700,uid={UID},gid={gid}',
             '--tmpfs', '/tmp:rw,nosuid,nodev,size=128m,mode=1777',
-            '--volume', f'{room}/porta:/run/sala', '--volume', f'{room}/regras:/etc/sala:ro',
-            '--volume', f'{shared}:{shared}', image()]
+            *mount(room / 'disco/porta', '/run/sala'), *mount(room / 'regras', '/etc/sala', 'readonly'),
+            *mount(shared, shared), image()]
 
 
 def folder(path, uid, gid, mode):
     path.mkdir(exist_ok=True)
-    if path.is_symlink():
-        raise SystemExit(f'{path} é um link; nada foi feito.')
-    os.chown(path, uid, gid)
+    os.chown(path, uid, gid, follow_symlinks=False)
     path.chmod(mode)
 
 
@@ -70,7 +75,7 @@ def write(path, text, uid, gid, mode):
 
 def ssh_config(profile, room):
     return (f'Host sala-{profile}\n'
-            f'  ProxyCommand /usr/bin/python3 -I {room}/porta.py {room}/porta/porta.sock {LIMIT}\n'
+            f'  ProxyCommand /usr/bin/python3 -I {room}/porta.py {room}/disco/porta/porta.sock {LIMIT}\n'
             f'  HostKeyAlias sala-{profile}\n'
             f'  UserKnownHostsFile {room}/chaves/conhecida\n'
             '  GlobalKnownHostsFile /dev/null\n'
@@ -78,48 +83,100 @@ def ssh_config(profile, room):
             '  ForwardAgent no\n')
 
 
-def create(profile, base, media, owner, ssh):
-    room = base / profile
-    if subprocess.run(['docker', 'inspect', 'doers-sala-' + profile], capture_output=True, check=False).returncode == 0:
-        raise SystemExit('Esta sala já existe.')
-    if subprocess.run(['docker', 'image', 'inspect', image()], capture_output=True, check=False).returncode:
-        run('docker', 'build', '--quiet', '--tag', image(), SOURCE)
-    base.mkdir(parents=True, exist_ok=True)
-    base.chmod(0o755)
-    folder(room, 0, 0, 0o755)
-    folder(room / 'porta', UID, owner.pw_gid, 0o750)
+def mount_unit(room):
+    """Monta o disco da sala também quando o servidor reinicia, antes do Docker."""
+    return ('[Unit]\n'
+            f'Description=Disco da sala {room.name}\n'
+            'Before=docker.service\n'
+            '\n[Mount]\n'
+            f'What={room}/disco.img\n'
+            f'Where={room}/disco\n'
+            'Type=ext4\n'
+            'Options=loop,nosuid,nodev,noexec\n'
+            '\n[Install]\n'
+            'WantedBy=multi-user.target\n')
+
+
+def unit_name(room):
+    return run('systemd-escape', '--path', '--suffix=mount', room / 'disco', capture_output=True).stdout.strip()
+
+
+def disk(room, megabytes, units):
+    """Tudo o que a sala grava fica em um disco de tamanho fixo, já reservado: cheio, ele só atrapalha a própria sala."""
+    file, new = room / 'disco.img', room / 'disco.novo'
+    if not file.exists():
+        with open(new, 'wb') as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            os.posix_fallocate(stream.fileno(), 0, megabytes * 1024 * 1024)
+        run('mkfs.ext4', '-q', '-F', '-m', '0', new)
+        new.rename(file)
+    folder(room / 'disco', 0, 0, 0o755)
+    write(units / unit_name(room), mount_unit(room), 0, 0, 0o644)
+    run('systemctl', 'daemon-reload')
+    run('systemctl', 'enable', '--quiet', '--now', unit_name(room))
+    if not os.path.ismount(room / 'disco'):
+        raise SystemExit('O disco da sala não montou.')
+
+
+def keys(profile, room, owner):
+    """Só o root escreve nestas pastas; o Hermes lê a chave pelo grupo dele."""
     folder(room / 'regras', 0, 0, 0o755)
-    folder(room / 'chaves', owner.pw_uid, owner.pw_gid, 0o700)
+    folder(room / 'chaves', 0, owner.pw_gid, 0o750)
     entry, host = room / 'chaves' / 'entrada', room / 'regras' / 'chave-da-sala'
     for key in (entry, host):
         for old in (key, key.with_name(key.name + '.pub')):
             old.unlink(missing_ok=True)
         run('ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'sala-' + profile, '-f', key)
-    os.chown(entry, owner.pw_uid, owner.pw_gid)
+    os.chown(entry, 0, owner.pw_gid)
+    entry.chmod(0o640)
     os.chown(host, UID, owner.pw_gid)
     host.chmod(0o400)
     write(room / 'regras' / 'quem-entra', entry.with_name('entrada.pub').read_text(), 0, 0, 0o644)
-    write(room / 'chaves' / 'conhecida', f'sala-{profile} ' + host.with_name('chave-da-sala.pub').read_text(),
-          owner.pw_uid, owner.pw_gid, 0o600)
+    write(room / 'chaves' / 'conhecida', f'sala-{profile} ' + host.with_name('chave-da-sala.pub').read_text(), 0, 0, 0o644)
+
+
+def exists(profile):
+    return subprocess.run(['docker', 'inspect', 'doers-sala-' + profile], capture_output=True, check=False).returncode == 0
+
+
+def create(profile, base, owner, ssh, units, megabytes):
+    room = base / profile
+    if exists(profile):
+        raise SystemExit('Esta sala já existe.')
+    if subprocess.run(['docker', 'image', 'inspect', image()], capture_output=True, check=False).returncode:
+        run('docker', 'build', '--quiet', '--tag', image(), SOURCE)
+    base.mkdir(parents=True, exist_ok=True)
+    # Quem controla uma pasta acima poderia trocar as de baixo enquanto o root trabalha nelas.
+    for parent in (base, *base.parents):
+        info = parent.lstat()
+        if info.st_uid or not stat.S_ISDIR(info.st_mode) or info.st_mode & 0o022:
+            raise SystemExit(f'{parent} precisa ser uma pasta que só o root altera; nada foi feito.')
+    base.chmod(0o755)
+    folder(room, 0, 0, 0o755)
+    disk(room, megabytes, units)
+    keys(profile, room, owner)
     write(room / 'porta.py', (SOURCE / 'porta.py').read_text(), 0, 0, 0o644)
     write(ssh / f'doers-sala-{profile}.conf', ssh_config(profile, room), 0, 0, 0o644)
-    folder(media / 'salas', owner.pw_uid, owner.pw_gid, 0o700)
+    folder(room / 'disco/porta', UID, owner.pw_gid, 0o750)
+    (room / 'disco/porta/porta.sock').unlink(missing_ok=True)
     # A sala entra pelo grupo: abre as pastas de cada execução, mas não cria nem troca nada neste nível.
-    folder(media / 'salas' / profile, owner.pw_uid, owner.pw_gid, 0o750)
-    run(*container(profile, base, media, owner.pw_gid), stdout=subprocess.DEVNULL)
+    folder(room / 'disco/entregas', owner.pw_uid, owner.pw_gid, 0o750)
+    run(*container(profile, base, owner.pw_gid), stdout=subprocess.DEVNULL)
     for _ in range(40):
-        if (room / 'porta' / 'porta.sock').exists():
+        if (room / 'disco/porta/porta.sock').exists():
             break
         time.sleep(.25)
-    check(profile, base, media, owner)
+    check(profile, base, owner)
     # A marca diz ao painel que este agente já gera arquivos.
-    write(media / 'salas' / profile / MARK, '', owner.pw_uid, owner.pw_gid, 0o440)
+    write(room / 'disco/entregas' / MARK, '', owner.pw_uid, owner.pw_gid, 0o440)
 
 
-def check(profile, base, media, owner):
+def check(profile, base, owner):
     """Entra como o Hermes entra e confirma o que a sala não alcança."""
+    if not os.path.ismount(base / profile / 'disco'):
+        raise SystemExit('O disco da sala não está montado.')
     script = ('set -ex; test "$(id -u)" = %d; test "$(ls /sys/class/net)" = lo; ! touch /usr/x 2>/dev/null; '
-              'test "$(umask)" = 0002; ls %s >/dev/null; test ! -e /var/run/docker.sock; soffice --version >/dev/null; echo sala-ok') % (UID, media / 'salas' / profile)
+              'test "$(umask)" = 0002; ls %s >/dev/null; test ! -e /var/run/docker.sock; soffice --version >/dev/null; echo sala-ok') % (UID, base / profile / 'disco/entregas')
     answer = subprocess.run(['runuser', '-u', owner.pw_name, '--', 'ssh', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
                  '-i', str(base / profile / 'chaves' / 'entrada'), f'sala@sala-{profile}', script],
                             capture_output=True, text=True, check=False)
@@ -127,30 +184,47 @@ def check(profile, base, media, owner):
         raise SystemExit('A sala respondeu diferente do esperado. ' + ' | '.join(answer.stderr.splitlines()[-3:]))
 
 
-def dismantle(profile, media, ssh):
-    (media / 'salas' / profile / MARK).unlink(missing_ok=True)
+def dismantle(profile, base, ssh):
+    (base / profile / 'disco/entregas' / MARK).unlink(missing_ok=True)
     run('docker', 'rm', '--force', 'doers-sala-' + profile, stdout=subprocess.DEVNULL)
     (ssh / f'doers-sala-{profile}.conf').unlink(missing_ok=True)
 
 
+def erase(profile, base, units):
+    room = base / profile
+    if exists(profile):
+        raise SystemExit('Desmonte a sala antes de apagar.')
+    run('systemctl', 'disable', '--quiet', '--now', unit_name(room))
+    if os.path.ismount(room / 'disco'):
+        raise SystemExit('O disco da sala ainda está em uso; nada foi apagado.')
+    (units / unit_name(room)).unlink(missing_ok=True)
+    run('systemctl', 'daemon-reload')
+    shutil.rmtree(room)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('acao', choices=('criar', 'conferir', 'desmontar'))
+    parser.add_argument('acao', choices=('criar', 'conferir', 'desmontar', 'apagar'))
     parser.add_argument('perfil')
     parser.add_argument('--base', type=Path, default=Path('/srv/doers/salas'))
-    parser.add_argument('--midias', type=Path, default=Path('/srv/doers/platform/office/media'))
     parser.add_argument('--usuario', default='steve-staging')
+    parser.add_argument('--disco', type=int, default=2048, help='tamanho em MB, reservado ao criar')
     parser.add_argument('--ssh', type=Path, default=Path('/etc/ssh/ssh_config.d'))
+    parser.add_argument('--unidades', type=Path, default=Path('/etc/systemd/system'))
     options = parser.parse_args()
     if not PROFILE.fullmatch(options.perfil):
         raise SystemExit('Só agentes criados pelo painel têm sala.')
+    if not options.base.is_absolute() or options.disco < 64:
+        raise SystemExit('Pasta ou tamanho de disco inválido.')
     owner = pwd.getpwnam(options.usuario)
     if options.acao == 'criar':
-        create(options.perfil, options.base, options.midias, owner, options.ssh)
+        create(options.perfil, options.base, owner, options.ssh, options.unidades, options.disco)
     elif options.acao == 'conferir':
-        check(options.perfil, options.base, options.midias, owner)
+        check(options.perfil, options.base, owner)
+    elif options.acao == 'desmontar':
+        dismantle(options.perfil, options.base, options.ssh)
     else:
-        dismantle(options.perfil, options.midias, options.ssh)
+        erase(options.perfil, options.base, options.unidades)
     print('OK', options.acao, options.perfil)
 
 
