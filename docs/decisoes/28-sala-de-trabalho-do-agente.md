@@ -42,6 +42,7 @@ Em cada conversa, o painel informa quais agentes entregam só texto. A instruç�
 - Não há voz nem transcrição dentro dela.
 - As conversas do mesmo agente dividem a mesma sala.
 - A pasta de entregas não tem limite total de disco, só por arquivo.
+- O painel apaga o que o agente entrega, mas não uma subpasta que o próprio agente feche só para si (permissão 700).
 - Uma rotina de canal criada antes da sala guarda a pasta antiga; ela precisa ser salva de novo.
 - O usuário do Hermes também consegue entrar na sala. Ela protege os outros agentes do agente, não o contrário.
 

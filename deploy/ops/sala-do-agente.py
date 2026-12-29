@@ -118,7 +118,7 @@ def create(profile, base, media, owner, ssh):
 def check(profile, base, media, owner):
     """Entra como o Hermes entra e confirma o que a sala não alcança."""
     script = ('set -e; test "$(id -u)" = %d; test "$(ls /sys/class/net)" = lo; ! touch /usr/x 2>/dev/null; '
-              'ls %s >/dev/null; test ! -e /var/run/docker.sock; soffice --version >/dev/null; echo sala-ok') % (UID, media / 'salas' / profile)
+              'test "$(umask)" = 0002; ls %s >/dev/null; test ! -e /var/run/docker.sock; soffice --version >/dev/null; echo sala-ok') % (UID, media / 'salas' / profile)
     answer = run('runuser', '-u', owner.pw_name, '--', 'ssh', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
                  '-i', base / profile / 'chaves' / 'entrada', f'sala@sala-{profile}', script, capture_output=True).stdout
     if answer.strip() != 'sala-ok':

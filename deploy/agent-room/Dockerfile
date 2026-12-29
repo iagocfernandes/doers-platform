@@ -18,7 +18,7 @@ RUN apt-get update \
 COPY --from=pacotes /pacotes /usr/local/lib/python3.13/dist-packages
 COPY sshd_config /etc/ssh/sala.conf
 COPY entrar.sh /usr/local/bin/entrar
-RUN chmod 0755 /usr/local/bin/entrar && chmod 0644 /etc/ssh/sala.conf
+RUN chmod 0755 /usr/local/bin/entrar && chmod 0644 /etc/ssh/sala.conf && echo 'umask 0002' > /usr/local/etc/sala.sh
 USER 10999
 WORKDIR /home/sala
 ENTRYPOINT ["/usr/local/bin/entrar"]

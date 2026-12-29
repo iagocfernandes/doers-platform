@@ -192,7 +192,9 @@ def main():
 
         # O agente principal continua no servidor: a sala é só do outro.
         assert secret in use('default', 'terminal', command=f'cat {home}/segredo.txt')
-        assert native.verify(created)['builtin_policy'] == native.verify(plain)['builtin_policy'] == 'verified'
+        # A conferência espera só 0,6 segundo, e o gateway pode ainda estar carregando os perfis.
+        for profile in (created, plain):
+            base.until(lambda profile=profile: native.verify(profile)['builtin_policy'] == 'verified', 60, 'ferramentas conferidas em ' + profile)
         assert set(ROOM_TOOLSETS) <= native._basic_toolsets(native.config(created), created)
         assert not set(ROOM_TOOLSETS) & native._basic_toolsets(native.config(plain), plain)
         done.append('ferramentas')
@@ -292,7 +294,9 @@ except OSError:
             pass
         first = conversation['runs'][0]['id']
         office.archive._drop_folders([run, first])
-        assert (home / 'segredo.txt').read_text() == secret and not outbox.parent.exists() and not (shared / first).exists()
+        assert (home / 'segredo.txt').read_text() == secret
+        left = subprocess.run(['ls', '-lanR', str(shared)], capture_output=True, text=True, check=True).stdout
+        assert not outbox.parent.exists() and not (shared / first).exists(), left
         done.append('links')
 
         # Sem a sala, o agente recebe um erro; nunca passa a rodar no servidor.

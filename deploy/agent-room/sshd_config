@@ -15,4 +15,6 @@ AllowAgentForwarding no
 PermitTunnel no
 X11Forwarding no
 PermitUserEnvironment no
-SetEnv LANG=C.UTF-8 MPLCONFIGDIR=/tmp/matplotlib PYTHONDONTWRITEBYTECODE=1
+# O painel precisa ler e apagar o que a sala entrega, então o grupo também escreve. O sshd impõe umask 022; quem
+# corrige é o arquivo do BASH_ENV, lido a cada comando.
+SetEnv BASH_ENV=/usr/local/etc/sala.sh LANG=C.UTF-8 MPLCONFIGDIR=/tmp/matplotlib PYTHONDONTWRITEBYTECODE=1
