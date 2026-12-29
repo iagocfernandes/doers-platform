@@ -317,6 +317,15 @@ class OfficeMedia:
         for attachment_id in ids:
             self.db.execute("UPDATE office_media SET conversation=?,message=?,status='attached',storage_scope='channel' WHERE id=?", (channel, post, attachment_id))
 
+    def copy(self, context, files, channel, post):
+        """Copies of private files for a message of a channel. Each side can be removed without touching the other."""
+        for file in files:
+            attachment_id = str(uuid4())
+            self.db.execute('''INSERT INTO office_media(id,organization,agent,actor,filename,mime,size,sha256,status,received,created,conversation,message,direction,storage_scope)
+                SELECT ?,organization,agent,?,filename,mime,size,sha256,'attached',received,created,?,?,direction,'channel' FROM office_media WHERE id=?''',
+                            (attachment_id, context[2], channel, post, file['id']))
+            self.db.execute('INSERT INTO office_media_chunks SELECT ?,offset,data FROM office_media_chunks WHERE media=?', (attachment_id, file['id']))
+
     def shared(self, channel, attachment_id):
         row = self.db.execute('''SELECT m.* FROM office_media m JOIN office_channel_posts p ON p.id=m.message AND p.channel=m.conversation
             WHERE m.id=? AND m.conversation=? AND m.storage_scope='channel' AND m.status='attached' AND p.removed IS NULL''',

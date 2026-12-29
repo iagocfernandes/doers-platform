@@ -55,6 +55,22 @@ html :is(.oa-hub,.cv-channel) .oa-refused li{margin:0;font-size:14.5px;line-heig
 .oa-file-run{display:contents}
 .oa-file-run .oa-composer-stop{display:inline-grid;place-items:center;width:40px;min-width:40px;height:40px;padding:0;font-size:0}
 
+/* An answer looked at once more before it goes to a channel. */
+html .cs-send{display:inline-flex!important;align-items:center;gap:6px;width:auto!important;padding:0 10px!important;font-size:13.5px;font-weight:540}
+.cs-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:18px 20px 24px;border-top:1px solid var(--cv-line);scrollbar-width:thin;scrollbar-color:var(--cv-sel) transparent}
+.cs-body:focus-visible{outline:3px solid var(--cv-focus);outline-offset:-2px}
+html .cs-body h3{margin:0 0 10px;color:var(--cv-sub);font-size:14px;font-weight:580}
+.cs-said{padding:4px 18px;border-radius:16px;background:var(--cv-fill);overflow-wrap:anywhere}
+html .cs-said>:first-child{margin-top:12px}html .cs-said>:last-child{margin-bottom:12px}
+html .cs-to label{display:grid;gap:7px;margin-bottom:20px;color:var(--cv-sub);font-size:14px;font-weight:580}
+html .cs-to select{box-sizing:border-box;width:100%;min-height:44px;padding:0 38px 0 14px;border:1px solid var(--cv-line);border-radius:12px;appearance:none;-webkit-appearance:none;background:var(--cv-bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m7 10 5 5 5-5'/%3E%3C/svg%3E") no-repeat right 12px center/18px;color:var(--cv-ink);font:inherit;font-size:16px;font-weight:500}
+html .cs-to select:focus-visible{outline:3px solid var(--cv-focus);outline-offset:1px}
+html .cs-notes p{display:flex;gap:10px;margin:16px 0 0;color:var(--cv-sub);font-size:14px;line-height:1.5}
+.cs-notes svg{flex:none;width:18px;height:18px;margin-top:1.5px}
+html .cs-to option{background:var(--cv-raised);color:var(--cv-ink)}
+@media(max-width:760px){html .cs-pane .wb-button{min-height:44px}}
+@media(hover:hover){.cs-send{opacity:0;transition:opacity .12s}.oa-message:is(:hover,:focus-within) .cs-send{opacity:1}}
+
 /* A document is paper in both themes, as in any reader. */
 .fv-paper,.fv-page{background:#fff;color:#1c1c1e;box-shadow:0 0 0 1px rgb(0 0 0/8%),0 8px 26px rgb(0 0 0/10%)}
 .fv-paper{box-sizing:border-box;max-width:820px;margin:18px auto;padding:clamp(22px,8%,64px);border-radius:6px;font-size:15px;line-height:1.6;overflow-wrap:anywhere}

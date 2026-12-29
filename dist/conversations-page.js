@@ -82,7 +82,7 @@ function hold(roots){
  };
 }
 
-function createLayout({chat,listHost,docked,userName,onRoute,onAbout,onList,onAway,onPainted,team:roster,channels}){
+function createLayout({chat,listHost,docked,userName,onRoute,onAbout,onList,onAway,onPainted,team:roster,channels,share}){
  let synced='',searching=false,atHand='',before=null;
  const folded=new Set(),whole=new Set();
  try{for(const id of list(JSON.parse(localStorage.getItem(FOLD_KEY)||'[]')))folded.add(String(id));}catch{/* The list still works without storage. */}
@@ -163,7 +163,7 @@ function createLayout({chat,listHost,docked,userName,onRoute,onAbout,onList,onAw
  // The list is read one kind at a time; open meetings come along with every reading.
  const others=view=>view.all.some(item=>item.id!==view.conversationId&&awaits(item));
  const header=(view,title,detail,portrait)=>`<header class="cv-header"><button type="button" class="cv-icon cv-show-list" data-cv="list-show" aria-label="Mostrar conversas${others(view)?'. Outra conversa precisa da sua decisão':''}" title="Mostrar conversas">${LIST_ICON}${others(view)?'<span class="cv-dot"></span>':''}</button><button type="button" class="cv-icon cv-back" data-oa="sidebar-open" aria-label="Voltar para a lista">${BACK_ICON}</button>${portrait}<div class="cv-heading"><h1 id="oa-title">${esc(title)}</h1><p>${esc(detail)}</p></div><button type="button" class="cv-icon" data-files-open aria-label="Arquivos desta conversa" title="Arquivos desta conversa" aria-expanded="false" hidden>${FILES_ICON}</button><button type="button" class="cv-icon" data-cv="about" aria-label="Sobre a conversa" title="Sobre a conversa" aria-controls="cv-about" aria-expanded="false">${ABOUT_ICON}</button></header>`;
- return {
+ return {share,
   listHost,docked,onRoute,hour,hold,sift,fold,showsAway:()=>unfolded(AWAY),
   pieces:['.cv-new','.cv-filter','.cv-rows','.cv-header','.cv-about','.oa-delivery','.oa-live-support','.oa-messages','.oa-feedback','.oa-document'],
   list:view=>`<section class="cv-list" id="cv-list" aria-label="Suas conversas"><div class="cv-list-top"><h2 class="cv-list-title" lang="en">Chat</h2><button type="button" class="cv-new" data-oa="new" aria-label="Nova conversa" title="Nova conversa" ${!view.valid||view.sending?'disabled':''}>${icon('plus')}</button><button type="button" class="cv-icon cv-hide-list" data-cv="list-hide" aria-label="Recolher conversas" title="Recolher conversas">${LIST_ICON}</button></div><label class="cv-search">${icon('search')}<input type="search" name="history-search" aria-label="Buscar nas suas conversas" placeholder="Buscar" autocomplete="off" value="${esc(view.historyQuery)}"><kbd aria-hidden="true">${/Mac|iPhone|iPad/.test(globalThis.navigator?.platform||'')?'⌘K':'Ctrl K'}</kbd></label>${filters(view)}<div class="cv-rows">${rows(view)}${view.moreChats?`<button type="button" class="cv-more" data-oa="more-history" ${view.loading||view.sending?'disabled':''}>Ver conversas mais antigas</button>`:''}</div></section>`,
@@ -233,7 +233,7 @@ export function mountConversations(host,{listHost=null,route='',selectedProfile=
  chat.addEventListener('click',onList,{signal});pane.addEventListener('click',onList,{signal});listHost?.addEventListener('click',onList,{signal});
  let address=route,teamKnown=false,teamEmpty=false;
  let options=null;
- const layout=createLayout({onAway:()=>void actions.readAway(),onPainted:()=>options?.sync(),chat,listHost,docked,userName,onAbout:about,onList:conversationList,team:{empty:()=>teamEmpty},channels:{active:()=>channels.active(),section:options=>channels.section(options)},
+ const layout=createLayout({onAway:()=>void actions.readAway(),onPainted:()=>options?.sync(),chat,listHost,docked,userName,onAbout:about,onList:conversationList,team:{empty:()=>teamEmpty},channels:{active:()=>channels.active(),section:options=>channels.section(options)},share:{channels:()=>channels.writable(),sent:arrive,tell:text=>options.tell(text)},
   // With a channel open the conversation behind it keeps reading, but only the person changes the address.
   onRoute:(id,options)=>{if(channels.active())return;address=id;onRoute(id,options);}});
  chat.addEventListener('click',layout.fold,{signal});listHost?.addEventListener('click',layout.fold,{signal});
@@ -245,6 +245,11 @@ export function mountConversations(host,{listHost=null,route='',selectedProfile=
   kit:{face,nameOf,idOf,hour,dayLabel,keepPortraits,LIST_ICON,BACK_ICON},onChange:()=>{if(actions)actions.update();},
   onRoute:(target,options)=>{if(!channelPlace(target))leaveChannel();address=target;onRoute(target,options);}});
  function showChannel(target){actions?.putAway();shell.classList.add('has-channel');pane.hidden=false;channels.open(target);actions?.update();}
+ /** What was sent opens in its channel, in sight. */
+ function arrive(channel,post,{here}){
+  if(here&&!channels.active()){address='canal-'+channel.id;onRoute(address);channels.arrived(post);showChannel(address);channels.focus();}
+  options.tell(`Enviado para #${channel.name}`);
+ }
  function leaveChannel(){if(!channels.active())return;channels.close();shell.classList.remove('has-channel');pane.hidden=true;actions?.update();}
  // Runs before the conversation answers the same click, so that it finds the channel already closed.
  const pick=event=>{

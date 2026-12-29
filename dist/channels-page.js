@@ -63,7 +63,7 @@ function above(old,posts,more,before){
 export function createChannels({pane,ask,kit,onRoute,onChange,onWork=null}){
  const {face,nameOf,idOf,hour,dayLabel,keepPortraits}=kit;
  const rooms=new Map(),drafts=new Map(),acting=new Set(),whole=new Set(),events=new AbortController(),{signal}=events;
- let people=[],channels=[],archived=[],enabled=false,here=null,ticket=0,applied=0,timer=0,offline=false,gone=false,settings='',removing='',wide=false,disposed=false,known=null,made=null,makeKey=null,makeProblem='';
+ let people=[],channels=[],archived=[],enabled=false,here=null,ticket=0,applied=0,timer=0,offline=false,gone=false,fresh='',landing=false,settings='',removing='',wide=false,disposed=false,known=null,made=null,makeKey=null,makeProblem='';
  const agent=pid=>people.find(person=>idOf(person)===pid)||{id:pid,name:pid==='default'?'Agente principal':'Agente'};
  const room=()=>here&&rooms.get(here.id),thread=()=>here?.thread&&room()?.threads.get(here.thread);
 
@@ -224,6 +224,7 @@ export function createChannels({pane,ask,kit,onRoute,onChange,onWork=null}){
   return body;
  }
  function tag(post){
+  if(post.via_profile_id&&!post.removed)return `<span class="ch-tag">Resposta de ${esc(nameOf(agent(post.via_profile_id)))}</span>`;
   if(!post.routine_id)return '';
   const routine=room()?.routines.find(item=>item.id===post.routine_id),label=icon('clock')+esc(routine?spokenSchedule(routine.schedule):'Rotina');
   return routine?`<button type="button" class="ch-tag" data-ch="routine" data-routine="${esc(routine.id)}" data-key="tag-${esc(post.id)}" aria-label="Abrir a rotina ${esc(routine.name)}">${label}</button>`:`<span class="ch-tag">${label}</span>`;
@@ -241,11 +242,11 @@ export function createChannels({pane,ask,kit,onRoute,onChange,onWork=null}){
   const pill=!root?'':post.replies||busy.length?`<button type="button" class="ch-open" data-ch="open" data-post="${pid}" data-key="open-${pid}">${faces.length?`<span class="ch-faces" aria-hidden="true">${faces.map(item=>faceOf(item,'is-small')).join('')}</span>`:''}${post.replies?`<b>${count}</b>`:''}${post.unread&&!post.needs_you&&here.thread!==post.id?'<span class="ch-needs"><i class="cv-dot"></i>Nova</span>':''}${post.needs_you?'<span class="ch-needs"><i class="cv-dot"></i>Precisa da sua decisão</span>':busy.length?`<span class="ch-working">${esc(both.format(busy))} ${busy.length>1?'estão respondendo':'está respondendo'}…</span>`:post.last_reply_at?`<span>última às ${esc(hour(post.last_reply_at))}</span>`:''}</button>`:'';
   const reply=root&&!pill&&!post.removed?`<button type="button" class="ch-act" data-ch="open" data-post="${pid}" data-key="open-${pid}">${icon('chat')}Responder</button>`:'';
   // A long report shows its beginning in the channel and all of it in its thread.
-  const long=root&&post.routine_id&&!post.removed&&!whole.has(post.id)&&(post.text.length>LONG||post.text.split('\n').length>12);
+  const long=root&&(post.routine_id||post.via_profile_id)&&!post.removed&&!whole.has(post.id)&&(post.text.length>LONG||post.text.split('\n').length>12);
   const remove=post.can_remove?`<button type="button" class="ch-act is-icon" data-ch="ask-remove" data-post="${pid}" data-key="remove-${pid}" aria-label="Remover mensagem de ${esc(who(post))}" title="Remover">${icon('trash')}</button>`:'';
   const sure=removing===post.id?`<div class="ch-sure" role="group" aria-label="Remover esta mensagem"><p>Remover para todos? ${list(post.attachments).length?list(post.attachments).length>1?'Os arquivos saem junto. ':'O arquivo sai junto. ':''}${post.mentions.length||!root?'O que um agente já leu continua na conversa dele.':'Fica só a marca de que ela existiu.'}</p><button type="button" class="ch-button is-strong" data-ch="remove" data-post="${pid}" data-key="sure-${pid}">Remover</button><button type="button" class="ch-button" data-ch="keep" data-post="${pid}" data-key="keep-${pid}">Manter</button></div>`:'';
   const text=said(post),attached=post.removed?'':attachmentMarkup(list(post.attachments))+refusedMarkup(list(post.refused));
-  return `<article class="ch-post${post.removed?' is-removed':''}">${faceOf(post)}<div><header><strong>${esc(who(post))}</strong><time datetime="${esc(post.created_at)}">${esc(hour(post.created_at))}</time>${tag(post)}</header>${long?`<div class="ch-text is-cut">${text}</div><button type="button" class="ch-more" data-ch="whole" data-post="${pid}" data-key="whole-${pid}" aria-label="Mostrar toda a mensagem de ${esc(who(post))}">Mostrar tudo</button>`:text&&`<div class="ch-text">${text}</div>`}${attached}${sure}${pill}</div>${sure||!reply&&!remove?'':`<div class="ch-acts">${reply}${remove}</div>`}</article>`;
+  return `<article class="ch-post${post.removed?' is-removed':''}${post.id===fresh?' is-fresh':''}">${faceOf(post)}<div><header><strong>${esc(who(post))}</strong><time datetime="${esc(post.created_at)}">${esc(hour(post.created_at))}</time>${tag(post)}</header>${long?`<div class="ch-text is-cut">${text}</div><button type="button" class="ch-more" data-ch="whole" data-post="${pid}" data-key="whole-${pid}" aria-label="Mostrar toda a mensagem de ${esc(who(post))}">Mostrar tudo</button>`:text&&`<div class="ch-text">${text}</div>`}${attached}${sure}${pill}</div>${sure||!reply&&!remove?'':`<div class="ch-acts">${reply}${remove}</div>`}</article>`;
  }
  function running(run){
   const name=nameOf(agent(run.profile_id)),key=esc(run.run_id),off=acting.has(run.run_id)?'disabled':'',over=DONE.includes(run.status);
@@ -347,6 +348,8 @@ export function createChannels({pane,ask,kit,onRoute,onChange,onWork=null}){
   if(here){
    const marks=Object.values(columns).map(column=>({column,place:channelRoute(here.id,column.side==='thread'?here.thread:''),height:column.scroll.scrollHeight,top:column.scroll.scrollTop,near:atEnd(column)}));
    drawRoom();typedName();drawThread();routines.paint();items.sync();announce();
+   // What was just brought here is what the person came to see, wherever this channel had been left.
+   if(landing&&room()?.posts.some(post=>post.id===fresh)){landing=false;end='room';}
    for(const {column,place,height,top,near} of marks){
     const ready=column.side==='thread'?!!thread():!!room()?.loaded;
     if(keep===column.side)column.scroll.scrollTop=top+column.scroll.scrollHeight-height;
@@ -470,7 +473,7 @@ export function createChannels({pane,ask,kit,onRoute,onChange,onWork=null}){
   context:()=>here?channelRoute(here.id,here.thread||here.routine):'',
   attachments:id=>{const post=owner(id);if(post&&!post.removed)shown=post;return list(shown?.attachments);},
   renderControls:()=>`<small class="ch-scope">Todos em #${esc(room()?.channel?.name||'')} podem abrir.</small>`,
-  canAsk:()=>!!shown?.profile_id&&!!room()?.channel?.can_write,onAsk:askChange,
+  canAsk:()=>!!maker(shown)&&!!room()?.channel?.can_write,onAsk:askChange,
   onOpen:()=>{beside.close();remember();},stage});
  // Tasks, pages and databases of a message: cards that show the item as it is now, and the item beside the channel.
  const canEdit=()=>!!room()?.channel?.can_write;
@@ -478,9 +481,11 @@ export function createChannels({pane,ask,kit,onRoute,onChange,onWork=null}){
   onOpen:onWork?(ref,link)=>void beside.open(ref,link):null,onTick:(ref,button)=>void beside.tick(ref,button),isOpen:ref=>beside.current()===ref,onRead:()=>beside.sync(),
   steady:change=>{const ends=Object.values(columns).filter(atEnd);change();for(const {scroll} of ends)scroll.scrollTop=scroll.scrollHeight;}});
  const beside=createWorkBeside(pane,{ask,cards:items,scope:onWork,renderText:richText,canEdit,context:()=>here?channelRoute(here.id,here.thread||here.routine):'',onOpen:()=>{files.close();remember();},stage});
+ /** The agent that made what is in the message, also when a person brought it. */
+ const maker=post=>post?.profile_id||post?.via_profile_id||'';
  /** The change is asked in the topic of the file, to the agent that made it. */
  function askChange(name){
-  const {id,profile_id:author}=shown,inThread=here.thread&&(here.thread===id||thread()?.posts.some(post=>post.id===id));
+  const {id}=shown,author=maker(shown),inThread=here.thread&&(here.thread===id||thread()?.posts.some(post=>post.id===id));
   if(!inThread)go(channelRoute(here.id,id),{replace:!!here.thread});
   const value=draft('thread'),{field}=columns.thread,before=value.text.trimEnd(),start=`No arquivo ${name},`;
   if(people.some(person=>idOf(person)===author))(value.called??=new Set()).add(author);
@@ -582,6 +587,10 @@ export function createChannels({pane,ask,kit,onRoute,onChange,onWork=null}){
   open,
   active:()=>!!here,
   current:()=>here?.id||'',
+  writable:()=>enabled?channels:[],
+  /** Marks a message that has just come, for as long as the mark takes to fade. */
+  arrived(id){fresh=id;landing=true;setTimeout(()=>{if(fresh===id){fresh='';landing=false;}},4000);},
+  focus(){columns.room.scroll.focus({preventScroll:true});},
   close(){if(!here)return;here=null;files.close();beside.close();media.switchContext();wide=false;for(const column of Object.values(columns))column.place='';schedule();},
   enable(value){if(enabled===value)return;enabled=value;if(value&&!here)void refresh();else onChange();},
   update(next){people=next;if(here)paint();},

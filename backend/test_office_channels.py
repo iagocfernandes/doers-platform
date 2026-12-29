@@ -377,6 +377,101 @@ class ChannelTests(unittest.TestCase):
         self.upload('outro.txt')  # Sending another file clears uploads nobody used.
         self.assertEqual(self.open(file)[0], 'nota.txt')
 
+    def private(self, *files, text='Pronto', user=USER_A):
+        """A private conversation of this person, with one finished answer."""
+        conversation = self.office.request('office_create', ORG_A, AGENT_A, actor_id=user, body={
+            'kind': 'chat', 'profile_ids': ['default'], 'message': 'Pedido só meu', 'idempotency_key': str(uuid4())})['conversation_id']
+        self.deliver(*files, text=text)
+        return conversation, self.messages(conversation, user)[-1]
+
+    def messages(self, conversation, user=USER_A):
+        return self.office.request('office_get', ORG_A, AGENT_A, actor_id=user, conversation_id=conversation)['conversations'][0]['messages']
+
+    def share(self, conversation, message, user=USER_A, role='operator', channel=None, key=None, **extra):
+        return self.ask('post', user, role, channel_id=channel or self.channel, author_name=NAMES[user],
+                        body={'answer': {'conversation_id': conversation, 'message_id': message}, 'idempotency_key': key or str(uuid4())} | extra)
+
+    def test_an_answer_goes_to_the_channel_in_the_name_of_who_brought_it(self):
+        conversation, answer = self.private(('proposta.txt', b'abc'), text='**Três** propostas para @Steve')
+        calls = len(self.native.calls)
+        view = self.share(conversation, answer['id'])
+        post = view['posts'][0]
+        self.assertEqual((post['id'], post['author_id'], post['author_name'], post['profile_id'], post['via_profile_id'], post['text'], post['mentions']),
+                         (view['post_id'], USER_A, 'Ana', None, 'default', '**Três** propostas para @Steve', []))
+        file = post['attachments'][0]
+        self.assertNotEqual(file['id'], answer['attachments'][0]['id'])
+        self.assertEqual(self.open(file['id']), ('proposta.txt', b'abc'))
+        self.refused('not_found', self.open, answer['attachments'][0]['id'])
+        self.office.tick()
+        self.assertEqual(len(self.native.calls), calls, 'no agent is woken')
+        self.assertNotIn('Pedido só meu', json.dumps(self.view(USER_B, 'viewer', thread_id=post['id']), ensure_ascii=False))
+
+    def test_each_side_of_a_sent_answer_is_removed_apart(self):
+        conversation, answer = self.private(('proposta.txt', b'abc'))
+        own = answer['attachments'][0]['id']
+        first, second = (self.share(conversation, answer['id'])['posts'][-1] for _ in range(2))
+        self.ask('remove', USER_A, 'operator', channel_id=self.channel, post_id=first['id'])
+        self.refused('not_found', self.open, first['attachments'][0]['id'])
+        part = self.office.request('office_media_download', ORG_A, AGENT_A, actor_id=USER_A, attachment_id=own)
+        self.assertEqual(base64.b64decode(part['data_base64']), b'abc')
+        self.assertEqual(self.messages(conversation)[-1]['attachments'][0]['id'], own)
+        self.office.request('office_delete', ORG_A, AGENT_A, actor_id=USER_A, conversation_id=conversation, body={})
+        self.assertEqual(self.open(second['attachments'][0]['id']), ('proposta.txt', b'abc'))
+        self.refused('not_found', self.share, conversation, answer['id'])
+
+    def test_only_an_own_finished_answer_is_sent_and_only_as_it_is(self):
+        conversation, answer = self.private()
+        asked = self.messages(conversation)[0]['id']
+        self.refused('not_found', self.share, conversation, answer['id'], USER_B)
+        self.refused('not_found', self.share, conversation, asked)
+        self.refused('not_found', self.share, conversation, str(uuid4()))
+        other = self.private()[0]
+        self.refused('not_found', self.share, other, answer['id'])
+        self.refused('operator_required', self.share, conversation, answer['id'], role='viewer')
+        for extra in ({'text': 'Outra coisa'}, {'mentions': ['default']}, {'attachment_ids': []}, {'thread_id': str(uuid4())}):
+            self.refused('invalid_change', self.share, conversation, answer['id'], **extra)
+        for answer_body in (None, 'x', {'message_id': answer['id']}, {'conversation_id': conversation, 'message_id': answer['id'], 'text': 'x'}):
+            self.refused('invalid_change', self.ask, 'post', USER_A, 'operator', channel_id=self.channel, body={'answer': answer_body, 'idempotency_key': str(uuid4())})
+        # An answer of a channel is not of a private conversation.
+        root = self.post('Resuma', mentions=['default'])['post_id']
+        self.answer()
+        session = self.office.db.execute('SELECT conversation FROM office_channel_sessions').fetchone()[0]
+        self.refused('not_found', self.share, session, self.view(thread_id=root)['thread']['posts'][0]['id'])
+        self.ask('update', channel_id=self.channel, body={'archived': True})
+        self.refused('channel_archived', self.share, conversation, answer['id'])
+        self.assertEqual(self.office.db.execute('SELECT count(*) FROM office_channel_posts WHERE via IS NOT NULL').fetchone()[0], 0)
+
+    def test_an_answer_given_before_a_guidance_is_sent_too(self):
+        # The steering records it apart from the run, when the work ends.
+        conversation, _ = self.private()
+        early = str(uuid4())
+        self.office.db.execute('INSERT INTO office_messages VALUES(?,?,?,?,?,?,NULL)', (early, conversation, 'assistant', 'default', 'Primeira versão', 1))
+        post = self.share(conversation, early)['posts'][0]
+        self.assertEqual((post['text'], post['via_profile_id']), ('Primeira versão', 'default'))
+
+    def test_sending_an_answer_again_after_a_lost_reply_repeats_nothing(self):
+        conversation, answer = self.private(('proposta.txt', b'abc'))
+        key = str(uuid4())
+        for _ in range(2):
+            view = self.share(conversation, answer['id'], key=key)
+        self.assertEqual(len(view['posts']), 1)
+        self.assertEqual(self.office.db.execute('SELECT count(*) FROM office_media').fetchone()[0], 2)
+        with patch('backend.office_media.MAX_ACTOR_BYTES', 8):
+            self.refused('media_quota', self.share, conversation, answer['id'])
+        self.assertEqual(len(self.view()['posts']), 1)
+
+    def test_a_called_agent_knows_whose_answer_was_brought(self):
+        conversation, answer = self.private(('proposta.txt', b'abc'), text='Três propostas')
+        root = self.share(conversation, answer['id'])['post_id']
+        for agent, whose in (('default', 'uma resposta sua'), ('comercial', 'uma resposta do agente Steve')):
+            self.post('Detalhe', mentions=[agent], thread=root)
+            self.office.tick()
+            sent = self.submitted()[-1][4]['input']
+            self.assertIn(f'> [Ana, trazendo {whose} de uma conversa privada] Três propostas (enviou "proposta.txt")', sent)
+            self.assertIn('"path"', sent)
+            self.native.complete('Certo')
+            self.office.tick()
+
     def test_the_agent_receives_the_files_of_the_topic_once_and_who_sent_them(self):
         root = self.post('Números de maio', USER_B, attachment_ids=[self.upload('maio.csv', b'a,b', USER_B, 'text/csv')])['post_id']
         self.post('', mentions=['comercial'], thread=root, attachment_ids=[self.upload('junho.csv', b'c,d', mime='text/csv')])
@@ -519,6 +614,7 @@ class ChannelApiTests(unittest.TestCase):
         channel, target = str(uuid4()), str(uuid4())
         key = {'idempotency_key': str(uuid4())}
         writes = [('post', '', key | {'name': 'vendas'}), ('patch', f'/{channel}', {'archived': True}), ('post', f'/{channel}/posts', key | {'text': 'Oi'}),
+                  ('post', f'/{channel}/posts', key | {'answer': {'conversation_id': target, 'message_id': target}}),
                   ('post', f'/{channel}/posts/{target}/remove', {}), ('post', f'/{channel}/runs/{target}/stop', {}),
                   ('post', f'/{channel}/runs/{target}/approval', {'choice': 'once', 'request_id': 'r'}),
                   ('post', f'/{channel}/routines', key | {'profile_id': 'default', 'name': 'R', 'prompt': 'P', 'schedule': {}}),

@@ -747,6 +747,18 @@ Ensaio P0 no commit exato: [52541465430](https://github.com/iagocfernandes/doers
 
 **Ainda não comprovado nesta release:** duas pessoas reais com acessos diferentes no mesmo canal; celular físico, Safari e leitor de tela.
 
+## Trigésima publicação, 29/12/2026
+
+Release `6fd84c3fb3e425c9b0986b132c7e1f6a4a997a74`, no painel de teste da Doers. Substitui `ec5b3f3`. As áreas do menu passam a ter [nomes em inglês](../../decisoes/25-experiencia-do-painel.md#nomes-do-menu), e o resto do texto continua em português (PR #185). Nenhuma migration no Supabase.
+
+Ensaio P0 no commit exato: [52552502983](https://github.com/iagocfernandes/doers-platform/actions/runs/52552502983), aprovado.
+
+**A troca:** concluída, sem volta automática. Dos contêineres do servidor, só o do painel de teste mudou. Conversas e modelos iguais. Os 144 arquivos conferidos da tela têm o mesmo SHA-256 do commit.
+
+**Teste do titular:** aprovado.
+
+**Ainda não comprovado nesta release:** duas pessoas reais com acessos diferentes no mesmo canal; celular físico, Safari e leitor de tela.
+
 ## Trigésima segunda publicação, 29/12/2026
 
 Release `5ac1455d8871df3432e47c572029f183de450552`, entre 16:46:46 e 16:47:56 UTC (13:47 em Brasília), no painel de teste da Doers. Substitui `3bb178a`. Dá às páginas do Work a [aparência da etapa 1A](../../specs/guia-de-interface.md) (PR #186) e passa a [ler links, sublinhado e cores](../../specs/formatos-de-pagina.md), sem ainda criá-los (PR #188). Nenhuma migration no Supabase.
