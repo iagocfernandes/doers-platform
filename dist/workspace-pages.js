@@ -951,11 +951,13 @@ export function mountWorkspacePages(host, {
       acceptSaved(saved);
       return true;
     } catch (error) {
-      if (!destroyed) say(error?.status === 409 ? 'Uma das páginas mudou. Confira e tente de novo.' : error?.status === 400 ? 'Este bloco não pode ir para essa página.'
+      if (!destroyed) say(error?.code === 'workspace_access_conflict' ? 'Nem todos que veem a outra página podem abrir o que este bloco mostra.' : error?.status === 409 ? 'Uma das páginas mudou. Confira e tente de novo.' : error?.status === 400 ? 'Este bloco não pode ir para essa página.'
         : message(error, 'Não deu para mover o bloco. Ele continua onde estava.'));
       return false;
     } finally {
       sending.delete(entry);
+      // What was typed meanwhile waited for the answer.
+      if (!destroyed && entry.state === 'dirty') void save(entry);
     }
   }
 

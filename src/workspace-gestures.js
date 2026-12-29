@@ -307,7 +307,7 @@ export function mountGestures(editor, container, ways) {
       if (now) run(now);
       view.focus();
     };
-    const extra = row.node.type.name === 'table' ? tableItems(row) : [], targets = ways.targets?.() || [];
+    const extra = row.node.type.name === 'table' ? tableItems(row) : [], canSend = Boolean(ways.targets?.().length);
     pick(row);
     ways.menu.open(anchor, {
       label: 'Ações do bloco', find: 'Buscar ações…', foot: ways.edited ? [ways.edited()] : [], restore: () => view.focus(),
@@ -318,8 +318,8 @@ export function mountGestures(editor, container, ways) {
         ...(kindOf(row) ? [{line: true}] : []),
         ...(ways.copyBlock ? [{label: 'Copiar link do bloco', glyph: 'link', run: () => ways.copyBlock(id)}] : []),
         {label: 'Duplicar', glyph: 'copy', hint: keys('mod', 'D'), run: act(duplicate)},
-        ...(targets.length ? [{label: 'Mover para', glyph: 'move', hint: keys('mod', 'shift', 'P'), width: 280,
-          sub: () => targets.map(page => ({...page, run: act(now => send(now, page))}))}] : []),
+        ...(canSend ? [{label: 'Mover para', glyph: 'move', hint: keys('mod', 'shift', 'P'), width: 280,
+          sub: () => ways.targets().map(page => ({...page, run: act(now => send(now, page))}))}] : []),
         {label: 'Mover para cima', glyph: 'arrowUp', hint: keys('mod', 'shift', '↑'), run: act(now => change('up', now))},
         {label: 'Mover para baixo', glyph: 'arrowDown', hint: keys('mod', 'shift', '↓'), run: act(now => change('down', now))},
         ...(win.matchMedia?.('(pointer: coarse)').matches ? [{label: 'Desfazer', glyph: 'refresh', run: undo}] : []),

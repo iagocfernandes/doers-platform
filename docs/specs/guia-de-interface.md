@@ -68,6 +68,7 @@ As páginas do Work e a barra lateral delas seguem medidas próprias, aprovadas 
 - As variáveis começam com `--ws-` e ficam em `dist/workspace-pages.css`. Fora de `.workspace-pages` elas não existem, e as `--cv-` não mudam por causa delas.
 - `dist/workspace-document.css` cuida dos blocos do texto. A página da tarefa usa o mesmo editor e mantém a aparência dela.
 - Ícones são emojis do sistema; capas são cores e texturas nossas (`dist/workspace-appearance.js`). Nenhuma imagem vem de outro serviço.
+- A alça, os menus e os atalhos de escrita seguem o [contrato dos gestos](gestos-das-paginas.md). Menu novo nesta área usa `dist/workspace-menu.js`.
 - Nesta área o menu da Doers começa recolhido. O que a pessoa escolher ali vale só ali.
 - `tests/workspace-page-look.browser.mjs` confere as medidas com folga de 1 px.
 

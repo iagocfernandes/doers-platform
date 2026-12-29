@@ -152,7 +152,7 @@ export function createWorkspaceMenu(host) {
     const rank = item => [plain(item.label).startsWith(query), plain(item.label).includes(query),
       plain([item.label, item.detail, item.also].join(' ')).includes(query)].indexOf(true);
     const pool = !query ? items : items.flatMap(item => !item.label ? [] : [item,
-      ...(item.sub ? item.sub().filter(inner => inner.label && !inner.sub).map(inner => ({...inner, detail: inner.detail || item.label})) : [])]);
+      ...(item.sub ? item.sub().filter(inner => inner.label && !inner.sub).map(inner => ({...inner, from: item.label})) : [])]);
     const shown = query ? pool.filter(item => rank(item) >= 0).sort((a, b) => rank(a) - rank(b)) : items;
     for (const item of shown) {
       if (item.line || item.heading) {
@@ -180,7 +180,7 @@ export function createWorkspaceMenu(host) {
           node.append(item.mark);
         } else if (item.glyph) node.insertAdjacentHTML('beforeend', icon(item.glyph));
         node.append(el('span', 'ws-menu__label', item.label));
-        if (item.detail) node.append(el('small', '', item.detail));
+        if (item.detail || item.from) node.append(el('small', '', item.detail || item.from));
         if (item.checked) node.insertAdjacentHTML('beforeend', icon('check'));
         if (item.hint) {
           const hint = el('kbd', '', item.hint);
