@@ -204,6 +204,7 @@ export function mountWorkspaceDatabases(host, {ctx, onOpenDatabase, beside = fal
 
   function drawTabs(current) {
     const held = screen.tabs.contains(doc.activeElement) ? doc.activeElement.dataset.workspaceDatabaseView : null;
+    const {scrollLeft} = screen.tabs;
     const tab = each => {
       const on = each.id === current.id, node = button(each.name, () => on && screen.edit ? viewMenu(current, node) : select(each.id), {glyph: layoutGlyph(on ? current.layout : each.layout || 'table')});
       node.dataset.workspaceDatabaseView = each.id || '';
@@ -219,6 +220,14 @@ export function mountWorkspaceDatabases(host, {ctx, onOpenDatabase, beside = fal
       screen.tabs.append(add);
     }
     if (held !== null) [...screen.tabs.children].find(node => node.dataset.workspaceDatabaseView === held)?.focus({preventScroll: true});
+    // The open one is always whole on the screen.
+    screen.tabs.scrollLeft = 0;
+    const strip = screen.tabs.getBoundingClientRect(), open = screen.tabs.querySelector('[aria-pressed=true]')?.getBoundingClientRect();
+    screen.tabs.scrollLeft = scrollLeft;
+    if (!open) return;
+    const start = open.left - strip.left, end = open.right - strip.left;
+    if (start < screen.tabs.scrollLeft) screen.tabs.scrollLeft = start;
+    else if (end - strip.width > screen.tabs.scrollLeft) screen.tabs.scrollLeft = end - strip.width;
   }
 
   function draw() {

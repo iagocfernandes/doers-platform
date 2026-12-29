@@ -276,7 +276,8 @@ button.ws-relation:hover {background: var(--ws-hover) !important}
   gap: 8px;
 }
 .workspace-timeline__head {justify-content: space-between; margin-bottom: 8px}
-.workspace-timeline__head .workspace-timeline__month {margin: 0; font-size: 14px; text-transform: capitalize}
+.workspace-timeline__head .workspace-timeline__month {margin: 0; font-size: 14px}
+.workspace-timeline__month::first-letter {text-transform: uppercase}
 .workspace-timeline__control {
   min-width: 30px;
   min-height: 30px;

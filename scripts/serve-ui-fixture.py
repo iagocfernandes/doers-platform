@@ -89,7 +89,7 @@ def upstream(request):
         org = request.url.params.get('target_organization_id')
         if uid != U or org not in (A, B) or request.url.params.get('page_offset', '0') != '0':
             return httpx.Response(200, json=[])
-        rows = [{'id': U, 'name': 'Operador de teste', 'role': 'owner' if org == A else 'viewer'}]
+        rows = [{'id': U, 'name': 'Operador de teste', 'role': next(m['role'] for m in MEMBERS if m['organization_id'] == org and m['user_id'] == U)}]
         if org == A:
             rows.append({'id': WORK_REVIEWER, 'name': 'Marina · teste', 'role': 'operator'})
         return httpx.Response(200, json=rows)
@@ -383,7 +383,7 @@ def seed_channels_preview(office):
     report=ask('get',channel_id=marketing)['posts'][-1]['id']
     post(marketing,WORK_REVIEWER,'Ótimo! Férias foi a campanha das fotos novas?',thread=report)
 
-def seed_work_preview(office):
+def seed_work_preview(office, records=0):
     def create(collection, **body):
         operation = f'office_work_{collection}_create' if collection else 'office_work_create'
         return office.request(operation, A, AA, actor_id=U,
@@ -463,6 +463,11 @@ def seed_work_preview(office):
         area: 'Operações', state: 'Em revisão', owner: 'Operador de teste',
         review: (today + timedelta(days=7)).date().isoformat(), published: False,
     })
+    for number in range(records):
+        database_change('record_create', title=f'Processo {number + 1:03}', values={
+            area: ('Marketing', 'Operações')[number % 2], state: ('Rascunho', 'Em revisão', 'Ativo')[number % 3], owner: 'Pessoa de teste',
+            review: (today + timedelta(days=number % 60)).date().isoformat(),
+        })
     processes_view = database_change('view_create', name='Todos os processos', layout='table', config={
         'visible_properties': ['title', area, state, owner, review, published],
         'sort': [{'field': 'title', 'direction': 'asc'}],
@@ -494,6 +499,8 @@ def report_workspace_structure(report):
 def main():
     parser = argparse.ArgumentParser(description='Inicia a fixture local e descartável do Doers.')
     parser.add_argument('--work-preview', action='store_true', help='Adiciona tarefas, bases e páginas fictícias para revisar o módulo Espaço de trabalho.')
+    parser.add_argument('--viewer', action='store_true', help='A conta de teste só lê a Empresa A.')
+    parser.add_argument('--records', type=int, default=0, help='Quantos registros a mais a base fictícia recebe.')
     parser.add_argument('--workspace-structure', metavar='ARQUIVO', type=Path,
                         help='Com --work-preview, abre a estrutura de um manifesto JSON local sem importar registros.')
     parser.add_argument('--workspace-state', metavar='DIRETÓRIO', type=Path,
@@ -618,8 +625,10 @@ def main():
                     parser.error(str(exc))
                 report_workspace_structure(report)
             elif args.work_preview and manifest is None:
-                seed_work_preview(fixture_office)
+                seed_work_preview(fixture_office, args.records)
                 seed_channels_preview(fixture_office)
+            if args.viewer:
+                MEMBERS[0]['role'] = 'viewer'
             uvicorn.run(app,host='127.0.0.1',port=args.port,access_log=False)
         finally:
             fixture_office.close()
