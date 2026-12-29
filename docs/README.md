@@ -51,7 +51,7 @@ Para entender o repositório como um todo, comece pelo [README](../README.md) (m
 ## specs/
 
 - [guia-de-interface.md](specs/guia-de-interface.md): cores, tamanhos, textos e critérios de aceite de cada tela. Leia antes de mudar o visual.
-- [espaco-de-trabalho-paridade-notion.md](specs/espaco-de-trabalho-paridade-notion.md): plano para o Espaço de trabalho ter a experiência do Notion: comparação, medidas e etapas. **Aguarda aprovação da etapa 1.**
+- [espaco-de-trabalho-paridade-notion.md](specs/espaco-de-trabalho-paridade-notion.md): plano para o Espaço de trabalho ter a experiência do Notion: comparação, medidas e etapas. **Etapa 1 aprovada.**
 - [agent-access-design.md](specs/agent-access-design.md): permissões e comportamento do Steve.
 - [agent-communication-baseline.md](specs/agent-communication-baseline.md): base de comunicação dos perfis novos.
 - [guided-agent-creation.md](specs/guided-agent-creation.md): Steve como assistente contextual do painel.

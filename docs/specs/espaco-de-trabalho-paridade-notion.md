@@ -1,6 +1,6 @@
 # Espaço de trabalho com a experiência do Notion
 
-29/12/2026 · **Plano e protótipo. Nada foi implementado.** A primeira etapa só começa depois do ok do titular.
+29/12/2026 · **Etapa 1 aprovada pelo titular em 29/12/2026, olhando o protótipo.** As outras etapas esperam aprovação própria.
 
 Pedido do titular: deixar o Espaço de trabalho idêntico ao Notion em aparência e comportamento, sem as funções de IA dele. Código, ícones, nome e marca continuam nossos.
 
@@ -250,31 +250,14 @@ O produto será vendido, e "indistinguível" é justamente o que pode gerar ques
 
 | Pergunta | Recomendação |
 | --- | --- |
-| Aprovar a etapa 1 como está no protótipo? | Sim, em duas publicações: a cara e depois os gestos |
+| Aprovar a etapa 1 como está no protótipo? | **Aprovada em 29/12/2026**, em duas publicações: a cara e depois os gestos |
 | Recolher o menu da Doers dentro do Espaço de trabalho? | Sim. Com as duas barras abertas, nunca parecerá o Notion |
 | Criar uma página de teste vazia no Notion dele para medir o que falta? | Sim. Uma página, apagada no fim |
-| Trocar o nome para Work junto com a 1A? | Sim. É a mesma tela, e evita duas mudanças seguidas |
 | Consultar advogado sobre a semelhança? | Sim, antes de vender. Não trava a etapa 1 |
 
 ## O nome: Work
 
-Decidido pelo titular em 29/12/2026, no lugar de "Espaço de trabalho". Agentes vira **Agents** e Escritório vira **Office**. Falta ele decidir os nomes de Hoje e Conversas (sugestões: Home e Chat) e se os textos dentro das telas continuam em português. O protótipo já usa Work, Agents e Office, com o resto em português.
-
-A troca é pequena, publicável sozinha e pode sair junto com a 1A. Aparece em:
-
-| Lugar | Arquivos |
-| --- | --- |
-| Menu, barra do celular e nome da área | `dist/index.html`, `dist/live.js` |
-| Cabeçalho da área e avisos | `dist/work-ui.js` |
-| Painel ao lado da conversa | `dist/work-beside.js` |
-| Cartões e seletor de itens da mensagem | `dist/work-cards.js`, `dist/work-picker.js`, `dist/office-media-ui.js` |
-| Editor e assistente do painel | `src/task-page-blocks.js` (com novo bundle), `dist/panel-assistant.js` |
-| Textos que o agente lê e avisos do servidor | `backend/office_work_tools.py`, `backend/office_work_reading.py`, `backend/office_actions.py`, `backend/operations.py` |
-| Descrição da ferramenta no plugin | `deploy/hermes_plugin/doers-painel/` |
-| Testes, guia e decisões | `tests/`, `scripts/`, `docs/` |
-
-- O nome técnico `doers_espaco_de_trabalho` e os endereços `#work/…` ficam como estão: trocar a ferramenta exige reinstalar o plugin em cada agente e não muda nada para quem usa. A descrição dela muda na próxima atualização do plugin.
-- No menu de empresas, em Integrações e no WhatsApp, "espaço de trabalho" quer dizer a empresa. Esses textos não viram Work: passam a dizer "empresa".
+Decidido pelo titular em 29/12/2026, no lugar de "Espaço de trabalho". A troca já foi feita em outro trabalho, junto com Home, Chat, Agents, Office e Skills; só os nomes das áreas estão em inglês. A lista fica na [decisão 25](../decisoes/25-experiencia-do-painel.md).
 
 ## O protótipo
 
