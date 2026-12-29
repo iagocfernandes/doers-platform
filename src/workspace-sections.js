@@ -35,6 +35,8 @@ export const WorkspaceToggle = Node.create({
         if (model.type !== node.type) return false;
         dom.dataset.toggleLevel = model.attrs.level;
         dom.dataset.blockId = model.attrs.blockId;
+        if (model.attrs.color) dom.dataset.color = model.attrs.color;
+        else delete dom.dataset.color;
         button.setAttribute('aria-label', model.firstChild?.textContent || 'Seção recolhível');
         return true;
       };

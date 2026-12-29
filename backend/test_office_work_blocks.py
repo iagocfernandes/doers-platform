@@ -9,6 +9,7 @@ from uuid import uuid4
 from backend import test_office_work_files as fixtures
 from backend import test_work_api as api_fixtures
 from backend.office_actions import OfficeActions
+from backend.operations import BrokerError
 from backend.test_platform import ORG_A, ORG_B, AGENT_A, AGENT_B, USER_A, USER_B
 from backend.work_document import block_index, document, without_block_ids, plain_text
 from backend.work_view import select_rows
@@ -41,6 +42,36 @@ class WorkBlockTests(unittest.TestCase):
     def view(self, **extra):
         return self.request('views_create', body={'name': 'Vinculada', 'layout': 'table', 'config': {},
                             'idempotency_key': str(uuid4())} | extra)['item']
+
+    def test_the_new_formats_are_accepted_as_they_are_and_nothing_else_is(self):
+        def words(*marks, **attrs):
+            text = {'type': 'text', 'text': 'aqui'} | ({'marks': list(marks)} if marks else {})
+            return {'type': 'doc', 'content': [{'type': 'paragraph', 'content': [text]} | ({'attrs': attrs} if attrs else {})]}
+
+        def link(href):
+            return {'type': 'link', 'attrs': {'href': href}}
+        page = '11111111-1111-4111-8111-111111111111'
+        for value in (words({'type': 'underline'}, {'type': 'bold'}, link('https://exemplo.test/a?b=(c)#d')), words(link('mailto:a@exemplo.test')),
+                      words(link('#work/pages/' + page)), words(link(f'#work/pages/{page}/{page}')), words(link('#work/tasks/' + page)),
+                      words({'type': 'textColor', 'attrs': {'color': 'red_background'}}), words(color='blue')):
+            with self.subTest(value=value):
+                self.assertIs(document(value), value)
+        for value in ([words(link(href)) for href in ('javascript:alert(1)', 'data:text/html,x', '//exemplo.test', '/api/x', '#admin', 'https://a b', 'HTTPS', '', None, 7,
+                                                      'https://x.test/' + 'a' * 2000, 'https://x.test/\n', f'#work/pages/{page}/x')]
+                      + [words({'type': 'link'}), words({'type': 'link', 'attrs': {'href': 'https://x.test', 'target': '_blank'}}),
+                         words({'type': 'underline', 'attrs': {}}), words({'type': 'underline'}, {'type': 'underline'}), words({'type': 'textColor', 'attrs': {'color': '#f00'}}),
+                         words({'type': 'textColor', 'attrs': {'color': ['red']}}), words({'type': ['link']}), words(color='rebeccapurple'), words(color=None),
+                         {'type': 'doc', 'content': [{'type': 'horizontalRule', 'attrs': {'color': 'red'}}]}]):
+            with self.subTest(value=value), self.assertRaises(BrokerError):
+                document(value)
+
+    def test_the_address_of_a_link_can_be_read(self):
+        def text(value, href=None, *others):
+            return {'type': 'text', 'text': value} | ({'marks': [{'type': 'link', 'attrs': {'href': href}}, *others]} if href else {})
+        line = [text('veja '), text('o ', 'https://a.test'), text('plano', 'https://a.test', {'type': 'bold'}), text(' e '), text('https://b.test', 'https://b.test'),
+                {'type': 'hardBreak'}, text('a@c.test', 'mailto:a@c.test'), text('fim', 'https://d.test')]
+        self.assertEqual(plain_text({'type': 'doc', 'content': [{'type': 'paragraph', 'content': line}]}),
+                         'veja o plano (https://a.test) e https://b.test\na@c.testfim (https://d.test)')
 
     def test_legacy_ids_are_deterministic_read_only_and_persist_only_on_patch(self):
         original = {'type': 'doc', 'content': [paragraph('Um'), paragraph('Dois')]}

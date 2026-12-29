@@ -17,7 +17,31 @@ CHILDREN = {
     'table': {'tableRow'}, 'tableRow': {'tableCell', 'tableHeader'},
 }
 EDITABLE = (set(CHILDREN) | BLOCKS) - {'doc', 'text', 'hardBreak'}
-MARKS = {'bold', 'italic', 'strike', 'code'}
+MARKS = {'bold', 'italic', 'strike', 'code', 'underline', 'link', 'textColor'}
+HUES = ('gray', 'brown', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'red')
+COLORS = {*HUES, *(hue + '_background' for hue in HUES)}
+COLORED = {'paragraph', 'heading', 'blockquote', 'listItem', 'taskItem', 'workspaceToggle'}
+MAX_LINK = 2000
+# The web, an e-mail or a page of this panel. Nothing else: an address here becomes a link somebody clicks.
+LINK = re.compile(r'(?:https?://[^\s<>"\\]+|mailto:[^\s<>"\\]+@[^\s<>"\\]+'
+                  r'|#work/(?:pages|tasks|databases)/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?)')
+
+
+def safe_link(value):
+    return isinstance(value, str) and len(value) <= MAX_LINK and LINK.fullmatch(value) is not None
+
+
+def valid_mark(mark):
+    if not isinstance(mark, dict) or not isinstance(mark.get('type'), str) or mark['type'] not in MARKS:
+        return False
+    if mark['type'] not in ('link', 'textColor'):
+        return set(mark) == {'type'}
+    attrs = mark.get('attrs')
+    if set(mark) != {'type', 'attrs'} or not isinstance(attrs, dict):
+        return False
+    if mark['type'] == 'link':
+        return set(attrs) == {'href'} and safe_link(attrs['href'])
+    return set(attrs) == {'color'} and isinstance(attrs['color'], str) and attrs['color'] in COLORS
 
 
 def document(value):
@@ -42,6 +66,8 @@ def document(value):
                          'tableCell': {'colspan', 'rowspan', 'colwidth', 'align'}, 'tableHeader': {'colspan', 'rowspan', 'colwidth', 'align'}}.get(kind, set())
             if kind in EDITABLE:
                 permitted = permitted | {'blockId'}
+            if kind in COLORED:
+                permitted = permitted | {'color'}
             if set(attrs) - permitted:
                 raise ValueError()
             for key, val in attrs.items():
@@ -53,6 +79,8 @@ def document(value):
                 elif key == 'config':
                     if val is not None and (not isinstance(val, dict) or len(json.dumps(val, allow_nan=False)) > 12000):
                         raise ValueError()
+                elif key == 'color':
+                    if not isinstance(val, str) or val not in COLORS: raise ValueError()
                 elif key in ('type', 'align'):
                     if val is not None: raise ValueError()
                 elif kind == 'workspaceToggle' and key == 'level':
@@ -82,7 +110,7 @@ def document(value):
                 if not isinstance(marks, list) or len(marks) > len(MARKS): raise ValueError()
                 seen = set()
                 for mark in marks:
-                    if not isinstance(mark, dict) or set(mark) != {'type'} or mark['type'] not in MARKS or mark['type'] in seen: raise ValueError()
+                    if not valid_mark(mark) or mark['type'] in seen: raise ValueError()
                     seen.add(mark['type'])
             elif 'marks' in node:
                 raise ValueError()
@@ -107,17 +135,33 @@ def document(value):
     return value
 
 
-def plain_text(value):
+def link_of(node):
+    return next((mark['attrs']['href'] for mark in node.get('marks', []) if mark['type'] == 'link'), None)
+
+
+def line_text(nodes, addresses=True):
+    """The words of one line. The address of a link comes after its words, unless they already are the address."""
+    found, words, address = [], '', None
+    for node in [*nodes, {}]:
+        href = link_of(node) if addresses else None
+        if href != address:
+            found.append(f'{words} ({address})' if address and words not in (address, address.removeprefix('mailto:')) else words)
+            words, address = '', href
+        words += '\n' if node.get('type') == 'hardBreak' else node.get('text', '')
+    return ''.join(found) + words
+
+
+def plain_text(value, addresses=True):
+    """What a page says. Without `addresses` for what leaves the panel: a link may carry a key."""
     if not value:
         return ''
     def render(node):
-        if node['type'] == 'text': return node['text']
-        if node['type'] == 'hardBreak': return '\n'
         if node['type'] == 'linkedWorkView': return '[Visualização vinculada de tarefas]'
         if node['type'] == 'workspacePageLink': return '[Página vinculada]'
         if node['type'] == 'fileAttachment': return '[PDF anexado à tarefa]'
         children = node.get('content', [])
-        separator = '' if node['type'] in ('paragraph', 'heading') else ' | ' if node['type'] == 'tableRow' else '\n'
+        if node['type'] in ('paragraph', 'heading'): return line_text(children, addresses)
+        separator = ' | ' if node['type'] == 'tableRow' else '\n'
         result = separator.join(render(child) for child in children)
         if node['type'] == 'taskItem':
             return ('[x] ' if node.get('attrs', {}).get('checked', False) else '[ ] ') + result
