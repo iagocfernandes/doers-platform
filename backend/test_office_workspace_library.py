@@ -153,6 +153,21 @@ class OrderTests(LibraryCase):
         self.library('arrange', scope=base['id'], id=records[1]['id'], before=records[0]['id'])
         self.assertEqual(self.rows(page), ['C', 'A', 'B'])
 
+    def test_a_view_keeps_the_width_of_its_columns(self):
+        base = self.base(properties=[{'name': 'Dono', 'type': 'text'}])
+        prop = base['properties'][0]
+        widths = {'title': 320, prop['id']: 120}
+        view = self.view(base, config={'column_widths': widths})
+        self.assertEqual(view['config']['column_widths'], widths)
+        page = self.page('Painel', None, view_block(view['id'], column_widths={'title': 200}))
+        block = self.read(page)['document']['content'][0]['attrs']['blockId']
+        self.assertEqual(self.call('pages_block_rows', page_id=page['id'], block_id=block)['view']['config']['column_widths'], {'title': 200})
+        self.call('databases_update', database_id=base['id'], body={'properties': [], 'expected_revision': 1, 'idempotency_key': str(uuid4())})
+        self.assertEqual(self.office.workspace_databases.view((self.org, self.agent, self.actor), view['id'])['config']['column_widths'], widths)
+        self.assertEqual(self.view(base, config={'column_widths': widths})['config']['column_widths'], {'title': 320})
+        for wrong in ({'title': 10}, {'title': 1300}, {'title': '100'}, [100]):
+            self.error('invalid_change', self.view, base, config={'column_widths': wrong})
+
     def test_favorites_belong_to_each_person_and_follow_the_item(self):
         page, base = self.page('Guia', appearance={'emoji': '📘'}), self.base('Clientes')
         record = self.record(base, 'Cliente fictício')
@@ -519,6 +534,22 @@ class ImageTests(LibraryCase):
         for wrong in ({'cover_file': file_id, 'cover': 'mar'}, {'icon_file': file_id, 'emoji': '🏠'}, {'cover_y': 10}, {'cover_file': file_id, 'cover_y': 101},
                       {'cover_file': 'https://exemplo.test/capa.png'}):
             self.error('invalid_change', self.change, other, appearance=wrong)
+
+    def test_an_image_in_the_text_is_an_image_of_the_page(self):
+        page, other = self.page('Com imagem'), self.page('Outra')
+        file_id = self.image(page)
+        block = doc({'type': 'workspaceImage', 'attrs': {'attachmentId': file_id, 'width': 50}, 'content': [{'type': 'text', 'text': 'Legenda'}]})
+        saved = self.change(page, document=block)
+        self.error('not_found', self.change, other, document=block)
+        self.library('duplicate', kind='page', id=saved['id'], idempotency_key=str(uuid4()))
+        body = b'{"a":1}'
+        files = lambda action, **more: self.office.request('office_workspace_' + action, self.org, self.agent, actor_id=self.actor, page_id=page['id'], **more)  # noqa: E731
+        json_id = files('files_begin', body={'filename': 'a.json', 'mime_type': 'application/json', 'size_bytes': len(body),
+                                             'sha256': hashlib.sha256(body).hexdigest(), 'idempotency_key': str(uuid4())})['file']['id']
+        files('file_chunk', file_id=json_id, body={'offset': 0, 'data_base64': base64.b64encode(body).decode()})
+        files('file_complete', file_id=json_id, body={})
+        for wrong in ({'document': doc({'type': 'workspaceImage', 'attrs': {'attachmentId': json_id}})}, {'appearance': {'cover_file': json_id}}):
+            self.error('media_incomplete', self.change, saved, **wrong)
 
     def test_records_have_an_icon_and_a_cover_too(self):
         base = self.base()

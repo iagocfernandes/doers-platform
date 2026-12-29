@@ -193,10 +193,11 @@ class OfficeWorkspaceDatabases:
         return self.office.work_registry.property_value(definition, value)
 
     def view_config(self, properties, config):
-        end_field = None
+        end_field = widths = None
         if isinstance(config, dict):
             config = config.copy()
             end_field = config.pop('timeline_end_field', None)
+            widths = config.pop('column_widths', None)
             if config.get('calendar_date_field', '') is None:
                 config['calendar_date_field'] = 'created_at'
         fields = BUILTIN_FIELDS | properties.keys()
@@ -206,6 +207,12 @@ class OfficeWorkspaceDatabases:
             if not isinstance(end_field, str) or end_field not in dates:
                 raise BrokerError('invalid_change', 400)
             config['timeline_end_field'] = end_field
+        if widths:
+            # A column that is gone leaves its width behind: it holds nothing.
+            if not isinstance(widths, dict) or any(type(width) is not int or not 60 <= width <= 1200 for width in widths.values()):
+                raise BrokerError('invalid_change', 400)
+            if widths := {field: width for field, width in widths.items() if field in fields}:
+                config['column_widths'] = widths
         if len(encode(config)) > 12000:
             raise BrokerError('invalid_change', 400)
         return config

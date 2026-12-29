@@ -40,7 +40,7 @@ ACTIONS = {
                  {'texto': 'palavras', 'tipo': 'opcional: pagina, base ou tarefa'}),
     'ler': ('Traz o conteúdo de um item.', {'item': 'o "cartao" ou o endereço do item', 'inicio': 'opcional, em bases: a partir de qual registro'}),
     'criar_pagina': ('Cria uma página.', {
-        'titulo': 'até 160 caracteres', 'texto': 'conteúdo em Markdown: títulos, listas, tarefas [ ], tabelas e citações, até 16000 caracteres',
+        'titulo': 'até 160 caracteres', 'texto': 'conteúdo em Markdown: títulos, listas, tarefas [ ], tabelas, citações, código, avisos em destaque (> [!NOTE], [!TIP], [!WARNING]) e sumário ([TOC]), até 16000 caracteres',
         'dentro_de': 'opcional: o "cartao" da página acima', 'quem_ve': 'em conversa direta, obrigatório: empresa ou so_quem_pediu'}),
     'criar_base': ('Cria uma base de dados, que é uma tabela com colunas.', {
         'nome': 'até 160 caracteres', 'descricao': 'opcional',

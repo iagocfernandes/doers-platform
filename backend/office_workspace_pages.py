@@ -10,6 +10,7 @@ from backend.office_view import iso
 from backend.office_work import identifier, text
 from backend.office_workspace_access import VISIBLE, live, require_compatible
 from backend.operations import BrokerError
+from backend.work_document import valid_emoji
 
 
 MAX_PAGES = 500
@@ -27,8 +28,7 @@ def appearance(value, require_images):
     if (not isinstance(value, dict) or set(value) - {*ICONS, *PICTURES, 'cover_y'}
             or any(sum(key in value for key in keys) > 1 for keys in (ICONS, PICTURES))):
         raise BrokerError('invalid_change', 400)
-    if 'emoji' in value and (not isinstance(value['emoji'], str) or not 1 <= len(value['emoji']) <= 16
-                             or any(not char.isprintable() and char != '\u200d' for char in value['emoji'])):
+    if 'emoji' in value and not valid_emoji(value['emoji']):
         raise BrokerError('invalid_change', 400)
     if 'cover' in value and (not isinstance(value['cover'], str) or value['cover'] not in COVERS):
         raise BrokerError('invalid_change', 400)

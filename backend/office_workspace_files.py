@@ -178,6 +178,7 @@ class OfficeWorkspaceFiles:
         rows = [self.owned(context, page_id, file_id) for file_id in ids]
         if any(row['finalized'] is None or row['status'] != 'attached' or row['mime'] not in SUPPORTED_TYPES for row in rows):
             raise BrokerError('media_incomplete', 409)
+        self.require_images(context, page_id, file_ids(document, ('workspaceImage',)))
         return rows
 
     def request(self, operation, context, **kwargs):
