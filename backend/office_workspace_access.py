@@ -79,4 +79,7 @@ class OfficeWorkspaceAccess:
 
     @staticmethod
     def metadata(context, access):
-        return {} if access is None else {'restricted': True, 'can_edit': context[2] in access.editors}
+        if access is None:
+            return {}
+        alone = {'private': True} if access.readers == {context[2]} else {}
+        return alone | {'restricted': True, 'can_edit': context[2] in access.editors}

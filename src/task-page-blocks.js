@@ -637,7 +637,13 @@ export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=nu
   }
   function blockMenu(){const all=nodes(),i=all.findIndex(n=>n.id===activeId);mode='actions';options=[{label:'Mover para cima',disabled:i<=0,apply:()=>changeBlock('up')},{label:'Mover para baixo',disabled:i<0||i===all.length-1,apply:()=>changeBlock('down')},{label:'Duplicar bloco',apply:()=>changeBlock('duplicate')},{label:'Excluir bloco',apply:()=>changeBlock('delete')}];index=0;menu.hidden=false;place(handle.getBoundingClientRect());draw();}
   function locate(target){let el=target?.nodeType===1?target:target?.parentElement;while(el&&el.parentElement!==editor.view.dom)el=el.parentElement;return el?.parentElement===editor.view.dom?el:null;}
-  function showFor(el){const id=el?.getAttribute('data-block-id');if(!id)return;activeId=id;const bounds=container.getBoundingClientRect(),r=el.getBoundingClientRect();gutter.style.top=Math.max(0,r.top-bounds.top)+'px';gutter.hidden=!editor.isEditable;}
+  /** How far the first line is from the top of its block, so that the handle stays beside it whatever the spacing is. */
+  function firstLine(el,r){
+    const text=el.matches('ul,ol,blockquote')?el.querySelector('p')||el:el,style=doc.defaultView.getComputedStyle(text);
+    const inside=parseFloat(style.paddingTop)||0,line=parseFloat(style.lineHeight);
+    return inside?text.getBoundingClientRect().top-r.top+inside+(line?(line-gutter.offsetHeight)/2:0):0;
+  }
+  function showFor(el){const id=el?.getAttribute('data-block-id');if(!id)return;activeId=id;const bounds=container.getBoundingClientRect(),r=el.getBoundingClientRect();gutter.style.top=Math.max(0,r.top-bounds.top+firstLine(el,r))+'px';gutter.hidden=!editor.isEditable;}
   const hover=e=>{if(pointer)return;const el=locate(e.target);if(el)showFor(el);};
   function trackSlash(){if(dead||!editor.isEditable)return;const {$from,empty}=editor.state.selection,parent=$from.parent,match=empty&&parent.type.name==='paragraph'&&parent.textContent.match(/^\/([^\n/]*)$/);const key=match?$from.start()+':'+parent.textContent:'';
     if(match&&key!==suppressed){slash={from:$from.start(),to:$from.end()};openInsert(editor.view.coordsAtPos($from.pos),match[1]);}

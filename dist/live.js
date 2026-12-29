@@ -139,7 +139,7 @@ function authPresentation(){
  if(active)document.title=(invitation&&authScreen!=='update'?'Convite':authScreen==='request'?'Recuperar senha':authScreen==='update'?(recovery?.kind==='invite'?'Ativar sua conta':'Definir senha'):'Entrar')+' · Doers';
 }
 function updateShellNavigation(){
- const current=page();document.body.dataset.area=current;
+ const current=page();if(document.body.dataset.area!==current){document.body.dataset.area=current;placeSidebar();}
  document.body.toggleAttribute('data-external-workspace',usesExternalWorkspace());
  const global=['welcome','today','office','conversations','team','work','organization','assistant-consent','whatsapp-onboarding'].includes(current);
  const settingsTab=document.querySelector('#breadcrumb-settings-tab'),settingsSeparator=document.querySelector('#breadcrumb-settings-separator');
@@ -1438,11 +1438,14 @@ document.querySelector('#sign-out').onclick=logout;
 document.querySelector('#account-rename').onclick=editName;
 function closeMobileNavigation(){const wasOpen=sidebar.classList.contains('open');sidebar.classList.remove('open');document.querySelector('#mobile-menu').setAttribute('aria-expanded','false');if(!document.body.classList.contains('office-nav-open')){content.inert=false;sidebar.removeAttribute('role');sidebar.removeAttribute('aria-modal');sidebar.removeAttribute('aria-label')}if(wasOpen)document.querySelector('#mobile-menu').focus({preventScroll:true})}
 function setSidebarCollapsed(collapsed){document.body.classList.toggle('sidebar-collapsed',collapsed);const button=document.querySelector('#sidebar-toggle');button.setAttribute('aria-expanded',String(!collapsed));button.setAttribute('aria-label',collapsed?'Expandir lateral':'Recolher lateral');button.title=collapsed?'Expandir lateral':'Recolher lateral'}
-try{setSidebarCollapsed(localStorage.getItem('doers-sidebar-collapsed')==='true')}catch{}
+/** The Work area brings its own sidebar: there this one starts collapsed, and what the person chooses there stays there. */
+function sidebarKey(){return page()==='work'?'doers-sidebar-collapsed:work':'doers-sidebar-collapsed';}
+function placeSidebar(){let saved=null;try{saved=localStorage.getItem(sidebarKey());}catch{}setSidebarCollapsed(saved===null?page()==='work':saved==='true');}
+placeSidebar();
 document.querySelector('#sidebar-toggle').onclick=()=>{
  document.dispatchEvent(new CustomEvent('doers:picker-open',{detail:'navigation'}));closeAccount();
  if(matchMedia('(max-width:760px)').matches){closeMobileNavigation();return}
- const collapsed=!document.body.classList.contains('sidebar-collapsed');setSidebarCollapsed(collapsed);officeView?.relayout?.();try{localStorage.setItem('doers-sidebar-collapsed',String(collapsed))}catch{}
+ const collapsed=!document.body.classList.contains('sidebar-collapsed');setSidebarCollapsed(collapsed);officeView?.relayout?.();try{localStorage.setItem(sidebarKey(),String(collapsed))}catch{}
 };
 document.querySelectorAll('.agent-nav [data-page]').forEach(link=>link.insertAdjacentHTML('afterbegin',icon({overview:'overview',routines:'calendar',processes:'process',knowledge:'memory',integrations:'plug',connections:'chat'}[link.dataset.page])));
 accountToggle.addEventListener('click',()=>{
@@ -1534,7 +1537,7 @@ function mountScopedWork(host,profiles,{embedded=false}={}){
  const migrationScope=!embedded&&org==='f962982e-bb37-4799-9313-237e7f0a62fa'&&
   parentId==='ba3b1d33-14d9-4b60-b155-5f915c1dc08c'&&['owner','operator'].includes(role)
   ? {organizationId:org,agentId:parentId,actorId:scopedActor,organizationName:'Doers',agentName:'Steve',role}:null;
- return mountWork(host,{embedded,migrationScope,onWorkspaceLocationChange:writeWorkspaceLocation,storageScope:user.id+'/'+org+'/'+id,actorId:user.id,loadMembers:(offset=0)=>scopedApi(workURL('/members?agent_offset='+offset)),onContextChange:()=>queueMicrotask(syncPanelAssistant),api:async(...args)=>{const result=await scopedApi(...args);if(epoch===workEpoch&&ticket===contextId&&Array.isArray(result?.work_items)){workSummary=result;syncPanelAssistant();}return result;},requestFile,url:workURL,profiles,readOnly:!['owner','operator'].includes(role),onOpenConversation:openFullConversation,onSessionExpired:loseSession,onHelp:()=>{syncPanelAssistant();panelAssistant?.open(panelPageContext());}});
+ return mountWork(host,{embedded,migrationScope,spaceName:organizations.find(o=>o.id===org)?.name||'',onWorkspaceLocationChange:writeWorkspaceLocation,storageScope:user.id+'/'+org+'/'+id,actorId:user.id,loadMembers:(offset=0)=>scopedApi(workURL('/members?agent_offset='+offset)),onContextChange:()=>queueMicrotask(syncPanelAssistant),api:async(...args)=>{const result=await scopedApi(...args);if(epoch===workEpoch&&ticket===contextId&&Array.isArray(result?.work_items)){workSummary=result;syncPanelAssistant();}return result;},requestFile,url:workURL,profiles,readOnly:!['owner','operator'].includes(role),onOpenConversation:openFullConversation,onSessionExpired:loseSession,onHelp:()=>{syncPanelAssistant();panelAssistant?.open(panelPageContext());}});
 }
 async function renderWorkArea(){
  document.querySelector('.agent-heading').hidden=true;

@@ -59,11 +59,11 @@ try {
     await editor.pressSequentially(command);
   };
   const createPage = async title => {
-    await button('Nova página', workspace).click();
-    const form = dialog('Nova página');
-    await form.getByLabel('Título', {exact: true}).fill(title);
-    await button('Criar página', form).click();
+    await button('Nova página', workspace.getByRole('complementary')).click();
+    await page.waitForFunction(() => document.activeElement?.value === 'Nova página');
+    await page.keyboard.type(title);
     await checkTitle(title);
+    await workspace.getByRole('status').filter({hasText: /^Editado agora$/}).waitFor();
     await editor.waitFor();
     return page.url();
   };
@@ -94,7 +94,7 @@ try {
   assert.equal(page.url(), areasUrl);
   const marketingLink = editor.getByRole('link', {name: 'Marketing', exact: true});
   await marketingLink.waitFor();
-  await workspace.getByRole('status').filter({hasText: /^Salvo$/}).waitFor();
+  await workspace.getByRole('status').filter({hasText: /^Editado agora$/}).waitFor();
   await page.reload();
   await checkTitle('Áreas');
   await marketingLink.waitFor();
@@ -223,7 +223,7 @@ try {
   const content = 'Documentação para publicar o catálogo em todos os canais.';
   await editor.fill(content);
   await combo(workspace, 'Etapa').selectOption({label: 'Rascunho'});
-  await workspace.getByRole('status').filter({hasText: /^Salvo$/}).waitFor();
+  await workspace.getByRole('status').filter({hasText: /^Editado agora$/}).waitFor();
   await openPage(marketingUrl, 'Marketing');
   await button(active, block).waitFor({state: 'hidden'});
   await block.getByText('Nenhum registro nesta visualização.', {exact: true}).waitFor();
@@ -239,11 +239,12 @@ try {
   await editor.getByText(content, {exact: true}).waitFor();
   assert.equal(await combo(workspace, 'Etapa').locator('option:checked').innerText(), 'Rascunho');
   await workspace.getByLabel('Ações da página', {exact: true}).click();
-  await button('Nova subpágina', workspace).click();
-  await childForm.getByLabel('Título', {exact: true}).fill('Checklist do processo');
-  await button('Criar página', childForm).click();
-  await childForm.waitFor({state: 'hidden'});
-  await workspace.getByRole('status').filter({hasText: /^Salvo$/}).waitFor();
+  await dialog('Ações de ' + active).getByRole('option', {name: 'Nova página dentro', exact: true}).click();
+  await page.waitForFunction(() => document.activeElement?.value === 'Nova página');
+  await page.keyboard.type('Checklist do processo');
+  await workspace.getByRole('status').filter({hasText: /^Editado agora$/}).waitFor();
+  await button(active, breadcrumb).click();
+  await checkTitle(active);
   await editor.getByRole('link', {name: 'Checklist do processo', exact: true}).click();
   await checkTitle('Checklist do processo');
   await page.reload();
@@ -325,7 +326,7 @@ try {
   await combo(picker, 'Formato').selectOption('list');
   await button('Criar e inserir', picker).click();
   await tab('Índice dos processos').waitFor();
-  await workspace.getByRole('status').filter({hasText: /^Salvo$/}).waitFor();
+  await workspace.getByRole('status').filter({hasText: /^Editado agora$/}).waitFor();
   assert.equal(await tabList.getByRole('tab').count(), 3);
   assert.equal(await tabList.count(), 1);
   await page.reload();
@@ -345,7 +346,7 @@ try {
   picker = await addTab();
   assert.equal(await combo(picker, 'Visualização').locator('option').getByText('Índice dos processos · Lista', {exact: true}).count(), 1);
   await button('Cancelar', picker).click();
-  await workspace.getByRole('status').filter({hasText: /^Salvo$/}).waitFor();
+  await workspace.getByRole('status').filter({hasText: /^Editado agora$/}).waitFor();
   await page.reload();
   await checkTitle('Projetos');
   await button(draft, block).waitFor();

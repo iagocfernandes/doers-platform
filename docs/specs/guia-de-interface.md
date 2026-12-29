@@ -61,6 +61,16 @@ Um texto que promete privacidade ou efeito precisa ser exato. "No painel, só vo
 - As rotinas abrem no lugar do tópico (`dist/channel-routines.js`). Um relatório longo aparece cortado no canal, com "Mostrar tudo", e inteiro no tópico.
 - Uma leitura nunca redesenha o campo em que alguém escreve. O que foi digitado em uma rotina nova espera a pessoa voltar.
 
+## Páginas do Work
+
+As páginas do Work e a barra lateral delas seguem medidas próprias, aprovadas pelo titular em 29/12/2026, e não as deste guia.
+
+- As variáveis começam com `--ws-` e ficam em `dist/workspace-pages.css`. Fora de `.workspace-pages` elas não existem, e as `--cv-` não mudam por causa delas.
+- `dist/workspace-document.css` cuida dos blocos do texto. A página da tarefa usa o mesmo editor e mantém a aparência dela.
+- Ícones são emojis do sistema; capas são cores e texturas nossas (`dist/workspace-appearance.js`). Nenhuma imagem vem de outro serviço.
+- Nesta área o menu da Doers começa recolhido. O que a pessoa escolher ali vale só ali.
+- `tests/workspace-page-look.browser.mjs` confere as medidas com folga de 1 px.
+
 ## Itens do Work em uma conversa
 
 - O cartão tem uma moldura só. A base mostra até três registros; o resto abre ao lado (`dist/work-cards.js`, `dist/work-cards.css`).

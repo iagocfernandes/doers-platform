@@ -81,7 +81,13 @@ class WorkspacePagesTests(unittest.TestCase):
         self.error('not_found', self.pages, 'create', body=body | {'document': linked_view(str(uuid4()))})
         self.assertFalse(self.pages('list')['pages'])
         self.assertEqual(self.office.db.execute('SELECT count(*) FROM office_workspace_access').fetchone()[0], 0)
-        self.assertTrue(self.pages('create', body=body)['item']['restricted'])
+        alone = self.pages('create', body=body)['item']
+        self.assertTrue(alone['restricted'])
+        self.assertTrue(alone['private'])
+        few = self.pages('create', body={'title': 'Algumas pessoas', 'idempotency_key': str(uuid4()),
+                                         'access': {'readers': [self.actor, self.other_actor], 'editors': [self.actor]}})['item']
+        self.assertTrue(few['restricted'])
+        self.assertNotIn('private', few)
 
     def test_pages_and_revisions_persist_across_restart_and_are_shared_within_binding(self):
         body = {'title': 'Área de operações', 'idempotency_key': str(uuid4())}
@@ -115,8 +121,15 @@ class WorkspacePagesTests(unittest.TestCase):
         edited = self.update(saved, document=paragraph('Área de trabalho'))
         self.assertEqual(edited['appearance'], style)
         self.assertEqual(self.pages('list')['pages'][0]['appearance'], style)
-        for invalid in [{'notion_icon': '../icon_gray'}, {'notion_cover': 'https://unrelated.test/image.jpg'}]:
+        for invalid in [{'notion_icon': '../icon_gray'}, {'notion_cover': 'https://unrelated.test/image.jpg'},
+                        {'cover': 'desconhecida'}, {'cover': ['mar']}, {'cover': 'mar', 'notion_cover': 'stock-image.jpg'}]:
             self.error('invalid_change', self.update, edited, appearance=invalid)
+
+    def test_page_takes_a_cover_from_our_gallery_and_drops_the_appearance_when_emptied(self):
+        page = self.create('Central')
+        saved = self.update(page, appearance={'emoji': '📘', 'cover': 'mar'})
+        self.assertEqual(saved['appearance'], {'emoji': '📘', 'cover': 'mar'})
+        self.assertNotIn('appearance', self.update(saved, appearance={}))
 
     def test_database_page_metadata_is_explicit_revisioned_and_scoped(self):
         database = self.request('workspace_databases_create', body={'name': 'Catálogo', 'idempotency_key': str(uuid4())})['item']

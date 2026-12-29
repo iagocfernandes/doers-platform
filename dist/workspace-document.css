@@ -1,0 +1,229 @@
+/* The blocks of a workspace page, with the measures of docs/specs/espaco-de-trabalho-paridade-notion.md.
+   Tasks use the same editor and keep their own look: everything here is held by .workspace-pages__editor.
+   A linked view inside a page has lists of its own, which are cards and rows: they are left out. */
+.workspace-pages .workspace-pages__editor .tiptap {
+  min-height: 120px;
+  padding: 0;
+  color: var(--ws-ink);
+  font-size: 16px;
+  line-height: 1.5;
+}
+.workspace-pages .workspace-pages__editor .tiptap > * {margin-block: 0}
+.workspace-pages .workspace-pages__editor .tiptap p:not(.task-linked-view *, .workspace-view-tabs *) {line-height: inherit}
+.workspace-pages .workspace-pages__editor .tiptap :is(h1, h2, h3, h4):not(.task-linked-view *, .workspace-view-tabs *) {margin: 0;font-weight: 600;letter-spacing: normal}
+.workspace-pages .workspace-pages__editor .tiptap h1:not(.task-linked-view *, .workspace-view-tabs *) {padding: 32px 8px 8px;font-size: 30px;line-height: 39px}
+.workspace-pages .workspace-pages__editor .tiptap h2:not(.task-linked-view *, .workspace-view-tabs *) {padding: 28px 8px 8px;font-size: 24px;line-height: 31.2px}
+.workspace-pages .workspace-pages__editor .tiptap h3:not(.task-linked-view *, .workspace-view-tabs *) {padding: 24px 8px 8px;font-size: 20px;line-height: 26px}
+.workspace-pages .workspace-pages__editor .tiptap > :is(h1, h2, h3):first-child {padding-top: 8px}
+.workspace-pages .workspace-pages__editor :is(.tiptap, .workspace-toggle__content) > p {margin: 0;padding: 8px}
+
+/* Linked views wear the colors of the page. */
+.workspace-pages__editor .task-linked-view {border-color: var(--ws-edge);line-height: 1.65}
+.workspace-pages__editor .task-linked-view :is(table :is(th, td, button), .task-linked-list > li) {border-color: var(--ws-edge)}
+.workspace-pages__editor .task-linked-view :is(.task-linked-groups > section, .task-linked-groups .task-linked-list > li, th) {
+  border-color: var(--ws-edge);
+  background: var(--ws-side);
+}
+.workspace-pages__editor .task-linked-view :is(button, th) {color: var(--ws-ink)}
+.workspace-pages__editor .task-linked-view button:is(:hover, [aria-selected="true"], [aria-pressed="true"]):not(:disabled) {background: var(--ws-hover);color: var(--ws-ink)}
+.workspace-pages__editor .task-linked-view :is(p, .task-linked-meta, .task-linked-groups h4) {color: var(--ws-ink-2)}
+.workspace-pages__editor .task-page-editor__trigger {color: var(--ws-ink-2)}
+
+/* Lists: the marker has a 24px box and each level steps 26px to the right. */
+.workspace-pages .workspace-pages__editor .tiptap :is(ul, ol):not(.task-linked-view *, .workspace-view-tabs *) {margin: 0;padding: 6px 0;list-style: none}
+.workspace-pages .workspace-pages__editor .tiptap li:not(.task-linked-view *, .workspace-view-tabs *) {position: relative;display: list-item;margin: 0;padding: 0 0 0 30px}
+.workspace-pages .workspace-pages__editor .tiptap li:not(.task-linked-view *, .workspace-view-tabs *) + li {margin-top: 1px}
+.workspace-pages .workspace-pages__editor .tiptap li:not(.task-linked-view *, .workspace-view-tabs *) > p,
+.workspace-pages .workspace-pages__editor .tiptap ul[data-type="taskList"]:not(.task-linked-view *, .workspace-view-tabs *) li > div > p {margin: 0;padding: 2px 8px}
+.workspace-pages .workspace-pages__editor .tiptap li:not(.task-linked-view *, .workspace-view-tabs *) :is(ul, ol) {margin-left: -4px;padding: 1px 0 0}
+.workspace-pages .workspace-pages__editor .tiptap li:not(.task-linked-view *, .workspace-view-tabs *)::before {
+  position: absolute;
+  top: 2px;
+  left: 8px;
+  width: 24px;
+  line-height: 24px;
+  text-align: center;
+}
+.workspace-pages .workspace-pages__editor .tiptap ul:not(.task-linked-view *, .workspace-view-tabs *):not([data-type="taskList"]) > li::before {
+  content: "";
+  top: 11px;
+  left: 17px;
+  box-sizing: border-box;
+  width: 6px;
+  height: 6px;
+  border: 3px solid;
+  border-radius: 50%;
+}
+.workspace-pages .workspace-pages__editor .tiptap ul:not(.task-linked-view *, .workspace-view-tabs *) ul:not([data-type="taskList"]) > li::before {border-width: 1.2px}
+.workspace-pages .workspace-pages__editor .tiptap ul:not(.task-linked-view *, .workspace-view-tabs *) ul ul:not([data-type="taskList"]) > li::before {border-width: 3px;border-radius: 0}
+.workspace-pages .workspace-pages__editor .tiptap ol:not(.task-linked-view *, .workspace-view-tabs *) > li::before {content: counter(list-item) ".";white-space: nowrap}
+.workspace-pages .workspace-pages__editor .tiptap ul[data-type="taskList"]:not(.task-linked-view *, .workspace-view-tabs *) li > label {position: absolute;top: 6px;left: 12px;display: block}
+.workspace-pages .workspace-pages__editor .tiptap ul[data-type="taskList"]:not(.task-linked-view *, .workspace-view-tabs *) li > label > span {display: none}
+.workspace-pages .workspace-pages__editor .tiptap ul[data-type="taskList"]:not(.task-linked-view *, .workspace-view-tabs *) li > div {min-width: 0}
+.workspace-pages .workspace-pages__editor .tiptap ul[data-type="taskList"]:not(.task-linked-view *, .workspace-view-tabs *) input[type="checkbox"] {
+  appearance: none;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1.5px solid var(--ws-ink);
+  border-radius: 3px;
+  background: transparent;
+  cursor: pointer;
+}
+.workspace-pages .workspace-pages__editor .tiptap ul[data-type="taskList"]:not(.task-linked-view *, .workspace-view-tabs *) input:checked {border-color: var(--ws-blue);background: var(--ws-blue)}
+.workspace-pages .workspace-pages__editor .tiptap ul[data-type="taskList"]:not(.task-linked-view *, .workspace-view-tabs *) input:checked::after {
+  content: "";
+  width: 4px;
+  height: 8px;
+  margin-top: -2px;
+  border: solid #fff;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+.workspace-pages .workspace-pages__editor .tiptap li:not(.task-linked-view *, .workspace-view-tabs *)[data-checked="true"] > div > p {color: var(--ws-ink-2);text-decoration: line-through}
+
+.workspace-pages .workspace-pages__editor .tiptap blockquote:not(.task-linked-view *, .workspace-view-tabs *) {
+  margin: 6px 8px;
+  padding: 0 14px;
+  border-left: 3px solid currentColor;
+}
+.workspace-pages .workspace-pages__editor .tiptap blockquote:not(.task-linked-view *, .workspace-view-tabs *) > p {margin: 0;padding: 2px 0}
+.workspace-pages .workspace-pages__editor .tiptap hr:not(.task-linked-view *, .workspace-view-tabs *) {
+  height: 13px;
+  margin: 0;
+  border: 0;
+  background: linear-gradient(var(--ws-line), var(--ws-line)) center / calc(100% - 16px) 1px no-repeat;
+}
+.workspace-pages .workspace-pages__editor .workspace-toggle {gap: 0;margin: 0;padding: 6px 0 6px 6px}
+.workspace-pages .workspace-pages__editor .workspace-toggle > button {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin: 2px 0;
+  border-radius: 4px;
+  font-size: 0;
+}
+.workspace-pages .workspace-pages__editor .workspace-toggle > button::before {
+  content: "";
+  width: 9px;
+  height: 11px;
+  background: currentColor;
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+  transition: transform .2s ease-out;
+}
+.workspace-pages .workspace-pages__editor .workspace-toggle[data-open="true"] > button::before {transform: rotate(90deg)}
+.workspace-pages .workspace-pages__editor .workspace-toggle > button:hover {background: var(--ws-hover)}
+.workspace-pages .workspace-pages__editor .workspace-toggle__content > p {min-height: 24px;padding: 2px 8px}
+.workspace-pages .workspace-pages__editor .workspace-toggle[data-toggle-level="1"] {font-size: 30px}
+.workspace-pages .workspace-pages__editor .workspace-toggle[data-toggle-level="1"] > div > p:first-child {line-height: 39px}
+.workspace-pages .workspace-pages__editor .workspace-toggle[data-toggle-level="2"] {font-size: 24px}
+.workspace-pages .workspace-pages__editor .workspace-toggle[data-toggle-level="2"] > div > p:first-child {line-height: 31.2px}
+.workspace-pages .workspace-pages__editor .workspace-toggle[data-toggle-level="3"] {font-size: 20px}
+.workspace-pages .workspace-pages__editor .workspace-toggle[data-toggle-level="3"] > div > p:first-child {line-height: 26px}
+.workspace-pages .workspace-pages__editor .workspace-toggle__content > :not(:first-child) {font-size: 16px}
+
+.workspace-pages .workspace-pages__editor .workspace-page-link {
+  box-sizing: border-box;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 28px;
+  margin: 6px 0;
+  padding: 0 8px;
+  border-radius: 4px;
+  color: var(--ws-ink);
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 24px;
+  text-decoration: underline;
+  text-decoration-color: var(--ws-line);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+.workspace-pages .workspace-page-link .workspace-page-icon {width: 22px;height: 22px;flex: 0 0 22px;font-size: 18px;transform: none}
+.workspace-pages .workspace-page-link:has(.workspace-page-icon)::before {display: none}
+.workspace-pages .workspace-pages__legacy-links .workspace-page-link {margin: 6px 0}
+
+.workspace-pages .workspace-pages__editor .tiptap .tableWrapper {margin: 4px 8px;overflow-x: auto}
+.workspace-pages .workspace-pages__editor .tiptap .tableWrapper table {margin: 0;font-size: 14px;line-height: 20px}
+.workspace-pages .workspace-pages__editor .tiptap .tableWrapper :is(td, th) {
+  min-width: 120px;
+  padding: 7px 9px;
+  border: 1px solid var(--ws-line);
+  text-align: left;
+  font-weight: 400;
+}
+.workspace-pages .workspace-pages__editor .tiptap .tableWrapper th {background: var(--ws-code);font-weight: 500}
+.workspace-pages .workspace-pages__editor .tiptap .tableWrapper :is(td, th) p {margin: 0;padding: 0}
+.workspace-pages .workspace-pages__editor .tiptap code:not(.task-linked-view *, .workspace-view-tabs *) {
+  padding: .2em .4em;
+  border-radius: 4px;
+  background: #8782782b;
+  color: var(--ws-red);
+  font: 85%/1 SFMono-Regular, Menlo, Consolas, monospace;
+}
+.workspace-pages .workspace-pages__editor .task-page-editor.is-empty .tiptap > p:first-child::before {
+  content: "Escreva, ou digite / para ver os blocos";
+  color: var(--ws-ink-3);
+}
+.workspace-pages .workspace-pages__editor .tiptap > .task-linked-view, .workspace-pages .workspace-pages__editor .tiptap > .workspace-view-tabs {margin: 12px 8px}
+.workspace-pages.is-full-database-page .workspace-pages__editor .tiptap > :is(.task-linked-view, .workspace-view-tabs) {margin-inline: 0}
+.workspace-pages .workspace-pages__editor .tiptap > .task-page-file {margin: 6px 8px;border-color: var(--ws-line)}
+
+/* The handle beside a block */
+.workspace-pages .workspace-pages__editor .task-block-gutter {left: -42px;gap: 0;transition: opacity .1s ease}
+.workspace-pages .workspace-pages__editor .task-block-gutter button {
+  display: grid;
+  place-items: center;
+  width: 24px !important;
+  height: 24px !important;
+  color: var(--ws-icon);
+  font-size: 0 !important;
+}
+.workspace-pages .workspace-pages__editor .task-block-gutter button:last-child {width: 18px !important}
+.workspace-pages .workspace-pages__editor .task-block-gutter button::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  background: linear-gradient(currentColor, currentColor) center / 100% 1.6px no-repeat, linear-gradient(currentColor, currentColor) center / 1.6px 100% no-repeat;
+}
+.workspace-pages .workspace-pages__editor .task-block-gutter button:last-child::before {
+  width: 9px;
+  height: 14px;
+  background: radial-gradient(circle, currentColor 1.2px, transparent 1.6px) 0 0 / 5px 5px;
+}
+.workspace-pages .workspace-pages__editor .task-block-gutter button:hover {background: var(--ws-hover);color: var(--ws-icon)}
+.workspace-pages .workspace-pages__editor :is(.task-block-menu, .task-page-editor__toolbar) {
+  padding: 4px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--ws-pop);
+  box-shadow: var(--ws-shadow);
+  color: var(--ws-ink);
+}
+.workspace-pages .workspace-pages__editor .task-block-menu button {
+  min-height: 28px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  color: var(--ws-ink);
+  font-size: 14px;
+  line-height: 16.8px;
+}
+.workspace-pages .workspace-pages__editor .task-block-menu button:is(:hover, [aria-selected="true"]) {background: var(--ws-hover)}
+.workspace-pages .workspace-pages__editor .task-block-menu button:disabled {color: var(--ws-ink-3);background: none}
+.workspace-pages .workspace-pages__editor .task-page-editor__toolbar :is(button, select) {border-radius: 6px;color: var(--ws-ink);font-size: 14px}
+.workspace-pages .workspace-pages__editor .task-page-editor__toolbar button:is(:hover, [aria-pressed="true"]) {background: var(--ws-hover);color: var(--ws-ink)}
+
+@media (max-width: 760px) {
+  .workspace-pages .workspace-pages__editor .task-block-gutter {
+    position: static;
+    height: 36px;
+    opacity: 1;
+    flex-direction: row;
+  }
+  .workspace-pages .workspace-pages__editor .task-block-gutter button {width: 36px !important;height: 36px !important}
+}

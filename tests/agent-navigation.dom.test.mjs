@@ -20,7 +20,7 @@ test('breadcrumbs and current navigation reflect general versus individual scope
  const start=live.indexOf('function updateShellNavigation(){'),end=live.indexOf('function closeAccount(',start);
  const helpers=live.split('\n').filter(line=>/^const (isSaas|organizationTab|usesExternalWorkspace)=/.test(line)).join('\n');
  const update=new Function('document','page','agents','agentId','organizations','organizationId','areaNames','config','location',
-  `${helpers}\nconst refresh=document.createElement('button'),user={id:'u'},authScreen='',whatsappManagementURL=()=>'';\n${live.slice(start,end)}\nupdateShellNavigation();`);
+  `${helpers}\nconst refresh=document.createElement('button'),user={id:'u'},authScreen='',placeSidebar=()=>{},whatsappManagementURL=()=>'';\n${live.slice(start,end)}\nupdateShellNavigation();`);
  const organizations=[{id:'o',name:'Doers',slug:'doers'},{id:'g',name:'Operação Gustavo',slug:'operacao-gustavo'}];
  const render=(organizationId='o',mode='supabase',hash='#'+current)=>update(document,()=>current,[{id:'a',name:'Steve'}],'a',
   organizations,organizationId,{team:'Agents',conversations:'Chat',intelligence:'IA e modelo',routines:'Routines','whatsapp-onboarding':'Configuração do WhatsApp'},{mode},{hash});

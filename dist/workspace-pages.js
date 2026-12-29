@@ -2,24 +2,28 @@ import {icon} from './ui.js';
 import {createWorkAutosave, sameWorkValue} from './work-autosave.js';
 import {mountWorkspaceFiles} from './work-task-files.js';
 import {viewLayouts} from './work-view-config.js';
+import {anyOf, coverNames, coverOf, iconOf, pageEmojis} from './workspace-appearance.js';
 import {mountWorkspaceDatabases, workspaceViewLayouts} from './workspace-databases.js';
+import {createWorkspaceMenu} from './workspace-menu.js';
 
 const databaseResource = '/workspace-databases';
 const NO_DATABASE = '';
 
 const resource = '/workspace-pages';
 const maxParentDepth = 8;
-const notionIcon = /^[a-z0-9][a-z0-9_-]{0,79}$/;
-const notionCover = /^[a-z0-9][a-z0-9_-]{0,119}\.(?:jpe?g|png|webp|gif|avif)$/i;
-const pageEmoji = /^[\p{Emoji}\p{Emoji_Component}‍️]{1,16}$/u;
+const blankTitle = 'Nova página';
+const sidebarKey = 'doers.work.sidebar';
 const pagePath = id => resource + '/' + encodeURIComponent(id);
 const uuid = /^[\da-f]{8}-[\da-f]{4}-[1-5][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
 const list = value => Array.isArray(value) ? value : [];
 const titleOrder = new Intl.Collator('pt-BR', {numeric: true, sensitivity: 'base'});
+// A draft from before icons and covers could be chosen has no appearance: it never takes away the one the page has.
 const fields = page => ({
   title: page.title.trim(), document: page.document ?? null,
   ...(page.database_id ? {values: page.values ?? {}} : {parent_id: page.parent_id ?? null}),
+  ...(!page.database_id && page.appearance && {appearance: page.appearance}),
 });
+const savedFields = page => fields(page.database_id ? page : {...page, appearance: page.appearance ?? {}});
 const changesFrom = (values, base) => Object.fromEntries(Object.entries(values).filter(([key, value]) => !sameWorkValue(value, base?.[key])));
 const confirmedPage = (page, id = page?.id) => Boolean(id && page?.id === id && typeof page.title === 'string' && Number.isInteger(page.revision));
 
@@ -44,6 +48,19 @@ function mergeValues(base, patch) {
   return Object.fromEntries(Object.entries({...base, ...patch}).filter(([, value]) => value !== null));
 }
 
+const wordsIn = node => [node?.text ? node.text.split(/\s+/).filter(Boolean).length : 0,
+  ...list(node?.content).map(wordsIn)].reduce((total, count) => total + count, 0);
+
+function editedText(at) {
+  const minutes = Math.floor((Date.now() - at) / 60000), day = {day: 'numeric', month: 'short'};
+  if (!Number.isFinite(minutes)) return 'Salvo';
+  if (minutes < 1) return 'Editado agora';
+  if (minutes < 60) return `Editado há ${minutes} min`;
+  if (minutes < 1440) return `Editado há ${Math.floor(minutes / 60)} h`;
+  return 'Editado em ' + new Date(at).toLocaleDateString('pt-BR',
+    new Date(at).getFullYear() === new Date().getFullYear() ? day : {...day, year: 'numeric'});
+}
+
 function pageChanges(form, base) {
   const values = fields(form);
   const patch = changesFrom(values, base);
@@ -56,7 +73,7 @@ export function mountWorkspacePages(host, {
   listViews = () => [], properties = () => [], projectName, assigneeName, projects = () => [],
   createLinkedView, subscribeRows, loadEditor, onBackToTasks, onAuth = () => {},
   // Beside a conversation only the open item shows; whoever mounted it draws the header and the way back.
-  beside = false, onOpenDatabase = () => {}, onChanged = () => {},
+  beside = false, onOpenDatabase = () => {}, onChanged = () => {}, spaceName = '',
 } = {}) {
   const doc = host.ownerDocument;
   const win = doc.defaultView;
@@ -66,10 +83,15 @@ export function mountWorkspacePages(host, {
   const pageListeners = new Set();
   const expanded = new Set();
   let started = false, visible = false, destroyed = false, indexReady = false, indexLoading = false;
-  let indexError = '', selected = null, current = null, editor = null, editorFiles = null, modal = null, mobileTreeOpen = false;
+  let indexError = '', selected = null, current = null, editor = null, editorFiles = null, modal = null;
   let activeLoad = 0, autosave, composing = false, lost = false;
-  let shell, sidebar, tree, treeToggle, fullNavigationToggle, refresh, breadcrumbs, actions, content;
-  let titleField, descriptionLine, editorSlot, insertion, statusLine, recovery, legacyLinks, subpageCreate;
+  let shell, sidebar, tree, bases, openNavigation, closeNavigation, breadcrumbs, actions, content, toast, menus;
+  let coverSlot, iconSlot, controlSlot, article;
+  // The sidebar has three ways of being: the one the person left, a drawer on a phone, and out of the way of a full-page database.
+  let sidebarClosed = false, drawerOpen = false, fullPageOpen = false, narrow = null, clock = 0, toastTimer = 0;
+  let creating = false, blankInside = false, titleToSelect = null;
+  const blankKeys = new Map(), closedSections = new Set(), edited = new Map();
+  let titleField, descriptionLine, editorSlot, statusLine, recovery, legacyLinks;
 
   let pageMain, databaseArea, databaseMount, databasesLink, returnToPage, databaseManager;
   let databaseMode = false, catalogLoad = null, databases = [], databaseViews = [], databaseOrigin;
@@ -82,6 +104,8 @@ export function mountWorkspacePages(host, {
     })),
   ];
   const canEdit = item => !readOnly && item?.can_edit !== false;
+  const actorId = typeof storageScope === 'string' ? '' : storageScope?.actor || '';
+  const ownAccess = /^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i.test(actorId) ? {readers: [actorId], editors: [actorId]} : null;
   const databaseById = id => databases.find(database => database.id === id);
   const databasePath = id => databaseResource + '/' + encodeURIComponent(id);
 
@@ -95,6 +119,7 @@ export function mountWorkspacePages(host, {
       }
       databases = result.databases;
       databaseViews = result.views;
+      renderBases();
       if (current?.form.database_source_id && descriptionLine) {
         descriptionLine.textContent = databaseById(current.form.database_source_id)?.description || '';
       }
@@ -109,7 +134,9 @@ export function mountWorkspacePages(host, {
   }
 
   function refreshLinkedBases() {
-    if (visible && !destroyed && !doc.hidden) databaseChanged();
+    if (!visible || destroyed || doc.hidden) return;
+    databaseChanged();
+    void refreshIndex();
   }
 
   async function toggleImport({trigger, area, mount, panel}) {
@@ -165,7 +192,9 @@ export function mountWorkspacePages(host, {
     pageMain.hidden = true;
     databaseArea.hidden = false;
     databasesLink.setAttribute('aria-current', 'page');
-    showMobileTree(false);
+    menus.close(false);
+    drawerOpen = false;
+    syncNavigation();
     manager.setVisible(true);
     returnToPage.focus({preventScroll: true});
     if (databaseId) void manager.openDatabase(databaseId);
@@ -211,34 +240,48 @@ export function mountWorkspacePages(host, {
     node.addEventListener('click', action);
     return node;
   }
-  function appearanceImage(path, name, className) {
-    const image = el('img', className);
-    image.alt = '';
-    image.setAttribute('aria-hidden', 'true');
-    image.referrerPolicy = 'no-referrer';
-    image.decoding = 'async';
-    image.src = 'https://www.notion.so/' + path + '/' + encodeURIComponent(name);
-    return image;
-  }
   function pageIcon(appearance) {
-    if (typeof appearance?.emoji === 'string' && pageEmoji.test(appearance.emoji)) {
-      const emoji = el('span', 'workspace-page-icon', appearance.emoji);
-      emoji.setAttribute('aria-hidden', 'true');
-      return emoji;
+    const known = iconOf(appearance);
+    if (!known) return null;
+    const mark = el('span', 'workspace-page-icon', known.emoji || '');
+    mark.setAttribute('aria-hidden', 'true');
+    if (known.tone) {
+      mark.dataset.tone = known.tone;
+      mark.innerHTML = icon('document');
     }
-    if (typeof appearance?.notion_icon !== 'string' || !notionIcon.test(appearance.notion_icon)) return null;
-    const image = appearanceImage('icons', appearance.notion_icon + '.svg', 'workspace-page-icon');
-    image.addEventListener('error', () => {image.hidden = true;}, {once: true});
-    return image;
+    return mark;
   }
-  function navButton(id, label, glyph, className = '') {
-    const image = glyph === 'document' ? pageIcon(knownPage(id)?.appearance) : null;
-    const node = button(label, () => navigate(id, {announce: true, focus: true}), {glyph, className});
-    if (image) {
-      node.classList.add('workspace-pages__with-icon');
-      node.prepend(image);
+  function pageMark(page) {
+    const known = pageIcon(page?.appearance);
+    if (known) return known;
+    const mark = el('span', 'workspace-page-icon');
+    mark.setAttribute('aria-hidden', 'true');
+    mark.innerHTML = icon('document');
+    return mark;
+  }
+  function say(text) {
+    toast.textContent = text;
+    toast.classList.add('is-visible');
+    win.clearTimeout(toastTimer);
+    toastTimer = win.setTimeout(() => toast.classList.remove('is-visible'), 2600);
+  }
+  const addressOf = id => new URL('#work/pages/' + encodeURIComponent(id), doc.location.href).href;
+  async function copyAddress(id) {
+    try {
+      await win.navigator.clipboard.writeText(addressOf(id));
+      say('Link copiado');
+      return true;
+    } catch {
+      say('O navegador não deixou copiar o link.');
+      return false;
     }
-    if (id) node.dataset.workspacePage = id;
+  }
+  function navButton(id, label, className = '') {
+    const node = button(label, () => navigate(id, {announce: true, focus: true}), {className});
+    if (id) {
+      node.prepend(pageMark(knownPage(id)));
+      node.dataset.workspacePage = id;
+    }
     if (selected === id) node.setAttribute('aria-current', 'page');
     node.title = label;
     return node;
@@ -253,10 +296,12 @@ export function mountWorkspacePages(host, {
     if (!previous || previous.revision <= page.revision) {
       target.set(page.id, {id: page.id, title: page.title, parent_id: page.parent_id ?? null,
         database_id: page.database_id, revision: page.revision,
-        restricted: page.restricted === true, can_edit: page.can_edit,
+        restricted: page.restricted === true, private: page.private === true, can_edit: page.can_edit,
         childOrder: page.document ? [...new Set([...documentBlocks(page.document, 'workspacePageLink')].map(attrs => attrs.pageId))]
           : previous?.revision === page.revision ? previous.childOrder : undefined,
-        appearance: Object.hasOwn(page, 'appearance') ? page.appearance : previous?.appearance});
+        appearance: page.appearance});
+      const at = Date.parse(page.updated_at);
+      if (at) edited.set(page.id, at);
     }
   }
   const knownPage = id => records.get(id) || recordPages.get(id);
@@ -281,100 +326,247 @@ export function mountWorkspacePages(host, {
     const ranks = new Map(order.map((child, index) => [child, index]));
     return children.sort((a, b) => (ranks.get(a.id) ?? order.length) - (ranks.get(b.id) ?? order.length));
   }
-  function showMobileTree(open) {
-    mobileTreeOpen = open;
-    sidebar.classList.toggle('is-open', open);
-    treeToggle.setAttribute('aria-expanded', String(open));
+  const isFullPage = () => shell.classList.contains('is-full-database-page');
+  const navigationOpen = () => narrow?.matches ? drawerOpen : isFullPage() ? fullPageOpen : !sidebarClosed;
+
+  function syncNavigation() {
+    const open = navigationOpen();
+    shell.classList.toggle('is-navigation-open', open);
+    sidebar.inert = !open;
+    openNavigation.hidden = open;
+    for (const control of [openNavigation, closeNavigation]) control.setAttribute('aria-expanded', String(open));
   }
 
-  function setFullDatabaseNavigation(open, focus = false) {
-    if (!fullNavigationToggle) return;
-    const wasOpen = shell.classList.contains('is-full-database-navigation-open');
-    if (open === wasOpen) return;
-    const label = open ? 'Recolher navegação' : 'Abrir navegação';
-    shell.classList.toggle('is-full-database-navigation-open', open);
-    fullNavigationToggle.setAttribute('aria-expanded', String(open));
-    fullNavigationToggle.setAttribute('aria-label', label);
-    fullNavigationToggle.title = label;
-    showMobileTree(open);
-    if (focus) (open ? (tree.querySelector('[aria-current="page"]') || databasesLink) : fullNavigationToggle).focus({preventScroll: true});
+  function setNavigation(open, focus = false) {
+    if (narrow?.matches) drawerOpen = open;
+    else if (isFullPage()) fullPageOpen = open;
+    else {
+      sidebarClosed = !open;
+      try {win.localStorage.setItem(sidebarKey, open ? 'open' : 'closed');} catch {}
+    }
+    menus.close(false);
+    syncNavigation();
+    if (focus) (open ? tree.querySelector('[aria-current="page"]') || closeNavigation : openNavigation).focus({preventScroll: true});
   }
 
-  function closeFullDatabaseNavigation(event) {
-    if (event.key !== 'Escape' || event.defaultPrevented || !visible || modal || databaseMode ||
-        !shell.classList.contains('is-full-database-navigation-open') || doc.querySelector('#sidebar.open')) return;
-    event.preventDefault();
-    setFullDatabaseNavigation(false, true);
+  function shortcuts(event) {
+    if (event.defaultPrevented || !visible || modal || databaseMode || beside || doc.querySelector('#sidebar.open')) return;
+    if (event.key === 'Escape' && navigationOpen() && (narrow?.matches || isFullPage())) {
+      event.preventDefault();
+      setNavigation(false, true);
+      return;
+    }
+    if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.isComposing) return;
+    if (event.key === '\\') {
+      event.preventDefault();
+      setNavigation(!navigationOpen(), true);
+    } else if (event.key.toLowerCase() === 'k') {
+      event.preventDefault();
+      openSearch();
+    }
+  }
+
+  const placeOf = page => ancestors(page.id).slice(0, -1).map(parent => parent.title).join(' / ');
+
+  function openSearch() {
+    const width = Math.min(560, win.innerWidth - 32), left = (win.innerWidth - width) / 2;
+    menus.open({left, right: left + width, top: 86, bottom: 86}, {
+      label: 'Buscar páginas', find: 'Buscar páginas', width,
+      items: ordered(records.values()).map(page => ({
+        label: page.title, detail: placeOf(page), mark: pageMark(page),
+        run: () => navigate(page.id, {announce: true, focus: true}),
+      })),
+    });
+  }
+
+  /** A blank page right away, as somebody who just wants to write expects. A second try after a lost answer does not make two. */
+  async function createBlank(parentId, {alone = false, insert = null} = {}) {
+    if (readOnly || creating || destroyed) return;
+    creating = true;
+    const body = {title: blankTitle, parent_id: parentId, ...(alone && {access: ownAccess})}, same = JSON.stringify(body);
+    if (!blankKeys.has(same)) blankKeys.set(same, crypto.randomUUID());
+    try {
+      const page = (await request(resource, {method: 'POST', body: {...body, idempotency_key: blankKeys.get(same)}}))?.item;
+      if (!confirmedPage(page)) throw Error('A resposta não confirmou a criação.');
+      blankKeys.delete(same);
+      if (destroyed) return;
+      mergeRecord(page);
+      if (parentId) expanded.add(parentId);
+      onChanged();
+      // Without the link in its text, the parent still lists the page under it.
+      insert?.(page.id);
+      if (visible) {
+        titleToSelect = page.id;
+        navigate(page.id, {announce: true, focus: true});
+      } else refreshNavigation();
+    } catch (error) {
+      if (error?.status) blankKeys.delete(same);
+      if (!destroyed) say(message(error, 'Não deu para criar a página. Tente de novo.'));
+    } finally {
+      creating = false;
+    }
+  }
+
+  /** Inside the page that is open, the new one also enters the text, as when it is made with "/". */
+  function createInside(id) {
+    if (current?.form.id !== id || !editor?.openWorkspacePagePickerAtEnd) return void createBlank(id);
+    blankInside = true;
+    try {editor.openWorkspacePagePickerAtEnd();} finally {blankInside = false;}
+  }
+
+  function renamePage(id) {
+    if (current?.form.id === id && titleField) {
+      titleField.focus();
+      titleField.select();
+      return;
+    }
+    titleToSelect = id;
+    navigate(id, {announce: true, focus: true});
+  }
+
+  const canNest = page => canEdit(page) && ancestors(page.id).length <= maxParentDepth;
+
+  function pageActions(page, opener) {
+    const open = current?.form.id === page.id, editable = canEdit(open ? current.form : page), record = Boolean(page.database_id);
+    const at = edited.get(page.id), words = open ? wordsIn(current.form.document) : 0;
+    menus.open(opener, {
+      label: 'Ações de ' + page.title, find: 'Buscar ações…', width: 257, align: opener.closest('nav') ? 'start' : 'end',
+      returnTo: () => tree.querySelector(`[data-workspace-actions="${page.id}"]`),
+      items: [
+        {label: 'Copiar link', glyph: 'link', run: () => void copyAddress(page.id)},
+        ...(editable ? [
+          {label: 'Renomear', glyph: 'edit', run: () => renamePage(page.id)},
+          ...(canNest(page) ? [{label: 'Nova página dentro', glyph: 'plus', run: () => createInside(page.id)}] : []),
+          ...(record ? [] : [{label: 'Mover para', glyph: 'move', run: () => openMove(page, opener)}]),
+          ...(open && editor?.openLinkedViewPicker ? [{line: true},
+            {label: 'Inserir visualização', glyph: 'table', run: () => editor?.openLinkedViewPicker()}] : []),
+        ] : []),
+      ],
+      foot: [at && 'Última edição: ' + new Date(at).toLocaleString('pt-BR', {dateStyle: 'medium', timeStyle: 'short'}),
+        open && words + (words === 1 ? ' palavra' : ' palavras')].filter(Boolean),
+    });
+  }
+
+  function section(name, pages, {add, hint} = {}) {
+    const group = el('section', 'workspace-pages__section'), head = el('div', 'workspace-pages__section-head');
+    const open = !closedSections.has(name);
+    const toggle = button(name, () => {
+      if (open) closedSections.add(name);
+      else closedSections.delete(name);
+      renderTree();
+    }, {className: 'workspace-pages__section-name'});
+    toggle.dataset.workspaceSection = name;
+    toggle.setAttribute('aria-expanded', String(open));
+    head.append(toggle);
+    if (add) head.append(button('Nova página em ' + name, add, {glyph: 'plus', iconOnly: true, className: 'workspace-pages__row-button'}));
+    group.append(head);
+    if (open) group.append(pages.length ? branch(pages) : el('p', 'workspace-pages__tree-message', hint));
+    return group;
+  }
+
+  function toggleBranch(page) {
+    if (expanded.has(page.id)) expanded.delete(page.id);
+    else {
+      expanded.add(page.id);
+      if (!page.childOrder) void request(pagePath(page.id)).then(response => {
+        if (destroyed || !confirmedPage(response?.item, page.id)) return;
+        mergeRecord(response.item);
+        if (expanded.has(page.id)) renderTree();
+      }).catch(() => {});
+    }
+    renderTree();
+  }
+
+  function branch(pages, parents = new Set(), depth = 0) {
+    const ul = el('ul');
+    for (const page of pages) {
+      if (parents.has(page.id)) continue;
+      const children = childrenOf(page.id).filter(child => child.id !== page.id && !parents.has(child.id));
+      const li = el('li'), row = el('div', 'workspace-pages__tree-row'), open = expanded.has(page.id);
+      row.style.setProperty('--ws-depth', Math.min(depth, 8));
+      row.classList.toggle('has-children', children.length > 0);
+      row.classList.toggle('is-current', page.id === selected);
+      const expand = button((open ? 'Recolher ' : 'Expandir ') + page.title, () => toggleBranch(page),
+        {glyph: 'chevron', iconOnly: true, className: 'workspace-pages__expand'});
+      expand.dataset.workspaceExpand = page.id;
+      expand.setAttribute('aria-expanded', String(open));
+      const more = button('Ações de ' + page.title, () => pageActions(page, more),
+        {glyph: 'more', iconOnly: true, className: 'workspace-pages__row-button'});
+      more.dataset.workspaceActions = page.id;
+      more.setAttribute('aria-haspopup', 'dialog');
+      row.append(navButton(page.id, page.title, 'workspace-pages__tree-link'), expand, more);
+      if (canNest(page)) row.append(button('Nova página dentro de ' + page.title, () => createInside(page.id),
+        {glyph: 'plus', iconOnly: true, className: 'workspace-pages__row-button'}));
+      li.append(row);
+      if (open) {
+        if (children.length) li.append(branch(children, new Set([...parents, page.id]), depth + 1));
+        else {
+          const none = el('p', 'workspace-pages__tree-none', 'Nenhuma página dentro');
+          none.style.setProperty('--ws-depth', Math.min(depth + 1, 8));
+          li.append(none);
+        }
+      }
+      ul.append(li);
+    }
+    return ul;
   }
 
   function renderTree() {
-    const oldFocus = tree.contains(doc.activeElement) ? doc.activeElement.dataset : null;
+    const held = tree.contains(doc.activeElement) ? {...doc.activeElement.dataset} : null, top = tree.scrollTop;
     tree.replaceChildren();
-    if (!records.size) {
-      const text = indexLoading ? 'Carregando páginas…' : indexError || 'Nenhuma página ainda.';
-      tree.append(el('p', 'workspace-pages__tree-message', text));
+    if (!records.size && !indexReady) {
+      tree.append(el('p', 'workspace-pages__tree-message', indexLoading ? 'Carregando páginas…' : indexError));
+      if (!indexLoading && indexError) tree.append(button('Tentar novamente', refreshIndex, {className: 'workspace-pages__button'}));
       return;
     }
-    function branch(pages, parents = new Set(), depth = 0) {
-      const ul = el('ul');
-      for (const page of pages) {
-        if (parents.has(page.id)) continue;
-        const children = childrenOf(page.id).filter(child => child.id !== page.id && !parents.has(child.id));
-        const li = el('li'), row = el('div', 'workspace-pages__tree-row');
-        row.style.setProperty('--workspace-depth', depth);
-        if (children.length) {
-          const expand = button(expanded.has(page.id) ? 'Recolher ' + page.title : 'Expandir ' + page.title, () => {
-            if (expanded.has(page.id)) expanded.delete(page.id);
-            else {
-              expanded.add(page.id);
-              if (!page.childOrder) void request(pagePath(page.id)).then(response => {
-                if (destroyed || !confirmedPage(response?.item, page.id)) return;
-                mergeRecord(response.item);
-                if (expanded.has(page.id)) renderTree();
-              }).catch(() => {});
-            }
-            renderTree();
-          }, {glyph: 'chevron', iconOnly: true, className: 'workspace-pages__expand'});
-          expand.dataset.workspaceExpand = page.id;
-          expand.setAttribute('aria-expanded', String(expanded.has(page.id)));
-          row.append(expand);
-        } else row.append(el('span', 'workspace-pages__indent'));
-        row.append(navButton(page.id, page.title, 'document', 'workspace-pages__tree-link'));
-        li.append(row);
-        if (children.length && expanded.has(page.id)) li.append(branch(children, new Set([...parents, page.id]), depth + 1));
-        ul.append(li);
-      }
-      return ul;
-    }
-    tree.append(branch(childrenOf(null)));
-    if (oldFocus) {
-      const match = [...tree.querySelectorAll('button')].find(node =>
-        oldFocus.workspaceExpand ? node.dataset.workspaceExpand === oldFocus.workspaceExpand : node.dataset.workspacePage === oldFocus.workspacePage);
-      (match || treeToggle).focus({preventScroll: true});
+    const roots = childrenOf(null), alone = roots.filter(page => page.private);
+    const few = roots.filter(page => page.restricted && !page.private);
+    tree.append(section('Empresa', roots.filter(page => !page.restricted),
+      {add: !readOnly && (() => void createBlank(null)), hint: 'Nenhuma página ainda.'}));
+    if (few.length) tree.append(section('Compartilhadas', few));
+    if (alone.length || !readOnly && ownAccess) tree.append(section('Só para você', alone,
+      {add: !readOnly && ownAccess && (() => void createBlank(null, {alone: true})), hint: 'Nenhuma página ainda.'}));
+    tree.scrollTop = top;
+    if (held) {
+      const key = Object.keys(held)[0];
+      ([...tree.querySelectorAll('button')].find(node => key && node.dataset[key] === held[key]) || closeNavigation).focus({preventScroll: true});
     }
   }
 
+  function renderBases() {
+    if (!bases) return;
+    const held = bases.contains(doc.activeElement) ? doc.activeElement.dataset.workspaceBase : null;
+    const row = (label, key, action) => {
+      const node = button(label, action, {glyph: 'table', className: 'workspace-pages__tree-link'});
+      node.dataset.workspaceBase = key;
+      node.title = label;
+      const line = el('div', 'workspace-pages__tree-row');
+      line.append(node);
+      return line;
+    };
+    bases.replaceChildren(...(onBackToTasks ? [row('Tarefas', 'tasks', onBackToTasks)] : []),
+      ...databases.map(database => row(database.name, database.id, () => openDatabases(database.id))));
+    if (held) [...bases.querySelectorAll('button')].find(node => node.dataset.workspaceBase === held)?.focus({preventScroll: true});
+  }
+
   function renderBreadcrumbs() {
-    const path = el('ol');
-    const fullDatabase = shell.classList.contains('is-full-database-page');
-    const trail = fullDatabase ? [] : [navButton(null, 'Páginas')];
+    const path = el('ol'), trail = selected ? [] : [el('span', 'workspace-pages__current-crumb', 'Páginas')];
     for (const page of ancestors(selected)) {
       const databaseId = page.database_id;
       if (databaseId) trail.push(button(databaseById(databaseId)?.name || 'Base de dados', () => openDatabases(databaseId)));
-      const crumb = page.id === selected ? el('span', 'workspace-pages__current-crumb', page.title) : navButton(page.id, page.title);
-      const image = fullDatabase && pageIcon(page.appearance);
-      if (image) crumb.prepend(image);
+      if (page.id !== selected) {
+        const crumb = navButton(page.id, page.title);
+        if (!iconOf(page.appearance)) crumb.querySelector('.workspace-page-icon').remove();
+        trail.push(crumb);
+        continue;
+      }
+      const crumb = el('span', 'workspace-pages__current-crumb'), mark = pageIcon(page.appearance);
+      if (mark) crumb.append(mark);
+      crumb.append(el('span', '', page.title));
       trail.push(crumb);
     }
     for (const item of trail) {
       const li = el('li');
-      if (path.childElementCount) {
-        if (fullDatabase) {
-          const slash = el('span', 'workspace-pages__crumb-separator', '/');
-          slash.setAttribute('aria-hidden', 'true');
-          li.append(slash);
-        } else li.insertAdjacentHTML('beforeend', icon('chevron'));
-      }
       if (item.tagName === 'SPAN') {
         item.setAttribute('aria-current', 'page');
         item.title = item.textContent;
@@ -389,19 +581,13 @@ export function mountWorkspacePages(host, {
     if (!legacyLinks || !current) return;
     const linked = new Set(Array.from(documentBlocks(current.form.document, 'workspacePageLink'), attrs => attrs?.pageId));
     const children = childrenOf(current.form.id).filter(child => !linked.has(child.id));
-    if (subpageCreate) {
-      const atLimit = ancestors(current.form.id).length > maxParentDepth;
-      subpageCreate.disabled = !editor || atLimit;
-      subpageCreate.title = atLimit ? 'Limite de níveis atingido' : '';
-    }
     const focused = legacyLinks.contains(doc.activeElement) ? doc.activeElement.dataset.pageId : null;
     legacyLinks.replaceChildren();
     legacyLinks.hidden = !children.length;
     for (const child of children) {
       const li = el('li');
       const link = el('a', 'workspace-page-link', child.title);
-      const image = pageIcon(child.appearance);
-      if (image) link.prepend(image);
+      link.prepend(pageMark(child));
       link.href = '#work/pages/' + child.id;
       link.dataset.pageId = child.id;
       link.dataset.workspaceLegacyPageLink = '';
@@ -432,12 +618,12 @@ export function mountWorkspacePages(host, {
       mark.innerHTML = icon('document');
       empty.append(mark, el('h2', '', 'Nenhuma página ainda'));
       empty.append(el('p', '', readOnly ? 'As páginas compartilhadas vão aparecer aqui.' : 'Crie uma página para reunir conteúdo, subpáginas e visualizações de tarefas.'));
-      if (!readOnly) empty.append(button('Nova página', () => openCreatePage(null), {glyph: 'plus', className: 'workspace-pages__primary'}));
+      if (!readOnly) empty.append(button(blankTitle, () => void createBlank(null), {glyph: 'plus', className: 'workspace-pages__primary'}));
       page.append(empty);
     } else {
       const roots = el('ul', 'workspace-pages__root-links');
       for (const row of childrenOf(null)) {
-        const li = el('li'), link = navButton(row.id, row.title, 'document', 'workspace-pages__root-link');
+        const li = el('li'), link = navButton(row.id, row.title, 'workspace-pages__root-link');
         link.insertAdjacentHTML('beforeend', icon('chevron'));
         li.append(link);
         roots.append(li);
@@ -470,7 +656,6 @@ export function mountWorkspacePages(host, {
     if (indexLoading || destroyed) return;
     indexLoading = true;
     indexError = '';
-    refresh.disabled = true;
     renderTree();
     if (!selected) renderIndex();
     try {
@@ -491,8 +676,6 @@ export function mountWorkspacePages(host, {
     } finally {
       if (!destroyed) {
         indexLoading = false;
-        refresh.disabled = false;
-        refresh.title = indexError || 'Atualizar páginas';
         refreshNavigation();
         if (!selected) renderIndex();
       }
@@ -502,8 +685,8 @@ export function mountWorkspacePages(host, {
   function describeSave(entry, storageError = autosave.storageError) {
     if (destroyed || current !== entry || !statusLine) return;
     let text = {
-      saved: 'Salvo',
-      dirty: 'Alterações pendentes',
+      saved: editedText(edited.get(entry.form.id)),
+      dirty: 'Salvando…',
       saving: 'Salvando…',
       conflict: 'Conflito de versão',
       error: 'Falha ao salvar',
@@ -511,6 +694,8 @@ export function mountWorkspacePages(host, {
     if (!canEdit(entry.form)) text = 'Somente leitura';
     else if (!entry.form.title.trim() && entry.state === 'dirty') text = 'Informe um título para salvar.';
     else if (entry.state === 'error' && !storageError && !entry.form.restricted) text = 'Rascunho guardado neste navegador';
+    // The time since the last edit moves on by itself: only what the person needs to know is announced.
+    statusLine.setAttribute('aria-live', entry.state === 'saved' ? 'off' : 'polite');
     if (statusLine.textContent !== text) statusLine.textContent = text;
     statusLine.dataset.state = entry.state;
     recovery.hidden = !['conflict', 'error'].includes(entry.state) && (!storageError || entry.state === 'saved');
@@ -551,7 +736,7 @@ export function mountWorkspacePages(host, {
   function rebase(entry, saved, snapshot) {
     if (saved.database_id) entry.form.relation_titles = saved.relation_titles || {};
     const local = fields(entry.form);
-    for (const [key, value] of Object.entries(fields(saved))) {
+    for (const [key, value] of Object.entries(savedFields(saved))) {
       if (key === 'values') {
         entry.form.values = mergeValues(value, changedValues(local.values, snapshot.values));
       } else if (sameWorkValue(local[key], snapshot[key])) {
@@ -559,6 +744,7 @@ export function mountWorkspacePages(host, {
       }
     }
     if (entry === current && titleField && doc.activeElement !== titleField) titleField.value = entry.form.title;
+    if (entry === current) renderAppearance(entry);
     return true;
   }
 
@@ -573,7 +759,7 @@ export function mountWorkspacePages(host, {
       if (!confirmedPage(saved, entry.form.id)) throw Error('Não foi possível conferir a versão atual.');
       const patch = keepDraft ? pageChanges(entry.form, entry.form._base) : {};
       if (patch.values) patch.values = mergeValues(saved.values, patch.values);
-      Object.assign(entry.form, fields(saved), patch, {revision: saved.revision, _base: fields(saved)});
+      Object.assign(entry.form, savedFields(saved), patch, {revision: saved.revision, _base: savedFields(saved)});
       entry.origin = {};
       autosave.resolved(entry);
       acceptSaved(saved);
@@ -597,7 +783,8 @@ export function mountWorkspacePages(host, {
     editorFiles?.dispose();
     editor = editorFiles = null;
     composing = false;
-    editorSlot = titleField = descriptionLine = insertion = statusLine = recovery = legacyLinks = subpageCreate = null;
+    editorSlot = titleField = descriptionLine = statusLine = recovery = legacyLinks = null;
+    coverSlot = iconSlot = controlSlot = article = null;
   }
 
   function change(entry, patch) {
@@ -673,7 +860,7 @@ export function mountWorkspacePages(host, {
     return {
       href: id => uuid.test(id) ? '#work/pages/' + id : '',
       title: id => knownPage(id)?.title,
-      icon: id => pageIcon(knownPage(id)?.appearance),
+      icon: id => pageMark(knownPage(id)),
       subscribe(listener) {
         pageListeners.add(listener);
         return () => pageListeners.delete(listener);
@@ -682,7 +869,7 @@ export function mountWorkspacePages(host, {
         if (visible && current === entry && uuid.test(id)) navigate(id, {announce: true, focus: true});
       },
       create: !canEdit(entry.form) || ancestors(entry.form.id).length > maxParentDepth ? undefined
-        : insert => openCreatePage(entry.form.id, insert),
+        : insert => blankInside ? void createBlank(entry.form.id, {insert}) : openCreatePage(entry.form.id, insert),
     };
   }
 
@@ -702,7 +889,6 @@ export function mountWorkspacePages(host, {
         workspacePages: pageLinks(entry),
         onChange: document => change(entry, {document}),
       });
-      if (insertion) insertion.disabled = !editor?.openLinkedViewPicker && !editor?.insertLinkedView;
       renderSubpages();
     }).catch(() => {
       if (destroyed || current !== entry || editorSlot !== target) return;
@@ -750,90 +936,144 @@ export function mountWorkspacePages(host, {
     return properties;
   }
 
+  /** What the page wears. It is saved with the rest of the page, and shows in the sidebar at once. */
+  function dress(entry, changes) {
+    if (current !== entry || !canEdit(entry.form)) return;
+    const next = Object.fromEntries(Object.entries({...entry.form.appearance, ...changes}).filter(([, value]) => value));
+    change(entry, {appearance: next});
+    const known = records.get(entry.form.id);
+    if (known) known.appearance = next;
+    renderAppearance(entry);
+    refreshNavigation();
+  }
+
+  function openIcons(entry, opener) {
+    const pick = emoji => dress(entry, {emoji, notion_icon: null});
+    menus.open(opener, {
+      label: 'Ícone da página', width: 350, returnTo: () => iconSlot?.querySelector('button') || controlSlot?.querySelector('button'),
+      items: [
+        {columns: 9, grid: pageEmojis.map(emoji => ({label: 'Usar ' + emoji, text: emoji, run: () => pick(emoji)}))},
+        {line: true},
+        {label: 'Sortear um ícone', glyph: 'smile', run: () => pick(anyOf(pageEmojis))},
+        {label: 'Remover ícone', glyph: 'trash', danger: true, run: () => dress(entry, {emoji: null, notion_icon: null})},
+      ],
+    });
+  }
+
+  function openCovers(entry, opener) {
+    menus.open(opener, {
+      label: 'Capa da página', width: 360, align: 'end', returnTo: () => coverSlot?.querySelector('button'),
+      items: [{heading: 'Cores e texturas'}, {columns: 4, grid: coverNames.map(([cover, name]) => (
+        {label: 'Capa ' + name, cover, run: () => dress(entry, {cover, notion_cover: null})}))}],
+    });
+  }
+
+  function renderAppearance(entry) {
+    if (!coverSlot || current !== entry) return;
+    const {appearance} = entry.form, edit = canEdit(entry.form) && !entry.form.database_id;
+    const drawn = JSON.stringify([appearance, edit]);
+    if (article.dataset.appearance === drawn) return;
+    article.dataset.appearance = drawn;
+    const mark = pageIcon(appearance), coverName = coverOf(appearance);
+    article.classList.toggle('has-icon', Boolean(mark));
+    article.classList.toggle('has-cover', Boolean(coverName));
+    iconSlot.replaceChildren();
+    if (mark && edit) {
+      const change = button('Trocar ícone', () => openIcons(entry, change), {iconOnly: true, className: 'workspace-pages__title-icon'});
+      change.setAttribute('aria-haspopup', 'menu');
+      change.append(mark);
+      iconSlot.append(change);
+    } else if (mark) {
+      const still = el('span', 'workspace-pages__title-icon');
+      still.append(mark);
+      iconSlot.append(still);
+    }
+    coverSlot.hidden = !coverName;
+    coverSlot.replaceChildren();
+    if (coverName) {
+      coverSlot.dataset.cover = coverName;
+      if (edit) {
+        const tools = el('div'), change = button('Trocar capa', () => openCovers(entry, change));
+        change.setAttribute('aria-haspopup', 'menu');
+        tools.append(change, button('Remover', () => {
+          dress(entry, {cover: null, notion_cover: null});
+          controlSlot?.querySelector('button:last-child')?.focus({preventScroll: true});
+        }));
+        coverSlot.append(tools);
+      }
+    }
+    controlSlot.replaceChildren();
+    controlSlot.hidden = !edit;
+    if (!edit) return;
+    if (!mark) controlSlot.append(button('Adicionar ícone', () => {
+      dress(entry, {emoji: anyOf(pageEmojis), notion_icon: null});
+      iconSlot?.querySelector('button')?.focus({preventScroll: true});
+    }, {glyph: 'smile'}));
+    if (!coverName) controlSlot.append(button('Adicionar capa', () => {
+      dress(entry, {cover: anyOf(coverNames)[0], notion_cover: null});
+      coverSlot?.querySelector('button')?.focus({preventScroll: true});
+    }, {glyph: 'image'}));
+  }
+
+  function shareControl(entry) {
+    const share = el('details', 'workspace-pages__share'), trigger = el('summary');
+    trigger.innerHTML = icon('group');
+    trigger.append(el('span', '', 'Compartilhar'));
+    trigger.setAttribute('aria-label', 'Compartilhar link da página');
+    const popover = el('div'), url = el('input'), feedback = el('span'), known = knownPage(entry.form.id);
+    const who = el('p');
+    who.innerHTML = icon('group');
+    who.append(el('span', '', known?.private ? 'Só você' : entry.form.restricted ? 'Algumas pessoas' : 'Todos da empresa'));
+    url.readOnly = true;
+    url.value = addressOf(entry.form.id);
+    url.setAttribute('aria-label', 'Endereço da página');
+    feedback.setAttribute('role', 'status');
+    const copy = button('Copiar link', async () => {
+      if (await copyAddress(entry.form.id)) return;
+      url.focus();
+      url.select();
+      feedback.textContent = 'Use o comando de copiar do navegador.';
+    }, {glyph: 'link'});
+    share.addEventListener('toggle', () => {feedback.textContent = '';});
+    popover.append(el('strong', '', 'Quem pode abrir'), who, url, copy, feedback);
+    share.append(trigger, popover);
+    return share;
+  }
+
   function renderDocument(entry, focus) {
     shutdownEditor();
-    const article = el('article', 'workspace-pages__document');
+    menus.close(false);
+    article = el('article', 'workspace-pages__document');
+    const page = article, id = entry.form.id, edit = canEdit(entry.form);
     const heading = el('h1');
     heading.tabIndex = -1;
     heading.setAttribute('aria-label', entry.form.title);
     statusLine = el('span', 'workspace-pages__save-status');
     statusLine.setAttribute('role', 'status');
-    statusLine.classList.toggle('is-read-only', !canEdit(entry.form));
-    actions.replaceChildren(statusLine);
-    if (entry.form.database_source_id) {
-      const linkAction = el('details', 'workspace-pages__menu workspace-pages__page-link');
-      const trigger = el('summary');
-      trigger.innerHTML = icon('group');
-      trigger.append(el('span', '', 'Compartilhar'));
-      trigger.setAttribute('aria-label', 'Compartilhar link da página');
-      trigger.title = 'Compartilhar link da página';
-      const popover = el('div');
-      const url = el('input');
-      url.readOnly = true;
-      url.value = doc.location.href;
-      url.setAttribute('aria-label', 'Endereço da página');
-      const copy = button('Copiar link', async () => {
-        try {
-          await doc.defaultView.navigator.clipboard.writeText(url.value);
-          feedback.textContent = 'Link copiado';
-        } catch {
-          url.focus();
-          url.select();
-          feedback.textContent = 'Use o comando de copiar do navegador.';
-        }
-      }, {glyph: 'link'});
-      const feedback = el('span');
-      feedback.setAttribute('role', 'status');
-      linkAction.addEventListener('toggle', () => {
-        feedback.textContent = '';
-        if (linkAction.open) url.value = doc.location.href;
-      });
-      linkAction.addEventListener('keydown', event => {
-        if (event.key === 'Escape') {linkAction.open = false; trigger.focus();}
-      });
-      popover.append(url, copy, feedback);
-      linkAction.append(trigger, popover);
-      actions.append(linkAction);
-    }
-    if (!canEdit(entry.form)) {
+    statusLine.classList.toggle('is-read-only', !edit);
+    actions.replaceChildren(statusLine, shareControl(entry),
+      button('Copiar link da página', () => void copyAddress(id), {glyph: 'link', iconOnly: true, className: 'workspace-pages__icon-button'}));
+    if (!edit) {
       heading.textContent = entry.form.title;
     } else {
-      const menu = el('details', 'workspace-pages__menu');
-      const summary = el('summary');
-      summary.innerHTML = icon('more');
-      summary.setAttribute('aria-label', 'Ações da página');
-      summary.title = 'Ações da página';
-      const menuBody = el('div');
-      const action = (label, glyph, handler) => button(label, () => {
-        menu.open = false;
-        summary.focus({preventScroll: true});
-        handler();
-      }, {glyph});
-      insertion = action('Inserir visualização', 'table', () => {
-        if (editor?.openLinkedViewPicker) editor.openLinkedViewPicker();
-        else openInsertView(entry);
-      });
-      insertion.disabled = true;
-      subpageCreate = action('Nova subpágina', 'plus', () => {
-        if (editor?.openWorkspacePagePicker) editor.openWorkspacePagePicker();
-        else if (editor) openCreatePage(entry.form.id);
-      });
-      subpageCreate.disabled = true;
-      menuBody.append(insertion, subpageCreate, action('Renomear página', 'edit', () => {titleField.focus(); titleField.select();}));
-      if (!entry.form.database_id) menuBody.append(action('Mover página', 'folder', () => openMovePage(entry)));
-      menu.append(summary, menuBody);
-      actions.append(menu);
+      const more = button('Ações da página', () => pageActions(knownPage(id), more),
+        {glyph: 'more', iconOnly: true, className: 'workspace-pages__icon-button'});
+      more.setAttribute('aria-haspopup', 'dialog');
+      actions.append(more);
 
       titleField = el('textarea', 'workspace-pages__title');
       titleField.rows = 1;
       titleField.maxLength = 160;
-      titleField.placeholder = 'Sem título';
+      titleField.placeholder = blankTitle;
       titleField.value = entry.form.title;
       titleField.setAttribute('aria-label', 'Título da página');
       titleField.addEventListener('input', () => {
         const title = titleField.value.replace(/[\r\n]+/g, ' ');
-        heading.setAttribute('aria-label', title.trim() || 'Sem título');
+        heading.setAttribute('aria-label', title.trim() || blankTitle);
         change(entry, {title});
+        // The sidebar and the path follow what is being typed.
+        for (const node of [...tree.querySelectorAll(`[data-workspace-page="${id}"] > span:last-child`),
+          ...breadcrumbs.querySelectorAll('.workspace-pages__current-crumb > span:last-child')]) node.textContent = title.trim() || blankTitle;
       });
       titleField.addEventListener('blur', () => {if (entry.state === 'dirty' && !composing) void save(entry);});
       titleField.addEventListener('keydown', e => {
@@ -844,7 +1084,7 @@ export function mountWorkspacePages(host, {
       });
       heading.append(titleField);
     }
-    article.addEventListener('keydown', e => {
+    page.addEventListener('keydown', e => {
       if (canEdit(entry.form) && !composing && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         void save(entry, {retry: true});
@@ -858,52 +1098,47 @@ export function mountWorkspacePages(host, {
     legacyLinks = el('ul', 'workspace-pages__legacy-links');
     legacyLinks.setAttribute('aria-label', 'Subpáginas existentes');
     editorRegion.append(editorSlot, legacyLinks);
-    article.addEventListener('compositionstart', () => {composing = true;});
-    article.addEventListener('compositionend', () => {composing = false;});
-    const appearance = knownPage(entry.form.id)?.appearance;
-    const titleIcon = pageIcon(appearance);
-    if (titleIcon) {
-      titleIcon.classList.add('workspace-pages__title-icon');
-      article.append(titleIcon);
-    }
-    article.append(heading);
+    page.addEventListener('compositionstart', () => {composing = true;});
+    page.addEventListener('compositionend', () => {composing = false;});
+    const head = el('div', 'workspace-pages__head');
+    coverSlot = el('div', 'workspace-pages__cover');
+    iconSlot = el('div');
+    controlSlot = el('div', 'workspace-pages__controls');
+    head.append(iconSlot, controlSlot, heading);
+    page.append(head);
     if (entry.form.database_source_id) {
       descriptionLine = el('p', 'workspace-pages__database-description', databaseById(entry.form.database_source_id)?.description || '');
-      article.append(descriptionLine);
+      page.append(descriptionLine);
     }
-    article.append(recovery);
+    page.append(recovery);
     const properties = recordProperties(entry);
-    if (properties) article.append(properties);
-    article.append(editorRegion);
-    const coverName = appearance?.notion_cover;
-    if (typeof coverName === 'string' && notionCover.test(coverName)) {
-      const cover = appearanceImage('images/page-cover', coverName, 'workspace-pages__cover');
-      article.classList.add('has-cover');
-      cover.addEventListener('error', () => {
-        cover.remove();
-        article.classList.remove('has-cover');
-      }, {once: true});
-      content.replaceChildren(cover, article);
-    } else {
-      content.replaceChildren(article);
-    }
+    if (properties) page.append(properties);
+    page.append(editorRegion);
+    content.replaceChildren(coverSlot, page);
+    renderAppearance(entry);
     renderSubpages();
     describeSave(entry);
     mountEditor(entry, editorSlot);
-    if (focus && visible) heading.focus({preventScroll: true});
+    const naming = titleToSelect === id;
+    titleToSelect = null;
+    if (naming && titleField && visible) {
+      titleField.focus({preventScroll: true});
+      titleField.select();
+    } else if (focus && visible) heading.focus({preventScroll: true});
   }
 
   function entryFor(record) {
-    const server = {...fields(record), id: record.id, revision: record.revision, database_id: record.database_id, database_source_id: record.database_source_id, relation_titles: record.relation_titles,
+    const server = {...savedFields(record), id: record.id, revision: record.revision, database_id: record.database_id, database_source_id: record.database_source_id, relation_titles: record.relation_titles,
       restricted: record.restricted === true, can_edit: record.can_edit};
     const cached = autosave.get(record.id);
-    if (!cached) return autosave.attach(record.id, {...server, _base: fields(record)});
+    if (!cached) return autosave.attach(record.id, {...server, _base: savedFields(record)});
     if (!autosave.hasPending(cached)) {
-      Object.assign(cached.form, server, {_base: fields(record)});
+      Object.assign(cached.form, server, {_base: savedFields(record)});
     } else if (cached.state === 'dirty' && cached.form.revision !== record.revision && !cached.operation) {
       cached.state = 'conflict';
       autosave.persist();
     }
+    if (!record.database_id) cached.form.appearance ??= record.appearance ?? {};
     cached.form.database_source_id = record.database_source_id;
     cached.form.restricted = server.restricted;
     cached.form.can_edit = server.can_edit;
@@ -931,6 +1166,7 @@ export function mountWorkspacePages(host, {
       current = entryFor(record);
       mergeRecord(record);
       shell.classList.toggle('is-full-database-page', Boolean(record.database_source_id));
+      syncNavigation();
       refreshNavigation();
       renderDocument(current, focus);
       if (canEdit(current.form) && current.state === 'dirty') void save(current);
@@ -967,19 +1203,21 @@ export function mountWorkspacePages(host, {
     closeDatabases();
     if (selected === id) return;
     lost = false;
-    setFullDatabaseNavigation(false);
-    shell.classList.remove('is-full-database-page');
+    fullPageOpen = drawerOpen = false;
+    shell?.classList.remove('is-full-database-page');
+    if (titleToSelect !== id) titleToSelect = null;
     selected = id;
     if (announce) onNavigate(id);
     if (!started) return;
     if (modal && !modal.busy) modal.close();
+    menus.close(false);
+    syncNavigation();
     const previous = current;
     current = null;
     activeLoad++;
     if (previous?.state === 'dirty' && !composing) void save(previous);
     shutdownEditor();
     actions.replaceChildren();
-    if (mobileTreeOpen) showMobileTree(false);
     refreshNavigation();
     if (id) void loadPage(id, focus);
     else {
@@ -1044,7 +1282,7 @@ export function mountWorkspacePages(host, {
         return operationKeys.get(signature);
       },
       show() {
-        host.append(dialog);
+        shell.append(dialog);
         if (typeof dialog.showModal === 'function') dialog.showModal();
         else dialog.setAttribute('open', '');
         const control = [...content.querySelectorAll('input, select')]
@@ -1137,40 +1375,71 @@ export function mountWorkspacePages(host, {
     form.show();
   }
 
-  function openMovePage(entry) {
-    const paths = ordered([...records.values(), ...recordPages.values()]).map(page => ancestors(page.id));
+  function openMove(page, opener) {
+    const paths = ordered([...records.values(), ...recordPages.values()]).map(row => ancestors(row.id));
     let subtreeDepth = 0;
     const targets = paths.filter(path => {
-      const index = path.findIndex(page => page.id === entry.form.id);
+      const index = path.findIndex(row => row.id === page.id);
       if (index < 0) return true;
       subtreeDepth = Math.max(subtreeDepth, path.length - index - 1);
       return false;
     });
-    const candidates = targets
-      .filter(path => path.length + subtreeDepth <= maxParentDepth)
-      .map(path => [path.at(-1).id, path.map(page => page.title).join(' / ')]);
-    const parent = selectField('Mover para', [['', 'Nível principal'], ...candidates], entry.form.parent_id || '');
-    const form = openForm('Mover página', 'Mover página', async () => {
-      const destination = parent.control.value || null;
-      if (destination === entry.form._base.parent_id && destination === entry.form.parent_id) return;
-      if (current !== entry) throw Error('A página mudou.');
-      if (destination !== entry.form.parent_id) change(entry, {parent_id: destination});
-      await save(entry, {retry: true});
-      while (entry.form._base.parent_id !== destination && current === entry && !composing &&
-          entry.form.title.trim() && ['dirty', 'saving'].includes(entry.state)) {
-        await save(entry);
-      }
-      if (entry.form._base.parent_id === destination) return;
-      if (entry.state === 'error' && [400, 403, 404, 422].includes(entry.errorStatus)) {
-        entry.form.parent_id = entry.form._base.parent_id;
-        autosave.resolved(entry);
-        throw Error('Não foi possível mover para esta página. Atualize a lista e escolha outro destino.');
-      }
-      throw Error('Confira o estado de salvamento da página antes de tentar mover novamente.');
+    const parent = (current?.form.id === page.id ? current.form : page).parent_id;
+    // What everybody sees does not fit inside what only some people see.
+    const fits = path => path.length + subtreeDepth <= maxParentDepth && canEdit(path.at(-1)) && (page.restricted || !path.at(-1).restricted);
+    menus.open(opener, {
+      label: 'Mover ' + page.title, find: 'Mover para…', width: 320, align: opener?.closest?.('nav') ? 'start' : 'end',
+      returnTo: () => tree.querySelector(`[data-workspace-actions="${page.id}"]`),
+      items: [
+        {label: 'Nível principal', glyph: 'folder', checked: !parent, run: () => void movePage(page, null)},
+        ...targets.filter(fits).map(path => ({
+          label: path.at(-1).title, detail: path.slice(0, -1).map(row => row.title).join(' / '), mark: pageMark(path.at(-1)),
+          checked: path.at(-1).id === parent, run: () => void movePage(page, path.at(-1).id),
+        })),
+      ],
     });
-    if (!form) return;
-    form.content.append(parent.wrapper);
-    form.show();
+  }
+
+  async function movePage(page, destination) {
+    if (destination === page.parent_id || destroyed) return;
+    try {
+      if (current?.form.id === page.id) await moveCurrent(current, destination);
+      else {
+        const pending = autosave.get(page.id);
+        if (pending && autosave.hasPending(pending)) throw Error('Esta página ainda está sendo salva. Abra a página e tente de novo.');
+        const saved = (await request(pagePath(page.id), {method: 'PATCH',
+          body: {parent_id: destination, expected_revision: page.revision, idempotency_key: crypto.randomUUID()}}))?.item;
+        if (destroyed) return;
+        if (!confirmedPage(saved, page.id)) throw Error('A resposta não confirmou a mudança.');
+        mergeRecord(saved);
+        onChanged();
+      }
+      if (destination) expanded.add(destination);
+      refreshNavigation();
+      say(destination ? 'Movida para ' + knownPage(destination).title : 'Movida para o nível principal');
+    } catch (error) {
+      if (destroyed) return;
+      if (error?.status) void refreshIndex();
+      say(error?.status === 409 ? 'A página mudou ou não cabe nesse lugar. Confira a lista e tente de novo.'
+        : message(error, 'Não deu para mover a página. Tente de novo.'));
+    }
+  }
+
+  async function moveCurrent(entry, destination) {
+    if (destination === entry.form._base.parent_id && destination === entry.form.parent_id) return;
+    if (destination !== entry.form.parent_id) change(entry, {parent_id: destination});
+    await save(entry, {retry: true});
+    while (entry.form._base.parent_id !== destination && current === entry && !composing &&
+        entry.form.title.trim() && ['dirty', 'saving'].includes(entry.state)) {
+      await save(entry);
+    }
+    if (entry.form._base.parent_id === destination) return;
+    if (entry.state === 'error' && [400, 403, 404, 422].includes(entry.errorStatus)) {
+      entry.form.parent_id = entry.form._base.parent_id;
+      autosave.resolved(entry);
+      throw Error('Não foi possível mover para esta página. Atualize a lista e escolha outro destino.');
+    }
+    throw Error('Confira se a página foi salva antes de mover de novo.');
   }
 
   function fillOptions(control, options, selected = '') {
@@ -1332,6 +1601,7 @@ export function mountWorkspacePages(host, {
   function dismissMenu(event) {
     const menu = actions.querySelector('details[open]');
     if (menu && !menu.contains(event.target)) menu.open = false;
+    if (drawerOpen && event.target.closest?.('.workspace-pages__shade')) setNavigation(false, true);
   }
 
   function start() {
@@ -1343,7 +1613,7 @@ export function mountWorkspacePages(host, {
       actor: actor || (typeof storageScope === 'string' ? storageScope : ''),
       storage: {getItem: key => win.localStorage.getItem(key), setItem: (key, value) => win.localStorage.setItem(key, value)},
       request: (path, options) => request(resource + path, options), win, values: fields, makeBody: makeSaveBody,
-      persistEntry: entry => !entry.form.restricted, baseFromSaved: fields, onRebase: rebase, isDeferred: entry => entry === current && composing,
+      persistEntry: entry => !entry.form.restricted, baseFromSaved: savedFields, onRebase: rebase, isDeferred: entry => entry === current && composing,
       onSaved: (_entry, saved) => acceptSaved(saved), onConflict: () => {}, onStatus: describeSave, onAuth, onLost: loseDraft,
     });
 
@@ -1351,18 +1621,26 @@ export function mountWorkspacePages(host, {
     sidebar = el('aside', 'workspace-pages__sidebar');
     sidebar.id = 'workspace-pages-navigation-' + crypto.randomUUID();
     sidebar.setAttribute('aria-label', 'Páginas do workspace');
-    const head = el('div', 'workspace-pages__sidebar-head');
-    treeToggle = button('Páginas', () => showMobileTree(!mobileTreeOpen), {glyph: 'chevron', className: 'workspace-pages__tree-toggle'});
-    treeToggle.setAttribute('aria-expanded', 'false');
-    refresh = button('Atualizar páginas', refreshIndex, {glyph: 'refresh', iconOnly: true, className: 'workspace-pages__icon-button'});
-    head.append(el('strong', 'workspace-pages__sidebar-label', 'Páginas'), treeToggle, refresh);
-    if (!readOnly) head.append(button('Nova página', () => openCreatePage(null), {glyph: 'plus', iconOnly: true, className: 'workspace-pages__icon-button'}));
+    const inside = el('div', 'workspace-pages__sidebar-body'), head = el('div', 'workspace-pages__sidebar-head');
+    closeNavigation = button('Recolher navegação', () => setNavigation(false, true), {glyph: 'sidebar', iconOnly: true, className: 'workspace-pages__icon-button'});
+    head.append(el('strong', '', spaceName || 'Páginas'), closeNavigation);
+    if (!readOnly) head.append(button(blankTitle, () => void createBlank(null), {glyph: 'edit', iconOnly: true, className: 'workspace-pages__icon-button'}));
+    const search = button('Buscar', openSearch, {glyph: 'search', className: 'workspace-pages__search'});
+    search.append(el('kbd', '', /Mac|iP/.test(win.navigator.platform) ? '⌘K' : 'Ctrl K'));
+    search.setAttribute('aria-label', 'Buscar páginas');
+    const scroller = el('div', 'workspace-pages__sidebar-scroll');
     tree = el('nav', 'workspace-pages__tree');
     tree.setAttribute('aria-label', 'Hierarquia de páginas');
-    databasesLink = button('Bases de dados', () => openDatabases(), {glyph:'table',className:'workspace-pages__databases'});
-    sidebar.append(head);
-    if (onBackToTasks) sidebar.append(button('Tarefas', onBackToTasks, {glyph: 'table', className: 'workspace-pages__databases'}));
-    sidebar.append(databasesLink, tree);
+    const baseArea = el('nav', 'workspace-pages__tree workspace-pages__section'), baseHead = el('div', 'workspace-pages__section-head');
+    baseArea.setAttribute('aria-label', 'Lista de bases');
+    databasesLink = button('Bases de dados', () => openDatabases(), {className: 'workspace-pages__section-name'});
+    baseHead.append(databasesLink);
+    if (!readOnly) baseHead.append(button('Nova página a partir de uma base', () => openCreatePage(null), {glyph: 'plus', iconOnly: true, className: 'workspace-pages__row-button'}));
+    bases = el('div');
+    baseArea.append(baseHead, bases);
+    scroller.append(tree, baseArea);
+    inside.append(head, search, scroller);
+    sidebar.append(inside);
     pageMain = el('div', 'workspace-pages__main');
     databaseArea = el('section', 'workspace-pages__database-area');
     databaseArea.hidden = true;
@@ -1375,11 +1653,9 @@ export function mountWorkspacePages(host, {
     }
     databaseArea.append(databaseMount);
     const bar = el('header', 'workspace-pages__toolbar');
-    fullNavigationToggle = button('Abrir navegação', () => {
-      setFullDatabaseNavigation(!shell.classList.contains('is-full-database-navigation-open'), true);
-    }, {glyph: 'menu', iconOnly: true, className: 'workspace-pages__icon-button workspace-pages__navigation-toggle'});
-    fullNavigationToggle.setAttribute('aria-expanded', 'false');
-    fullNavigationToggle.setAttribute('aria-controls', [sidebar.id, doc.getElementById('sidebar')?.id].filter(Boolean).join(' '));
+    openNavigation = button('Abrir navegação', () => setNavigation(true, true),
+      {glyph: 'sidebar', iconOnly: true, className: 'workspace-pages__icon-button workspace-pages__navigation-toggle'});
+    for (const control of [openNavigation, closeNavigation]) control.setAttribute('aria-controls', sidebar.id);
     breadcrumbs = el('nav', 'workspace-pages__breadcrumbs');
     breadcrumbs.setAttribute('aria-label', 'Caminho da página');
     actions = el('div', 'workspace-pages__actions');
@@ -1391,13 +1667,22 @@ export function mountWorkspacePages(host, {
         menu.querySelector('summary').focus();
       }
     });
-    bar.append(fullNavigationToggle, breadcrumbs, actions);
+    bar.append(openNavigation, breadcrumbs, actions);
     content = el('div', 'workspace-pages__content');
     pageMain.append(bar, content);
-    shell.append(sidebar, pageMain, databaseArea);
+    toast = el('p', 'workspace-pages__toast');
+    toast.setAttribute('role', 'status');
+    const shade = el('div', 'workspace-pages__shade');
+    shell.append(sidebar, shade, pageMain, databaseArea, toast);
+    menus = createWorkspaceMenu(shell);
     host.replaceChildren(shell);
+    try {sidebarClosed = win.localStorage.getItem(sidebarKey) === 'closed';} catch {}
+    narrow = win.matchMedia?.('(max-width: 760px)') || null;
+    narrow?.addEventListener?.('change', syncNavigation);
+    syncNavigation();
+    renderBases();
     doc.addEventListener('pointerdown', dismissMenu);
-    doc.addEventListener('keydown', closeFullDatabaseNavigation);
+    doc.addEventListener('keydown', shortcuts);
     doc.addEventListener('visibilitychange', refreshLinkedBases);
     if (!readOnly) win?.addEventListener('beforeunload', guardDrafts);
     refreshNavigation();
@@ -1414,7 +1699,13 @@ export function mountWorkspacePages(host, {
       host.hidden = !visible;
       if (visible && !started) start();
       else if (visible && lost) reopen();
-      if (!visible) setFullDatabaseNavigation(false);
+      win.clearInterval(clock);
+      if (visible) clock = win.setInterval(() => {if (current?.state === 'saved') describeSave(current);}, 60000);
+      else {
+        menus?.close(false);
+        fullPageOpen = drawerOpen = false;
+        if (shell) syncNavigation();
+      }
       if (databaseMode) databaseManager?.setVisible(visible);
       if (!visible && modal && !modal.busy) modal.close();
       if (!visible && current?.state === 'dirty' && !composing) void save(current);
@@ -1437,7 +1728,11 @@ export function mountWorkspacePages(host, {
       pageListeners.clear();
       autosave?.dispose();
       doc.removeEventListener('pointerdown', dismissMenu);
-      doc.removeEventListener('keydown', closeFullDatabaseNavigation);
+      doc.removeEventListener('keydown', shortcuts);
+      narrow?.removeEventListener?.('change', syncNavigation);
+      win?.clearInterval(clock);
+      win?.clearTimeout(toastTimer);
+      menus?.close(false);
       doc.removeEventListener('visibilitychange', refreshLinkedBases);
       win?.removeEventListener('beforeunload', guardDrafts);
       host.replaceChildren();
