@@ -11,7 +11,7 @@ globalThis.window=window;globalThis.CSS??={escape:value=>String(value).replace(/
 window.HTMLElement.prototype.getBoundingClientRect=()=>({width:1100,height:700,top:0,left:0,right:0,bottom:0});
 const {mountConversations}=await import('../dist/conversations-page.js');
 const {mountWorkspacePages}=await import('../dist/workspace-pages.js');
-const {createWorkCards,cardLine,cardMarkup,dueText,personText,workLink,workRef}=await import('../dist/work-cards.js');
+const {createWorkCards,cardLine,cardMarkup,dueText,personText,toneOf,workLink,workRef}=await import('../dist/work-cards.js');
 const {richText}=await import('../dist/office-actions-ui.js');
 after(()=>{window.close();setTimeout(()=>process.exit(process.exitCode||0),50);});
 
@@ -103,6 +103,13 @@ test('the due date in words, and a card never carries markup of the item',()=>{
  for(const kind of ['task','page','database'])assert.ok(!cardMarkup({kind,id:TASK,title:'<img src=x>',status:'todo',total:1,rows:[{title:'<img src=x>',status:'<img src=x>'}],path:['<img src=x>'],emoji:'<img src=x>',project:'<img src=x>'},{personName:()=>'<img src=x>',canEdit:true}).includes('<img'),kind);
 });
 
+test('a usual situation has the colour of its meaning, and its opposite does not share it',()=>{
+ const same=(tone,...words)=>{for(const word of words)assert.equal(toneOf(word),tone,word);};
+ same(3,'Confirmado','CONFIRMADA','Concluído','Concluída','Pago','Aprovados',' Entregue ','Feito');
+ same(2,'Pendente','A confirmar','Em revisão');same(5,'Recusado','Atrasada','Cancelado');same(1,'Em andamento');same(0,'A fazer','Inativo','Não iniciado','Não concluído','Não aprovada','Não paga','Sem resposta');
+ assert.equal(toneOf('Lisboa'),toneOf('Lisboa'));
+ for(const word of ['Lisboa','','🙂',null])assert.ok(toneOf(word)>=0&&toneOf(word)<6);
+});
 test('the links of a message become cards of the items as they are now, read together',async()=>{
  const ui=await open([link('task',TASK),link('page',CHILD),link('database',BASE),link('page',SECRET),link('task',uuid(99))].join('\n'),{answer:`Veja ${link('page',PAGE)} e [o plano](${link('page',CHILD)}).`});
  assert.equal(ui.asked('work_cards').length,1);assert.equal(ui.asked('work_cards')[0].refs.length,6);

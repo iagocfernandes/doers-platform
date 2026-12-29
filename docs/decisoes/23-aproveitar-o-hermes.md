@@ -187,6 +187,17 @@ A causa no WhatsApp não é o plugin. O serviço de integrações no servidor é
 - **Duas pautas pré-reunião, síntese e fechamento do dia:** pausadas, não apagadas. Apontam para uma pasta que só existe no Mac do titular e exigem uma credencial do Google que o Steve não tem no servidor. Corrigir só a pasta não basta. Voltam se forem reescritas ou se o Steve receber esse acesso.
 - **Backup:** `/srv/doers/private-backups/antes-das-rotinas-20261224`, só no servidor. Para religar uma pausada: `hermes cron resume <id>`.
 
+### Atualização do plugin para 1.1.0, 28/12/2026
+
+Autorizada pelo titular ("Publicar e atualizar"). **Steve e Snoop têm a ferramenta `doers_espaco_de_trabalho` desde 02:02:35 UTC de 29/12/2026** (23:02 de Brasília, 28/12), com o Hermes 0.23.1. O código do plugin e do script é o da release `2e26544`.
+
+- **Tempo fora do ar:** 91 segundos, das 02:01:04 às 02:02:35 UTC. Slack, WhatsApp e API voltaram conectados, sem reinício extra.
+- **Primeira tentativa:** parou sem mudar nada, porque `active_agents`, em `gateway_state.json`, dizia haver um agente trabalhando havia horas. A resposta certa vem do próprio gateway, pelo comando de controle `active-work`, que dizia zero. Use esse comando nas próximas trocas.
+- **Conferido:** arquivos iguais aos do commit nos dois agentes, as duas ferramentas registradas em cada um, e configuração, demais serviços e contêineres iguais.
+- **Teste do titular:** aprovado, com o Steve real. O Snoop não foi testado em conversa.
+
+**Voltar à 1.0.0:** com o gateway parado, rodar no servidor `python3 -IB /srv/doers/platform/plugin-doers-2e26544/deploy/ops/plugin-doers.py voltar-atualizacao`, depois `systemctl daemon-reload` e `systemctl start steve-gateway`. Espere até 4 minutos antes de concluir que a subida falhou.
+
 ## O que já existe e contraria a regra
 
 Ferramentas calculadas pelo Hermes instalado, sem rede e em pasta temporária.

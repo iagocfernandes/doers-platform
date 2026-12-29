@@ -101,7 +101,7 @@ body:has(.cv-grip.is-held){cursor:col-resize;-webkit-user-select:none;user-selec
   .oa-hub.oa-page.has-file-document:is(.is-docked,.is-list-away) .oa-workspace{grid-template-columns:minmax(0,1fr) clamp(340px,var(--cv-side,42%),max(340px,calc(100% - 380px)))}
   .oa-hub.oa-page.has-file-document.is-file-focused .oa-workspace{grid-template-columns:320px minmax(0,1fr)}
   .oa-hub.oa-page.has-file-document.is-file-focused:is(.is-docked,.is-list-away) .oa-workspace{grid-template-columns:minmax(0,1fr)}
-  .oa-page.is-file-focused .oa-main,.oa-page.is-file-focused .cv-grip{display:none}
+  .oa-hub.oa-page.is-file-focused :is(.oa-main,.cv-grip){display:none}
   .oa-page.is-file-focused .oa-file-document{border-left:0}
   /* No room for two columns: the file takes the place of the conversation. */
   @container chat (max-width:719px){
