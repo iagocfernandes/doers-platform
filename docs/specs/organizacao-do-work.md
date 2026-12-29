@@ -13,7 +13,7 @@ O que fica em volta das páginas e das bases: home, favoritos, ordem, cópias, l
 | Lixeira | **Só esconde: nada é apagado do banco.** O que está dentro vai junto e volta junto. O que já estava na lixeira continua lá quando o de cima volta. Página cuja página de cima não voltou fica na raiz. Registro e visão só voltam depois da base. Quem muda uma ligação não apaga o que ela tem na lixeira ou fechado para essa pessoa |
 | Limites | Contam só o que está fora da lixeira, e valem para o que volta e para cópias |
 | Duplicar | Copia o item e o que há dentro dele que a pessoa pode ver |
-| Quem vê | Item restrito: quem pode editá-lo. Item que a empresa toda vê: quem o criou ou o responsável pela empresa. Vale para páginas e bases; o registro segue a base. A tela mostra antes quem ganha e quem perde. O que está dentro nunca fica mais aberto do que o de cima Ao fechar uma página, as que estão dentro e são de outra pessoa saem dela e continuam como eram. A home, e o que está acima dela, não se fecha |
+| Quem vê | Item restrito: quem pode editá-lo. Item que a empresa toda vê: quem o criou ou o responsável pela empresa. Vale para páginas e bases; o registro segue a base. A tela mostra antes quem ganha e quem perde. O que está dentro nunca fica mais aberto do que o de cima. Ao fechar uma página, as que estão dentro e são de outra pessoa saem dela e continuam como eram. A home, e o que está acima dela, não se fecha. |
 | Busca | ⌘K acha por título e texto, em páginas, registros, bases e tarefas. O acesso é conferido antes de procurar: nem o título nem a quantidade do que a pessoa não vê aparecem |
 
 Um cartão de conversa que aponta para algo na lixeira diz isso, no lugar de falhar.
