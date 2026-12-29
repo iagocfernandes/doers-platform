@@ -277,7 +277,7 @@ except OSError:
         done.append('sem_rede')
 
         found = use(created, 'terminal', command="python3 -c 'print(\"coube\", len([bytearray(100_000_000) for _ in range(40)]))'")
-        assert 'coube' not in found, found
+        assert '"exit_code": 137' in found, found
         found = use(created, 'terminal', command="python3 -c 'import os,time\nn = 0\nfor _ in range(2000):\n  try:\n    pid = os.fork()\n  except OSError: break\n  if not pid: time.sleep(4); os._exit(0)\n  n += 1\nprint(\"processos\", n, flush=True)'")
         assert 0 < int(re.search(r'processos (\d+)', found)[1]) < 256, found
         found = use(created, 'terminal', command='head -c 2G /dev/zero > ~/cheio; stat -c "tamanho %s" ~/cheio; rm -f ~/cheio')
