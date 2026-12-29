@@ -39,17 +39,19 @@ try{for(const width of widths){
   else if(p.endsWith('/work'))result={work_items:[server,other,...extra],projects:[],views:[],property_definitions:[],shared:true,has_more:false};
   else if(p.includes('/office/conversations'))result={enabled:true,capabilities:{chat:true},conversations:[]};
   else if(p.endsWith('/provider'))result={enabled:false};
+  else if(/\/workspace-(pages|databases)$/.test(p))result={items:[],databases:[],views:[]};
+  else if(p.includes('/integrations/'))result={enabled:false,connected:false};
   else throw Error('Unhandled fixture '+p+' '+req.method());
   await route.fulfill({contentType:'application/json',body:JSON.stringify(result)});
  });
- const open=async()=>{await page.goto((process.env.DOERS_FIXTURE_BASE_URL||'http://127.0.0.1:8879')+'/dist/index.html#work');await page.locator(`[data-open="${wid}"]`).first().click();await page.locator('.tiptap').waitFor();};
+ const open=async()=>{await page.goto((process.env.DOERS_FIXTURE_BASE_URL||'http://127.0.0.1:8879')+'/dist/index.html#work/tasks');await page.locator(`[data-open="${wid}"]`).first().click();await page.locator('.tiptap').waitFor();};
  const saved=async()=>page.waitForFunction(()=>document.querySelector('.wk-save-status')?.textContent.includes('Todas as alterações salvas'),null,{timeout:15000});
  await open();await page.waitForTimeout(1000);assert.equal(writes.length,0,'opening a task does not write');
  await page.locator('[name=title]').fill('Nome enviado primeiro');await page.waitForFunction(()=>document.querySelector('.wk-save-status')?.textContent.includes('Salvando'));
  while(!hold)await new Promise(r=>setTimeout(r,10));
  await page.locator('[name=title]').fill('Nome final');await page.locator('.tiptap').fill('Texto novo digitado durante o envio.');await page.evaluate(()=>window.fixtureEditor=document.querySelector('.tiptap'));hold();
  await saved();assert.equal(server.title,'Nome final');assert.equal(server.description,'Texto novo digitado durante o envio.');assert(writes.length>=2);assert.equal(await page.evaluate(()=>window.fixtureEditor===document.querySelector('.tiptap')),true,'save does not replace the live editor');assert.equal(await page.locator('.tiptap').getAttribute('contenteditable'),'true');
- const list=page.locator('.wk'),panel=page.locator('.wk-dialog');
+ const list=page.locator('.wk:not(.wk-pages-surface)'),panel=page.locator('.wk-dialog');
  assert.equal(await list.evaluate(el=>el.inert),width<1101);
  assert.equal(await panel.getAttribute('aria-modal'),width<1101?'true':null);
  if(width>=1101){

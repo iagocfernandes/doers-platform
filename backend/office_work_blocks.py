@@ -19,8 +19,21 @@ class OfficeWorkBlocks:
         self.db.execute('''CREATE TABLE IF NOT EXISTS office_work_block_requests (
             scope TEXT PRIMARY KEY, digest TEXT NOT NULL, work_id TEXT NOT NULL)''')
 
-    def validate_references(self, context, value, *, workspace=False, access=None):
-        def visit(node):
+    @staticmethod
+    def references(value):
+        """The views and pages a document points to, as each one is written there."""
+        found = {}
+        for block_id, (node, _parent) in (block_index(value) if value else {}).items():
+            if node['type'] in ('linkedWorkView', 'workspacePageLink'):
+                found[block_id] = json.dumps([node['type'], {key: item for key, item in node['attrs'].items() if key != 'blockId'}], sort_keys=True)
+        return found
+
+    def validate_references(self, context, value, *, workspace=False, access=None, known=()):
+        """`known` are the references the document already had. Their target may have gone to the trash, or be closed to some
+        of its readers since then: whoever opens it is told, and the rest of the page can still be saved."""
+        written = self.references(value) if known else {}
+
+        def check(node):
             if node['type'] == 'linkedWorkView':
                 view, config = self.resolve_view(context, node['attrs'], workspace=workspace)
                 if workspace and 'database_id' in view:
@@ -32,15 +45,22 @@ class OfficeWorkBlocks:
                 if not workspace:
                     raise BrokerError('invalid_change', 400)
                 require_compatible(access, self.office.workspace_pages.access_to(context, node['attrs']['pageId']))
+
+        def visit(node):
+            try:
+                check(node)
+            except BrokerError:
+                if written.get(node.get('attrs', {}).get('blockId')) not in known:
+                    raise
             for child in node.get('content', []):
                 visit(child)
         if value:
             visit(value)
 
-    def workspace_document(self, context, page_id, value, *, access=None):
+    def workspace_document(self, context, page_id, value, *, access=None, previous=None):
         result = canonical_document(value, page_id, random_missing=True)
         self.office.workspace_files.validate_document(context, page_id, result)
-        self.validate_references(context, result, workspace=True, access=access)
+        self.validate_references(context, result, workspace=True, access=access, known=set(self.references(previous).values()))
         return result
 
     def resolve_view(self, context, attrs, *, workspace):
@@ -202,9 +222,15 @@ class OfficeWorkBlocks:
         node = block_index(page['document']).get(identifier(block_id), (None,))[0]
         if node is None or node['type'] != 'linkedWorkView':
             raise BrokerError('not_found', 404)
-        view, config = self.resolve_view(context, node['attrs'], workspace=workspace)
+        try:
+            view, config = self.resolve_view(context, node['attrs'], workspace=workspace)
+        except BrokerError as error:
+            if not workspace or error.code != 'not_found':
+                raise
+            why = self.office.workspace_library.missing(context, 'view', node['attrs']['viewId'])
+            raise BrokerError(error.code if why == 'missing' else 'workspace_view_' + why, 404) from None
         database_id = view.get('database_id')
-        rows = (self.office.workspace_databases.view_rows(context, database_id, config) if database_id is not None
+        rows = (self.office.workspace_databases.view_rows(context, database_id, config, view['id']) if database_id is not None
                 else self.task_view_rows(context, config))
         data = paginate_rows(rows[offset:offset + limit], len(rows), limit, offset, bounded=database_id is not None)
         for row in data['rows']:

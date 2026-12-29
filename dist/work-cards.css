@@ -73,22 +73,12 @@ html .wb-close textarea:focus{border-color:var(--cv-blue);outline:0}
 
 /* The page and the database are the real ones, without the navigation around them. */
 .workspace-pages.is-beside{display:block;min-height:0;--workspace-page-gutter:24px;--workspace-page-width:740px}
-.workspace-pages.is-beside :is(.workspace-pages__sidebar,.workspace-pages__navigation-toggle,.workspace-pages__breadcrumbs,.workspace-pages__database-area>.workspace-pages__button),
-.workspace-db.is-beside :is(.workspace-db__sidebar,.workspace-db__header){display:none!important}
+.workspace-pages.is-beside :is(.workspace-pages__sidebar,.workspace-pages__navigation-toggle,.workspace-pages__breadcrumbs,.workspace-pages__database-area>.workspace-pages__button){display:none!important}
 .workspace-pages.is-beside .workspace-pages__toolbar{position:static;justify-content:flex-end;min-height:44px;padding:4px 14px;border:0;background:none}
 .workspace-pages.is-beside .workspace-pages__actions{margin-left:auto}
-.workspace-db.is-beside{display:block;min-height:0}
 .workspace-pages.is-beside .workspace-pages__database-area{padding:0}
-.workspace-db.is-beside .workspace-db__page{padding:14px 20px 28px}
 .workspace-pages.is-beside .workspace-pages__document{padding-top:8px}
 .workspace-pages.is-beside .workspace-pages__document>h1{margin-bottom:10px;font-size:28px;letter-spacing:-.022em}
-html .workspace-db.is-beside :is(th,td){min-width:104px;overflow-wrap:normal}
-html .workspace-db.is-beside :is(th,td):first-child{min-width:190px}
-html .workspace-db__choice{position:relative;display:inline-flex;max-width:170px;padding:0}
-html .workspace-db__choice select{appearance:none;box-sizing:border-box;max-width:100%;field-sizing:content;min-height:34px;padding:0 10px;border:0;border-radius:8px;background:none;color:inherit;font:inherit;font-size:14px;cursor:pointer;text-overflow:ellipsis}
-html .workspace-db__choice option{background:var(--cv-raised);color:var(--cv-ink)}
-.workspace-db__choice>span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-html .workspace-db__choice select:focus-visible{outline:3px solid var(--cv-focus)}
 
 /* What the "+" offers */
 html form>.wc-menu{position:absolute;display:block;left:4px;bottom:calc(100% + 8px);z-index:20;box-sizing:border-box;width:min(330px,calc(100% - 8px));margin:0;padding:6px;border-radius:18px;background:var(--cv-raised);box-shadow:0 0 0 1px var(--cv-line),var(--cv-shadow);color:var(--cv-ink);text-align:left;transform-origin:20px 100%;animation:wc-up .2s var(--cv-spring)}

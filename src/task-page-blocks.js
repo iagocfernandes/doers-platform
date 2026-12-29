@@ -6,7 +6,8 @@ import { appendLinkedViewTab, linkedViewLocation, maxViewTabs, removeLinkedViewT
 import { workspaceTimeline } from '../dist/workspace-timeline.js';
 import {viewLayoutGlyph} from './workspace-sections.js';
 
-const structural = ['paragraph','heading','bulletList','orderedList','listItem','taskList','taskItem','blockquote','horizontalRule','table','tableRow','tableCell','tableHeader','fileAttachment','linkedWorkView','workspacePageLink','workspaceToggle','workspaceViewTabs'];
+const structural = ['paragraph','heading','bulletList','orderedList','listItem','taskList','taskItem','blockquote','horizontalRule','table','tableRow','tableCell','tableHeader','fileAttachment','linkedWorkView','workspacePageLink','workspaceToggle','workspaceViewTabs',
+  'workspaceColumns','workspaceColumn','workspaceCallout','codeBlock','workspaceImage','workspaceBookmark','workspaceToc'];
 const uuid = () => crypto.randomUUID();
 export function identifyBlocks(value) {
   const seen = new Set();
@@ -338,15 +339,12 @@ export function linkedWorkViewNode(host, getSource) {
         tools.append(filter, sort, configure, createTools);
 
         const body = doc.createElement('div'), message = doc.createElement('p');
-        const footer = doc.createElement('div'), footerCreate = action('Nova página', 'plus', 'Nova página');
         const more = action('Mostrar mais', null, 'Mostrar mais');
-        more.hidden = footer.hidden = true;
+        more.hidden = true;
         body.className = 'task-linked-view__rows';
-        footer.className = 'task-linked-view__footer';
-        footer.append(footerCreate);
         message.setAttribute('role', 'status');
         heading.append(title, tools);
-        dom.append(heading, message, body, footer, more);
+        dom.append(heading, message, body, more);
         const dismissActions = event => {
           if (!actions.contains(event.target)) actions.open = false;
         };
@@ -368,7 +366,7 @@ export function linkedWorkViewNode(host, getSource) {
           actionToggle.focus({preventScroll: true});
         });
 
-        let dead = false, ticket = 0, offset = 0, rows = [], abort, databaseId = null, effectiveView = null, openingCreate = false;
+        let dead = false, ticket = 0, offset = 0, rows = [], abort, databaseId = null, effectiveView = null, creating = false, base = null;
 
         function syncTabActions() {
           const enabled = Boolean(getSource()?.openInsert);
@@ -402,42 +400,45 @@ export function linkedWorkViewNode(host, getSource) {
         });
         editor.on('transaction', syncTabActions);
         openDatabase.addEventListener('click', () => {if (databaseId) getSource()?.openDatabase?.(databaseId);});
-        async function openNewRecord(control) {
-          if (dead || !editor.isEditable || !databaseId || openingCreate || control.disabled) return;
-          openingCreate = true;
-          create.disabled = footerCreate.disabled = true;
-          try {
-            await getSource()?.createRecord?.(effectiveView);
-          } catch (error) {
-            if (!dead) message.textContent = error.message || 'Não foi possível abrir o formulário do registro.';
-          } finally {
-            openingCreate = false;
-            if (!dead) create.disabled = footerCreate.disabled = refresh.disabled;
-          }
+        // A base has its own drawing, the same of its screen: here stay the block, its tabs and what the page keeps of the view.
+        async function newRecord() {
+          if (dead || !editor.isEditable || !base || creating) return;
+          creating = create.disabled = true;
+          await base.create();
+          creating = false;
+          if (!dead) create.disabled = false;
         }
-        for (const control of [create, footerCreate]) {
-          control.addEventListener('click', () => void openNewRecord(control));
+        create.addEventListener('click', () => void newRecord());
+
+        /** What changes of the view here is of this page: the view itself stays as it is. */
+        function configureView({layout, ...changes}) {
+          const pos = getPos();
+          if (dead || !editor.isEditable || typeof pos !== 'number') return;
+          const live = editor.state.doc.nodeAt(pos);
+          if (live?.attrs.blockId !== model.attrs.blockId) return;
+          effectiveView = {...effectiveView, layout: layout || effectiveView.layout, config: {...effectiveView.config, ...changes}};
+          drawBase(true);
+          editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, {...live.attrs, config: {...live.attrs.config, ...changes, ...(layout && {layout})}}));
+        }
+        function drawBase(arrange = false) {
+          drawHead();
+          base.show({view: effectiveView, rows, more: !more.hidden, arrange});
+        }
+        for (const [control, panel] of [[filter, 'filters'], [sort, 'sorts'], [configure, 'options']]) {
+          control.setAttribute('aria-haspopup', 'dialog');
+          control.addEventListener('click', () => base?.[panel](control));
         }
 
-        function configureView(section) {
-          if (!editor.isEditable || !databaseId) return;
-          const snapshot = model;
-          getSource()?.configure?.(structuredClone(snapshot.attrs), config => {
-            if (dead || !editor.isEditable || !validViewConfig(config)) return false;
-            const pos = getPos();
-            if (typeof pos !== 'number') return false;
-            const live = editor.state.doc.nodeAt(pos);
-            if (!live?.eq(snapshot)) return false;
-            const attrs = {...live.attrs, config: config === null ? null : structuredClone(config)};
-            if (!live.eq(live.type.create(attrs))) {
-              editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, attrs));
-            }
-            return true;
-          }, effectiveView, section);
+        function drawHead() {
+          const view = effectiveView, titleText = view?.name || 'Visualização vinculada', layout = view?.layout || 'table';
+          title.innerHTML = icon(viewLayoutGlyph(layout));
+          title.append(doc.createTextNode(titleText));
+          dom.dataset.viewLayout = layout;
+          dom.setAttribute('aria-label', titleText);
+          dom.dispatchEvent(new doc.defaultView.CustomEvent('workspace-view-loaded', {bubbles: true}));
+          filter.classList.toggle('is-active', Boolean(view?.config?.filters?.length));
+          sort.classList.toggle('is-active', Boolean(view?.config?.sort?.length));
         }
-        configure.addEventListener('click', () => configureView());
-        filter.addEventListener('click', () => configureView('filters'));
-        sort.addEventListener('click', () => configureView('sort'));
 
         async function load(append = false) {
           const source = getSource();
@@ -448,69 +449,72 @@ export function linkedWorkViewNode(host, getSource) {
           const current = ++ticket;
           abort?.abort();
           abort = new AbortController();
-          refresh.disabled = more.disabled = create.disabled = footerCreate.disabled = true;
-          message.textContent = 'Carregando…';
+          refresh.disabled = more.disabled = true;
+          if (!rows.length) message.textContent = 'Carregando…';
           try {
             const {blockId, config} = model.attrs;
-            const options = {limit: 20, offset: append ? offset : 0, signal: abort.signal};
-            if (config !== null) options.config = config;
-            const result = await source.rows(blockId, options);
-            if (dead || current !== ticket) return;
-            if (!Array.isArray(result.rows)) throw Error('Não foi possível conferir esta visualização.');
-            rows = append ? [...new Map([...rows, ...result.rows].map(row => [row.id, row])).values()] : result.rows;
-            const view = result.view;
-            effectiveView = view;
-            const titleText = view?.name || 'Visualização vinculada';
-            const layout = view?.layout || 'table';
-            title.innerHTML = icon(viewLayoutGlyph(layout));
-            title.append(doc.createTextNode(titleText));
-            dom.dataset.viewLayout = layout;
-            dom.setAttribute('aria-label', titleText);
-            dom.dispatchEvent(new doc.defaultView.CustomEvent('workspace-view-loaded', {bubbles: true}));
-            databaseId = view?.database_id || null;
+            const wanted = append ? rows.length + 1 : rows.length;
+            let found = append ? [...rows] : [], result;
+            offset = append ? offset : 0;
+            // What was on the screen is read again whole, and a view that has places for its records needs all of them.
+            do {
+              const options = {limit: databaseId ? 50 : 20, offset, signal: abort.signal};
+              if (config !== null) options.config = config;
+              result = await source.rows(blockId, options);
+              if (dead || current !== ticket) return;
+              if (!Array.isArray(result.rows)) throw Error('Não foi possível conferir esta visualização.');
+              found = [...new Map([...found, ...result.rows].map(row => [row.id, row])).values()];
+              offset = Number(result.next_offset);
+            } while (result.has_more && offset > 0 && (found.length < wanted || ['board', 'calendar', 'timeline'].includes(result.view?.layout) && result.view.database_id));
+            rows = found;
+            effectiveView = result.view;
+            databaseId = effectiveView?.database_id || null;
+            more.hidden = !result.has_more || !Number.isInteger(offset) || offset <= 0;
             openDatabase.hidden = !databaseId || !source.openDatabase;
-            filter.hidden = sort.hidden = configure.hidden = !databaseId || !source.configure;
-            filter.classList.toggle('is-active', Boolean(view?.config?.filters?.length));
-            sort.classList.toggle('is-active', Boolean(view?.config?.sort?.length));
-            create.hidden = !databaseId || !source.createRecord || !editor.isEditable;
-            footer.hidden = create.hidden || layout !== 'table';
+            const own = databaseId && source.base, edit = own && editor.isEditable;
+            filter.hidden = sort.hidden = configure.hidden = create.hidden = !edit;
             createTools.classList.toggle('has-create', !create.hidden);
             actionToggle.innerHTML = icon(create.hidden ? 'more' : 'down');
             syncTabActions();
-            const focusedId = body.contains(doc.activeElement) ? doc.activeElement.dataset.linkedRow : null;
-            body.replaceChildren(linkedRows(doc, rows, view, source, (id, row) => getSource()?.open?.(id, view, row)));
-            if (focusedId) [...body.querySelectorAll('[data-linked-row]')].find(button => button.dataset.linkedRow === focusedId)?.focus({preventScroll: true});
-            offset = Number(result.next_offset);
-            more.hidden = !result.has_more || !Number.isInteger(offset) || offset <= 0;
-            message.textContent = rows.length || !footer.hidden ? '' : databaseId ? 'Nenhum registro nesta visualização.' : 'Nenhuma tarefa nesta visualização.';
+            if (own) {
+              base ||= source.base(body, {configure: configureView, scope: () => model.attrs.viewId, reload: () => load(), editable: () => editor.isEditable, filterButton: () => filter});
+              drawBase();
+              message.textContent = '';
+            } else {
+              drawHead();
+              const focusedId = body.contains(doc.activeElement) ? doc.activeElement.dataset.linkedRow : null;
+              body.replaceChildren(linkedRows(doc, rows, effectiveView, source, id => getSource()?.open?.(id)));
+              if (focusedId) [...body.querySelectorAll('[data-linked-row]')].find(button => button.dataset.linkedRow === focusedId)?.focus({preventScroll: true});
+              message.textContent = rows.length ? '' : databaseId ? 'Nenhum registro nesta visualização.' : 'Nenhuma tarefa nesta visualização.';
+            }
           } catch (error) {
             if (!dead && current === ticket && error.name !== 'AbortError') message.textContent = error.message || 'Não foi possível carregar esta visualização.';
           } finally {
             if (!dead && current === ticket) {
               refresh.disabled = more.disabled = false;
-              create.disabled = footerCreate.disabled = openingCreate;
             }
           }
         }
 
         refresh.addEventListener('click', () => load());
         more.addEventListener('click', () => load(true));
-        const reload = () => {if (!dead) void load();};
+        const reload = event => {if (!dead && !(event?.from && base?.owns(event.from))) void load();};
         const unsubscribe = getSource()?.subscribe?.(reload);
-        queueMicrotask(reload);
+        queueMicrotask(() => reload());
         return {
           dom,
           update(updated) {
             if (updated.type !== model.type || updated.attrs.blockId !== model.attrs.blockId || updated.attrs.viewId !== model.attrs.viewId) return false;
             const changed = !updated.eq(model);
             model = updated;
-            if (changed) queueMicrotask(reload);
+            if (changed) queueMicrotask(() => reload());
             return true;
           },
           stopEvent: () => true,
           ignoreMutation: () => true,
           destroy() {
             dead = true;
+            base?.destroy();
             editor.off('transaction', syncTabActions);
             doc.removeEventListener('pointerdown', dismissActions);
             unsubscribe?.();
@@ -523,7 +527,7 @@ export function linkedWorkViewNode(host, getSource) {
 }
 
 // A small block UI over the same document model used by the agents.
-export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=null,openWorkspacePage=null,openLinkedView=null,openFormatting=null,blockFirst=false}={}) {
+export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=null}={}) {
   const doc=container.ownerDocument,gutter=doc.createElement('div'),plus=doc.createElement('button'),handle=doc.createElement('button'),menu=doc.createElement('div');
   gutter.className='task-block-gutter';plus.type=handle.type='button';plus.textContent='+';plus.setAttribute('aria-label','Adicionar bloco');handle.textContent='⠿';handle.setAttribute('aria-label','Ações do bloco');handle.style.touchAction='none';gutter.append(plus,handle);menu.className='task-block-menu';menu.hidden=true;menu.setAttribute('role','listbox');menu.setAttribute('aria-label','Tipos de bloco');container.append(gutter,menu);
   menu.id = 'task-block-menu-' + uuid();
@@ -533,7 +537,7 @@ export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=nu
     button.setAttribute('aria-expanded', 'false');
   }
   let activeId=null,mode='',slash=null,options=[],index=0,dead=false,suppressed='',pointer=null,dragged=false;
-  let menuAnchor, opener, insertionBlock;
+  let opener;
   const plain=text=>String(text||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
   const nodes=()=>{const rows=[];editor.state.doc.forEach((node,pos)=>rows.push({node,pos,id:node.attrs.blockId}));return rows;};
   const selected=()=>nodes().find(n=>n.id===activeId);
@@ -546,14 +550,12 @@ export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=nu
     menu.hidden = true;
     opener?.setAttribute('aria-expanded', 'false');
     opener = null;
-    insertionBlock = null;
     mode = '';
     slash = null;
     editor.view.dom.removeAttribute('aria-activedescendant');
     editor.view.dom.removeAttribute('aria-controls');
   };
   function place(anchor) {
-    menuAnchor = anchor;
     const bounds = container.getBoundingClientRect();
     menu.style.top = Math.max(0, anchor.bottom - bounds.top + 3) + 'px';
     menu.style.left = Math.max(0, Math.min(anchor.left - bounds.left, Math.max(0, bounds.width - 280))) + 'px';
@@ -597,10 +599,7 @@ export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=nu
     insertOption('Divisor',chain=>chain.setHorizontalRule().run()),
     insertOption('Tabela simples',chain=>chain.insertTable({rows:3,cols:3,withHeaderRow:true}).run()),
     ...(attachPDF?[{label:'PDF · anexar arquivo',apply:()=>attachPDF()}]:[]),
-    ...(openWorkspacePage ? [{label: 'Página', deferred: openWorkspacePage}] : []),
-    openLinkedView ? {label: 'Visualização vinculada', deferred: openLinkedView}
-      : {label:getViews()?.insertLabel||'Visualização vinculada de tarefas',submenu:true,apply:()=>viewOptions()},
-    ...(openFormatting ? [{label: 'Formatação', formatting: true}] : []),
+    {label:getViews()?.insertLabel||'Visualização vinculada de tarefas',submenu:true,apply:()=>viewOptions()},
   ];
   function viewOptions(){const source=getViews(),views=source?.list?.()||[];mode='views';options=views.map(view=>({label:view.label||view.name||'Visualização',apply:chain=>chain.insertContent([{type:'linkedWorkView',attrs:{blockId:uuid(),viewId:view.id}},{type:'paragraph'}]).run()}));if(!options.length)options=[{label:'Crie uma visualização no Espaço de trabalho primeiro',disabled:true}];index=0;menu.hidden=false;draw();}
   function openInsert(anchor,query=''){mode='insert';options=basics().filter(o=>plain(o.label).includes(plain(query)));index=0;menu.hidden=false;place(anchor);draw();}
@@ -611,22 +610,8 @@ export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=nu
     else editor.commands.insertContentAt(insertionPoint(target), {type: 'paragraph'});
   }
   function choose(i){const option=options[i];if(!option||option.disabled)return;const range=slash;
-    const target = insertionBlock && nodes().find(block => block.id === insertionBlock);
-    if (option.formatting) {
-      if (range) editor.commands.deleteRange(range);
-      close();
-      openFormatting(menuAnchor);
-      return;
-    }
-    if (option.deferred) {
-      if (range) suppressed = range.from + ':' + editor.state.doc.textBetween(range.from, range.to);
-      close();
-      option.deferred(range || (target ? {at: insertionPoint(target)} : null));
-      return;
-    }
     const isViews=mode==='views';if(range)editor.chain().focus().deleteRange({from:range.from,to:range.to}).run();slash=null;
     if(option.submenu){option.apply();return;}
-    if (target) prepareParagraph(target);
     close();const chain=editor.chain().focus();option.apply(chain);if(isViews)editor.commands.focus();
   }
   function changeBlock(action){const all=nodes(),target=all.find(n=>n.id===activeId),i=all.indexOf(target);if(!target)return;const tr=editor.state.tr;
@@ -637,13 +622,7 @@ export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=nu
   }
   function blockMenu(){const all=nodes(),i=all.findIndex(n=>n.id===activeId);mode='actions';options=[{label:'Mover para cima',disabled:i<=0,apply:()=>changeBlock('up')},{label:'Mover para baixo',disabled:i<0||i===all.length-1,apply:()=>changeBlock('down')},{label:'Duplicar bloco',apply:()=>changeBlock('duplicate')},{label:'Excluir bloco',apply:()=>changeBlock('delete')}];index=0;menu.hidden=false;place(handle.getBoundingClientRect());draw();}
   function locate(target){let el=target?.nodeType===1?target:target?.parentElement;while(el&&el.parentElement!==editor.view.dom)el=el.parentElement;return el?.parentElement===editor.view.dom?el:null;}
-  /** How far the first line is from the top of its block, so that the handle stays beside it whatever the spacing is. */
-  function firstLine(el,r){
-    const text=el.matches('ul,ol,blockquote')?el.querySelector('p')||el:el,style=doc.defaultView.getComputedStyle(text);
-    const inside=parseFloat(style.paddingTop)||0,line=parseFloat(style.lineHeight);
-    return inside?text.getBoundingClientRect().top-r.top+inside+(line?(line-gutter.offsetHeight)/2:0):0;
-  }
-  function showFor(el){const id=el?.getAttribute('data-block-id');if(!id)return;activeId=id;const bounds=container.getBoundingClientRect(),r=el.getBoundingClientRect();gutter.style.top=Math.max(0,r.top-bounds.top+firstLine(el,r))+'px';gutter.hidden=!editor.isEditable;}
+  function showFor(el){const id=el?.getAttribute('data-block-id');if(!id)return;activeId=id;const bounds=container.getBoundingClientRect(),r=el.getBoundingClientRect();gutter.style.top=Math.max(0,r.top-bounds.top)+'px';gutter.hidden=!editor.isEditable;}
   const hover=e=>{if(pointer)return;const el=locate(e.target);if(el)showFor(el);};
   function trackSlash(){if(dead||!editor.isEditable)return;const {$from,empty}=editor.state.selection,parent=$from.parent,match=empty&&parent.type.name==='paragraph'&&parent.textContent.match(/^\/([^\n/]*)$/);const key=match?$from.start()+':'+parent.textContent:'';
     if(match&&key!==suppressed){slash={from:$from.start(),to:$from.end()};openInsert(editor.view.coordsAtPos($from.pos),match[1]);}
@@ -697,8 +676,7 @@ export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=nu
     if (!editor.isEditable) return;
     const target = event.detail === 0 ? caretBlock() || selected() : selected() || caretBlock();
     close();
-    if (target && !blockFirst) prepareParagraph(target);
-    if (target && blockFirst) insertionBlock = target.id;
+    if (target) prepareParagraph(target);
     editor.view.focus();
     openInsert(plus.getBoundingClientRect());
     setOpener(plus);

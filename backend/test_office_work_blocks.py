@@ -65,6 +65,42 @@ class WorkBlockTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(BrokerError):
                 document(value)
 
+    def test_the_blocks_of_a_page_are_accepted_as_they_are_and_nothing_else_is(self):
+        file_id = '11111111-1111-4111-8111-111111111111'
+        line = {'type': 'paragraph', 'content': [{'type': 'text', 'text': 'aqui'}]}
+        code = {'type': 'text', 'text': 'a\n\tb'}
+
+        def column(*blocks, **attrs):
+            return {'type': 'workspaceColumn', 'content': list(blocks) or [line]} | ({'attrs': attrs} if attrs else {})
+
+        def columns(*inside):
+            return {'type': 'workspaceColumns', 'content': list(inside)}
+
+        def one(kind, content=None, **attrs):
+            return {'type': kind} | ({'content': content} if content is not None else {}) | ({'attrs': attrs} if attrs else {})
+        accepted = [one('heading', level=4), one('workspaceCallout', [line, line], emoji='💡', color='gray_background'), one('workspaceCallout', [line]),
+                    one('codeBlock', [code], language='c++'), one('codeBlock'), one('codeBlock', language=None), one('workspaceToc'),
+                    one('workspaceImage', attachmentId=file_id, width=50), one('workspaceImage', line['content'], attachmentId=file_id),
+                    one('workspaceBookmark', url='https://exemplo.test/a?b=1', title='Exemplo'), columns(column(width=30), column(one('workspaceToc'), width=70)),
+                    columns(*[column()] * 5)]
+        for block in accepted:
+            with self.subTest(block=block):
+                value = {'type': 'doc', 'content': [block]}
+                self.assertIs(document(value), value)
+        refused = [one('heading', level=5), one('workspaceCallout'), one('workspaceCallout', [one('horizontalRule')]), one('workspaceCallout', [line], emoji=''),
+                   one('workspaceCallout', [line], emoji='a\nb'), one('codeBlock', [code | {'marks': [{'type': 'bold'}]}]), one('codeBlock', [{'type': 'hardBreak'}]),
+                   one('codeBlock', language='<script>'), one('codeBlock', color='red'), one('workspaceToc', [line]), one('workspaceImage'), one('workspaceImage', attachmentId='x'),
+                   one('workspaceImage', attachmentId=file_id, width=5), one('workspaceImage', attachmentId=file_id, src='https://exemplo.test/a.png'),
+                   one('workspaceBookmark'), one('workspaceBookmark', url='javascript:alert(1)'), one('workspaceBookmark', url='https://a.test', title=['x']),
+                   columns(column()), columns(*[column()] * 6), columns(column(columns(column(), column())), column()), columns(line, line), column(),
+                   one('blockquote', [columns(column(), column())]), columns(column(width=101), column())]
+        for block in refused:
+            with self.subTest(block=block), self.assertRaises(BrokerError):
+                document({'type': 'doc', 'content': [block]})
+        self.assertEqual(plain_text({'type': 'doc', 'content': [accepted[1], accepted[3], one('workspaceToc'), *accepted[7:11]]}),
+                         '💡 aqui\naqui\na\n\tb\n[Imagem]\n[Imagem: aqui]\nExemplo (https://exemplo.test/a?b=1)\naqui\n')
+        self.assertEqual(plain_text(one('doc', [accepted[9], one('workspaceBookmark', url='https://a.test/chave')]), addresses=False), 'Exemplo\n[Marcador de site]')
+
     def test_the_address_of_a_link_can_be_read(self):
         def text(value, href=None, *others):
             return {'type': 'text', 'text': value} | ({'marks': [{'type': 'link', 'attrs': {'href': href}}, *others]} if href else {})

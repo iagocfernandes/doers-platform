@@ -52,6 +52,7 @@ async function fixture(width,{role='owner',profileDelay=0,control=false,touch=fa
   else if(path.endsWith('/runtime'))result={profile_id:u.searchParams.get('profile_id')||'default',connections:[]};
   else if(path.endsWith('/provider/models'))result={profile_id:'default',models:[]};
   else if(path.endsWith('/provider'))result={enabled:false,profile_id:'default'};
+  else if(/\/workspace-(pages|databases)$/.test(path))result={items:[],databases:[],views:[]};
   else throw Error('Unhandled fixture '+path);
   await r.fulfill({contentType:'application/json',body:JSON.stringify(result)});
  });
@@ -151,18 +152,18 @@ try{
   }
   await open('work');const popup=page.locator('.or-overlay:not([hidden])'),tasks=popup.locator('[data-office-resource=work]');await tasks.locator('.wk-title').waitFor();
   assert.equal(await page.locator('#page-content').evaluate(el=>el.inert),true);assert.match(page.url(),/#office$/);
-  await tasks.locator('.wk-heading [data-action=new]').click();await tasks.locator('[name=title]').fill('Rascunho preservado');await tasks.locator('.tiptap').fill('Conteúdo sem perder o editor');
+  await tasks.locator('[data-action=new]').first().click();await tasks.locator('[name=title]').fill('Rascunho preservado');await tasks.locator('.tiptap').fill('Conteúdo sem perder o editor');
   await popup.locator('[data-or=close]').click();assert.equal(await popup.count(),0);assert.equal(await page.locator('body').evaluate(el=>el.classList.contains('work-dialog-open')),false);
   assert.equal(await page.locator('#page-content').evaluate(el=>el.inert),false);assert.equal(await page.evaluate(()=>document.activeElement.dataset.resource),'work');
   await open('processes');await popup.locator('[data-process=brief]').click();await popup.locator('.live-readable table').waitFor();assert.match(await popup.locator('.live-readable').innerText(),/Revisar/);
   await popup.locator('[data-or=close]').click();await open('work');assert.equal(await tasks.locator('[name=title]').inputValue(),'Rascunho preservado');assert.match(await tasks.locator('.tiptap').innerText(),/Conteúdo sem perder/);
   await page.screenshot({path:`${out}/task-window-${width}.png`});
-  await popup.locator('[data-or=expand]').click();await page.waitForURL(/#work$/);await page.locator('#page-content [name=title]').waitFor();assert.equal(await page.locator('[name=title]').inputValue(),'Rascunho preservado');assert.match(await page.locator('.tiptap').innerText(),/Conteúdo sem perder/);assert.equal(await page.locator('.or-overlay').count(),0);
+  await popup.locator('[data-or=expand]').click();await page.waitForURL(/#work\/tasks$/);await page.locator('#page-content [name=title]').waitFor();assert.equal(await page.locator('[name=title]').inputValue(),'Rascunho preservado');assert.match(await page.locator('.tiptap').innerText(),/Conteúdo sem perder/);assert.equal(await page.locator('.or-overlay').count(),0);
   await page.keyboard.press('Escape');assert.equal(await page.locator('.wk-dialog').count(),0);assert.equal(await page.locator('.wk-title').count(),1);
   await page.evaluate(()=>location.hash='office');await page.locator('.ol-resource-shortcuts').waitFor();await open('processes');await popup.locator('.live-readable table').waitFor();await page.screenshot({path:`${out}/process-window-${width}.png`});await popup.locator('[data-or=expand]').click();await page.waitForURL(/#processes$/);await page.locator('.live-readable table').waitFor();assert.match(await page.locator('.live-process-header h3').innerText(),/Preparar briefing/);
   assert.equal(writes.length,0,'opening/closing/expanding must not write');assert.deepEqual(errors,[]);const resourceRequests=requests.filter(x=>/\/(work|processes|routines)(\/|$)/.test(x.path));assert(resourceRequests.every(x=>x.organization===org),'all resource reads keep organization scope');
   await page.close();console.log('PASS Office resources '+width+': close/reopen, rich draft, expand retained editor, process details, scoped reads, no writes');
  }
- {const {page,errors}=await fixture(1024,{profileDelay:450});await page.locator('.ol-resource-shortcuts [data-resource=work]').click();await page.locator('.or-overlay:not([hidden]) [data-or=expand]').click();await page.waitForURL(/#work$/);await page.locator('.wk-title').waitFor();assert.deepEqual(errors,[]);await page.close();console.log('PASS expand while profiles load');}
- {const {page,errors}=await fixture(1024,{role:'viewer'});assert(await page.locator('.ol-zone[data-resource=computer]').isHidden());await page.locator('.ol-resource-shortcuts [data-resource=work]').click();await page.locator('.wk-title').waitFor();assert.equal(await page.locator('.wk-heading [data-action=new]').count(),0);await page.keyboard.press('Escape');assert.equal(await page.locator('.or-overlay:not([hidden])').count(),0);assert.deepEqual(errors,[]);await page.close();console.log('PASS viewer and Escape');}
+ {const {page,errors}=await fixture(1024,{profileDelay:450});await page.locator('.ol-resource-shortcuts [data-resource=work]').click();await page.locator('.or-overlay:not([hidden]) [data-or=expand]').click();await page.waitForURL(/#work\/tasks$/);await page.locator('.wk-title').waitFor();assert.deepEqual(errors,[]);await page.close();console.log('PASS expand while profiles load');}
+ {const {page,errors}=await fixture(1024,{role:'viewer'});assert(await page.locator('.ol-zone[data-resource=computer]').isHidden());await page.locator('.ol-resource-shortcuts [data-resource=work]').click();await page.locator('.wk-title').waitFor();assert.equal(await page.locator('[data-action=new]').first().count(),0);await page.keyboard.press('Escape');assert.equal(await page.locator('.or-overlay:not([hidden])').count(),0);assert.deepEqual(errors,[]);await page.close();console.log('PASS viewer and Escape');}
 }finally{await browser.close();}

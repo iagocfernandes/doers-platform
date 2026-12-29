@@ -60,9 +60,11 @@ try {
     await page.locator('#login-email').fill('operator@example.test');
     await page.locator('#login-password').fill('Fixture-Only-123');
     await page.locator('#login-form button[type=submit]').click();
-    const root = workspace.getByRole('link', {name: 'Operações', exact: true});
-    if (await root.count()) await root.click();
-    else await workspace.getByRole('button', {name: 'Operações', exact: true}).first().click();
+    await workspace.locator('.tiptap').waitFor();
+    await page.keyboard.press('ControlOrMeta+k');
+    await workspace.getByRole('option', {name: /Operações/}).first().waitFor();
+    await page.keyboard.type('Operações');
+    await page.keyboard.press('Enter');
     await editor.getByText('Tabela', {exact: true}).waitFor();
     // The page has the only top bar. Beside it the sidebar stays; on a phone it waits to be called.
     await topbar.waitFor({state: 'hidden'});
@@ -78,11 +80,10 @@ try {
     await workspace.getByText('Procedimentos da equipe.', {exact: true}).waitFor();
     await workspace.getByRole('columnheader').first().waitFor();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
-    const share = workspace.getByLabel('Compartilhar link da página');
+    const share = workspace.getByRole('button', {name: 'Compartilhar', exact: true});
     await share.click();
-    const url = workspace.getByRole('textbox', {name: 'Endereço da página'});
-    assert.equal(await url.inputValue(), page.url());
-    await url.press('Escape');
+    await workspace.getByRole('button', {name: 'Copiar link', exact: true}).waitFor();
+    await page.keyboard.press('Escape');
     assert(await focused(share));
     assert.equal(await open.getAttribute('aria-expanded'), 'false');
     await Promise.all([sidebar, topbar, doers].map(loc => loc.waitFor({state: 'hidden'})));
@@ -112,21 +113,6 @@ try {
       await page.keyboard.press('Escape');
       await doers.waitFor({state: 'hidden'});
       assert(await focused(globalMenu));
-    }
-    if (width === 1440) {
-      await sidebar.getByText('Bases de dados', {exact: true}).hover();
-      await sidebar.getByRole('button', {name: 'Nova página a partir de uma base', exact: true}).click();
-      const form = workspace.getByRole('dialog', {name: 'Nova página', exact: true});
-      await form.getByLabel('Conteúdo inicial').selectOption({label: 'Tabela'});
-      assert.equal(await form.getByLabel('Título', {exact: true}).inputValue(), 'Processos');
-      await form.getByLabel('Título', {exact: true}).fill('Rotinas de operações');
-      await form.getByRole('button', {name: 'Criar página'}).click();
-      await workspace.getByRole('heading', {name: 'Rotinas de operações'}).waitFor();
-      await open.waitFor();
-      await workspace.getByText('Procedimentos da equipe.', {exact: true}).waitFor();
-      await page.reload();
-      await workspace.getByRole('columnheader').first().waitFor();
-      await open.waitFor();
     }
     assert.deepEqual(errors, []);
     await page.close();

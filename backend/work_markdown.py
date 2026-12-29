@@ -1,16 +1,24 @@
 """Text with the usual marks, as an agent writes it, turned into the blocks of a page.
 
 Every step reads the text a fixed number of times: this runs inside the panel, and a long line must not hold it.
-What is not a mark stays as written, so nothing the agent wrote disappears; only the language of a code block does.
+What is not a mark stays as written, so nothing the agent wrote disappears.
 """
 import re
 
+from backend.work_document import LANGUAGE, safe_link
+
 MAX_LISTS = 4  # Deeper lists would pass the depth a page accepts.
 MAX_CELLS = 20
-FENCE = re.compile(r' *(`{3,}|~{3,}) *[\w+#.-]*$')
+FENCE = re.compile(r' *(`{3,}|~{3,}) *([\w+#.-]*)$')
 HEADING = re.compile(r' {0,3}(#{1,6}) +(\S.*)$')
 QUOTE = re.compile(r' {0,3}> ?(.*)$')
 ITEM = re.compile(r' *([-*+]|\d{1,4}[.)]) +(\S.*)$')
+# A quote that is a notice: as GitHub writes them, or one that starts with an emoji.
+NOTICE = re.compile(r'\[!(note|tip|important|warning|caution)\] *(.*)$', re.I)
+NOTICES = {'note': ('💡', 'gray_background'), 'tip': ('✅', 'green_background'), 'important': ('📌', 'blue_background'),
+           'warning': ('⚠️', 'yellow_background'), 'caution': ('🚨', 'red_background')}
+EMOJI = re.compile('([\U0001F300-\U0001FAFF\u2600-\u27BF\u2B50\u2B55\u2139][\uFE0F\u200D\U0001F300-\U0001FAFF\u2600-\u27BF]{0,7}) *(.*)$')
+TOC = re.compile(r' {0,3}\[{1,2}(?:toc|sum[áa]rio)\]{1,2} *$', re.I)
 CHECK = re.compile(r'\[([ xX])\] +(\S.*)$')
 DASHES = re.compile(r':?-+:?')
 # Only the short address, the one the cards of this panel have: a complete one may be of another place.
@@ -21,8 +29,24 @@ TOKEN = re.compile(r'\\(?P<plain>[\\`*_~\[\]()#|>+.!-])|(?P<ticks>`{2,3})(?P<inn
 MARKS = {'***': ('bold', 'italic'), '**': ('bold',), '*': ('italic',), '_': ('italic',), '~~': ('strike',)}
 
 
+def mark_of(kind):
+    return {'type': kind} if isinstance(kind, str) else {'type': kind[0], 'attrs': {'href': kind[1]}}
+
+
+def without_links(node):
+    """The same blocks with each address written beside its words: a page has room for more text than links."""
+    found = {**node, **({'content': [without_links(child) for child in node['content']]} if 'content' in node else {})}
+    link = next((mark for mark in node.get('marks', ()) if mark['type'] == 'link'), None)
+    if link:
+        href, marks = link['attrs']['href'], [mark for mark in node['marks'] if mark is not link]
+        found['text'] = node['text'] if node['text'] == href else f"{node['text']} ({href})"
+        found.pop('marks')
+        found |= {'marks': marks} if marks else {}
+    return found
+
+
 def inline(value):
-    """Text nodes of one line. A page has no mark for links, so the address stays readable beside its words."""
+    """Text nodes of one line. An address that a page does not accept as a link stays readable beside its words."""
     pieces, marks, position = [], [], 0  # (text, own marks), and (piece, mark, may open, may close)
     while match := TOKEN.search(value, position):
         if match.start() > position:
@@ -33,11 +57,14 @@ def inline(value):
         elif code := match['code'] or match['inner']:
             pieces.append((code, ('code',)))
         elif match['url'] is not None:
-            pieces.append((match['label'] if match['label'] == match['url'] else f"{match['label']} ({match['url']})", ()))
+            if safe_link(match['url']):
+                pieces.append((match['label'], (('link', match['url']),)))
+            else:
+                pieces.append((match['label'] if match['label'] == match['url'] else f"{match['label']} ({match['url']})", ()))
         elif match['address'] is not None:
             address = match['address'].rstrip('*_~.,;:!?)"\'')
             position = match.start() + len(address)
-            pieces.append((address, ()))
+            pieces.append((address, (('link', address),) if safe_link(address) else ()))
         else:
             before, after = value[match.start() - 1:match.start()], value[position:position + 1]
             if match['mark'] in MARKS:
@@ -67,7 +94,7 @@ def inline(value):
                 found[-1][0].append(text)
             else:
                 found.append(([text], kinds))
-    return [{'type': 'text', 'text': ''.join(texts)} | ({'marks': [{'type': kind} for kind in kinds]} if kinds else {}) for texts, kinds in found]
+    return [{'type': 'text', 'text': ''.join(texts)} | ({'marks': [mark_of(kind) for kind in kinds]} if kinds else {}) for texts, kinds in found]
 
 
 def paragraph(lines, kind='paragraph', **attrs):
@@ -107,7 +134,7 @@ def is_rule(line):
 
 def starts_block(lines, index):
     line = lines[index]
-    return is_rule(line) or any(shape.match(line) for shape in (FENCE, HEADING, QUOTE, ITEM, PAGE)) or starts_table(lines, index)
+    return is_rule(line) or any(shape.match(line) for shape in (FENCE, HEADING, QUOTE, ITEM, PAGE, TOC)) or starts_table(lines, index)
 
 
 def indent(line):
@@ -154,7 +181,21 @@ def heading(found):
     words = found[2].rstrip()
     bare = words.rstrip('#')  # Closing signs come after a space: "C#" is a name.
     words = bare.rstrip() if bare.endswith(' ') else words
-    return paragraph([words], 'heading', level=min(len(found[1]), 3))
+    return paragraph([words], 'heading', level=min(len(found[1]), 4))
+
+
+def notice(lines, level):
+    """A highlighted note, when that is what a quote is."""
+    if found := NOTICE.match(lines[0].strip()):
+        (emoji, color), first = NOTICES[found[1].lower()], found[2]
+    elif found := EMOJI.match(lines[0].strip()):
+        emoji, color, first = found[1], 'gray_background', found[2]
+    else:
+        return None
+    inside = blocks([first, *lines[1:]], level + 1)
+    # Its first line is its words.
+    inside = inside if inside and inside[0]['type'] == 'paragraph' else [{'type': 'paragraph'}, *inside]
+    return {'type': 'workspaceCallout', 'attrs': {'emoji': emoji, 'color': color}, 'content': inside}
 
 
 def blocks(lines, level=1):
@@ -169,9 +210,13 @@ def blocks(lines, level=1):
             index = written[index]
         elif fence := FENCE.match(line):
             close = until(index + 1, lambda n: lines[n].strip().startswith(fence[1]) and not lines[n].strip().strip(fence[1][0]))
-            code = [[{'type': 'text', 'text': row, 'marks': [{'type': 'code'}]}] if row else [] for row in lines[index + 1:close]]
-            found += [paragraph(code)] if code else []
+            code, language = '\n'.join(lines[index + 1:close]), fence[2].lower()
+            found.append({'type': 'codeBlock'} | ({'attrs': {'language': language}} if LANGUAGE.fullmatch(language) else {})
+                         | ({'content': [{'type': 'text', 'text': code}]} if code else {}))
             index = close + 1
+        elif TOC.match(line):
+            found.append({'type': 'workspaceToc'})
+            index += 1
         elif page := PAGE.match(line):
             found.append({'type': 'workspacePageLink', 'attrs': {'pageId': page[1] or page[2]}})
             index += 1
@@ -188,8 +233,9 @@ def blocks(lines, level=1):
         elif QUOTE.match(line):
             close = until(index, lambda n: not QUOTE.match(lines[n]))
             inside = [QUOTE.match(row)[1] for row in lines[index:close]]
-            inside = blocks(inside, level + 1) if level < MAX_LISTS else [paragraph(inside)]
-            found += [{'type': 'blockquote', 'content': inside}] if inside else []
+            note = notice(inside, level) if level < MAX_LISTS else None
+            inside = [] if note else blocks(inside, level + 1) if level < MAX_LISTS else [paragraph(inside)]
+            found += [note] if note else [{'type': 'blockquote', 'content': inside}] if inside else []
             index = close
         elif ITEM.match(line):
             block, index = items(lines, written, index, level)

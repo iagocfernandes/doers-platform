@@ -64,7 +64,8 @@ export function matchesViewRule(task, rule, humanId, quickMatch) {
   return rule.operator === 'not_equals' ? actual !== expected : actual === expected;
 }
 
-export function sortViewTasks(tasks, order, humanId) {
+/** `arranged` ones keep the order they come in where no rule decides. */
+export function sortViewTasks(tasks, order, humanId, arranged = false) {
   if (!order.length) return tasks;
   const fieldValue = (task, field) => {
     if (field === 'assignee_user_id') return humanId(task);
@@ -80,6 +81,6 @@ export function sortViewTasks(tasks, order, humanId) {
         : comparable(av).localeCompare(comparable(bv), 'pt-BR', {sensitivity: 'accent'});
       if (compare) return direction === 'desc' ? -compare : compare;
     }
-    return String(a.id).localeCompare(String(b.id));
+    return arranged ? 0 : String(a.id).localeCompare(String(b.id));
   });
 }

@@ -32,14 +32,14 @@ export function createWorkBeside(host,{ask,cards,scope,renderText,canEdit=()=>fa
     loadEditor:async()=>{await known;return work.loadEditor?work.loadEditor():import('./vendor/task-page-editor.js');},
     listViews:()=>list('views').map(({id,name,layout})=>({id,name,layout})),properties:()=>list('property_definitions'),projects:()=>list('projects'),
     projectName:id=>list('projects').find(project=>project.id===id)?.name,assigneeName:row=>cards.personName(row),
-    onNavigate:id=>{if(id)follow('page',id);else if(item?.kind==='page')close(true);},onOpenDatabase:id=>follow('database',id),onOpenTask:id=>open(refOf('task',id),null,{deeper:true}),
+    onNavigate:({kind,id})=>{if(id&&kind!=='tasks')follow(kind,id);else if(item?.kind==='page')close(true);},onOpenTask:id=>open(refOf('task',id),null,{deeper:true}),
     onChanged:()=>cards.sync({now:true})});
    return pages;
   });
  }
  /** The page itself went to another one: the panel follows, and "Voltar" returns. */
  function follow(kind,id){if(!item||item.kind===kind&&item.id===id)return;trail.push(item);item={kind,id};sync();cards.sync();}
- function rest(){if(pages){pages.setVisible(false);pages.openPage(null);}}
+ function rest(){if(pages){pages.setVisible(false);pages.show({kind:'home'});}}
 
  function close(restoreFocus=false){
   if(!item)return;
@@ -72,7 +72,7 @@ export function createWorkBeside(host,{ask,cards,scope,renderText,canEdit=()=>fa
    const view=await mounted();if(dead||mine!==ticket||!view||!pane)return;
    const body=pane.querySelector('.wb-body');if(pagesHost.parentElement!==body)body.replaceChildren(pagesHost);
    drawn.delete(body);view.setVisible(true);
-   if(kind==='page')view.openPage(id);else view.openDatabase(id);
+   view.show({kind,id});
   }catch{if(mine!==ticket||!pane)return;stuck=true;put('.wb-body','<p class="oa-file-notice" role="alert">Não deu para abrir agora. Feche e tente de novo.</p>');}
  }
 
@@ -154,7 +154,7 @@ export function createWorkBeside(host,{ask,cards,scope,renderText,canEdit=()=>fa
    if(task&&card?.revision>seen&&!busy&&!closing){seen=card.revision;void load();}
   }else{
    pane.querySelector('.wb-foot').hidden=true;
-   if(off){barred=true;rest();put('.wb-body',`<p class="oa-file-notice" role="status">${off==='missing'?'Este item não está mais disponível.':'Este item é restrito. Peça acesso a quem enviou.'}</p>`);}
+   if(off){barred=true;rest();put('.wb-body',`<p class="oa-file-notice" role="status">${off==='missing'?'Este item não está mais disponível.':off==='trashed'?'Este item está na lixeira. Quem edita pode restaurá-lo no Work.':'Este item é restrito. Peça acesso a quem enviou.'}</p>`);}
    else if(barred){barred=false;put('.wb-body','');void show(ticket);}
    else if(!stuck&&pagesHost?.parentElement!==pane.querySelector('.wb-body'))put('.wb-body','<p class="oa-file-notice" role="status">Abrindo…</p>');
   }

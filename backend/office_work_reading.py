@@ -64,9 +64,10 @@ class OfficeWorkReading:
             if not isinstance(error, BrokerError) or error.code != 'not_found':
                 print(f'office_work_reading: {kind} não lido, {type(error).__name__}', file=sys.stderr, flush=True)
                 return {'tipo': name, 'aviso': 'Não foi possível ler este item agora.'}
-            closed = self.office.work_cards.exists(context, kind, item_id)
+            why = self.office.workspace_library.missing(context, kind, item_id)
             return {'tipo': name, 'aviso':
-                    'Não existe mais.' if not closed else
+                    'Não existe mais.' if why == 'missing' else
+                    'Está na lixeira do Work. Quem pode editar o item pode restaurar pelo painel.' if why == 'trashed' else
                     'Item restrito: em um canal não pode ser lido. Peça para enviar em uma conversa direta.' if context[2] == EVERYONE else
                     'Item restrito: quem enviou não tem acesso.'}
 

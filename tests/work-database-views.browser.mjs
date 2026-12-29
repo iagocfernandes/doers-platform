@@ -28,7 +28,7 @@ try {
   page.setDefaultTimeout(7000);
 
   await page.route('**/fixture.html', route => route.fulfill({contentType: 'text/html', body: `
-    <!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+    <!doctype html><html lang="pt-BR" data-color-scheme="dark"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
     <style>body{margin:0;font-family:Arial,sans-serif}</style>
     <link rel="stylesheet" href="/dist/work-ui.css"><link rel="stylesheet" href="/dist/work-board-calendar-appearance.css">
     <link rel="stylesheet" href="/dist/work-page-appearance.css"><link rel="stylesheet" href="/dist/work-date-picker.css">
@@ -191,6 +191,7 @@ try {
   await button('Fechar', dialog()).click();
 
   await page.emulateMedia({colorScheme: 'light'});
+  await page.evaluate(() => {document.documentElement.dataset.colorScheme = 'light';});
   assert.equal(await q('.wk').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(255, 255, 255)');
   await tab('Tabela').click();
   await capture('tabela-claro');

@@ -104,6 +104,8 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
                 (request.method == 'PATCH' and re.fullmatch(
                     r'/api/agents/[^/]+/work/workspace-databases/[^/]+(?:/(?:records|views)/[^/]+)?', request.url.path)))
             mutable = mutable or workspace_database_write
+            mutable = mutable or (request.method == 'POST' and re.fullmatch(
+                r'/api/agents/[^/]+/work/workspace/(?:home|favorites|order|trash|restore|duplicate|access)', request.url.path) is not None)
             mutable = mutable or (request.method == 'PATCH' and re.fullmatch(r'/api/organizations/[0-9a-f-]{36}(?:/whatsapp-onboarding|/people/[0-9a-f-]{36})?', request.url.path) is not None)
             mutable = mutable or (request.method == 'POST' and re.fullmatch(
                 r'/api/(?:organizations/[0-9a-f-]{36}/invites(?:/[0-9a-f-]{36}/cancel)?|invites/(?:preview|accept))', request.url.path) is not None)
@@ -648,6 +650,36 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         return media_stream('office_workspace_file_download', user, org_id, scoped_id, canonical_id(file_id),
                             page_id=canonical_id(page_id), inline=inline)
 
+    # What surrounds pages and bases: home, favorites, order, trash, copies, who sees each one and the search.
+    def workspace_library_write(path, action):
+        async def write(agent_id: str, request: Request, organization_id: Optional[str] = None):
+            return await work_write('office_work_workspace_library_' + action, agent_id, request, organization_id, scope=workspace_scope)
+        app.add_api_route('/api/agents/{agent_id}/work/workspace/' + path, write, methods=['POST'], name='workspace_' + action)
+
+    for path, action in (('home', 'home'), ('favorites', 'favorite'), ('order', 'arrange'), ('trash', 'trash'), ('restore', 'restore'),
+                         ('duplicate', 'duplicate'), ('access', 'share')):
+        workspace_library_write(path, action)
+
+    def workspace_library_read(agent_id, request, organization_id, action, **options):
+        user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
+        role = member_role(user, token, org_id)
+        if action == 'audience':
+            options['owner'] = role == 'owner'
+        data = office_invoke('office_work_workspace_library_' + action, user, org_id, scoped_id, **options)
+        return workspace_scope(data, role, org_id, scoped_id)
+
+    @app.get('/api/agents/{agent_id}/work/workspace/trash')
+    def workspace_trash(agent_id: str, request: Request, organization_id: Optional[str] = None):
+        return workspace_library_read(agent_id, request, organization_id, 'trash_list')
+
+    @app.get('/api/agents/{agent_id}/work/workspace/search')
+    def workspace_search(agent_id: str, request: Request, organization_id: Optional[str] = None, q: str = Query(default='', max_length=160)):
+        return workspace_library_read(agent_id, request, organization_id, 'search', q=q)
+
+    @app.get('/api/agents/{agent_id}/work/workspace/access/{kind}/{item_id}')
+    def workspace_audience(agent_id: str, kind: str, item_id: str, request: Request, organization_id: Optional[str] = None):
+        return workspace_library_read(agent_id, request, organization_id, 'audience', kind=kind, item_id=canonical_id(item_id))
+
     @app.get('/api/agents/{agent_id}/work/workspace-databases')
     def workspace_databases(agent_id: str, request: Request, organization_id: Optional[str] = None):
         user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
@@ -665,10 +697,11 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
 
     @app.get('/api/agents/{agent_id}/work/workspace-databases/{database_id}/records')
     def workspace_database_records(agent_id: str, database_id: str, request: Request, organization_id: Optional[str] = None,
-                                   limit: int = Query(default=50, ge=1, le=100), offset: int = Query(default=0, ge=0, le=WORK_MAX_OFFSET)):
+                                   limit: int = Query(default=50, ge=1, le=100), offset: int = Query(default=0, ge=0, le=WORK_MAX_OFFSET),
+                                   view_id: Optional[str] = None):
         user, token, org_id, scoped_id = agent_context(request, organization_id, agent_id)
         data = office_invoke('office_work_workspace_databases_record_list', user, org_id, scoped_id,
-                            database_id=canonical_id(database_id), limit=limit, offset=offset)
+                            database_id=canonical_id(database_id), limit=limit, offset=offset, **({'view_id': canonical_id(view_id)} if view_id else {}))
         return workspace_scope(data, member_role(user, token, org_id), org_id, scoped_id)
 
     @app.post('/api/agents/{agent_id}/work/workspace-databases/{database_id}/records')
@@ -737,8 +770,11 @@ def create_app(reader=None, settings=None, gateway=None, bindings=None, operatio
         except (ValueError, TypeError, RecursionError):
             raise failure(400, 'invalid_change', 'Confira os dados do trabalho.') from None
         await run_in_threadpool(gateway.require_operator, user, token, org_id)
-        if 'access' in body and operation in ('office_work_workspace_pages_create',
-                'office_work_workspace_databases_create', 'office_work_workspace_databases_record_create'):
+        sharing = operation == 'office_work_workspace_library_share'
+        if sharing:
+            kwargs['owner'] = await run_in_threadpool(member_role, user, token, org_id) == 'owner'
+        if body.get('access') is not None and (sharing or operation in ('office_work_workspace_pages_create',
+                'office_work_workspace_databases_create', 'office_work_workspace_databases_record_create')):
             access = WorkspaceAccess.parse(body['access'])
             members = await run_in_threadpool(gateway.work_members, user, token, org_id)
             roles = {member['id']: member['role'] for member in members}

@@ -39,10 +39,11 @@ try{for(const width of [1470,390])for(const reader of [false,true]){
   }else if(path.endsWith('/attachments/'+aid+'/content')){
    assert.equal(url.searchParams.get('organization_id'),org);assert.equal(url.searchParams.get('inline'),'true');assert.equal(request.headers().authorization,'Bearer fixture-token');downloads.push(path);await route.fulfill({contentType:'application/pdf',body:bytes});return;
   }else if(path.endsWith('/provider'))result={enabled:false};
+  else if(/\/workspace-(pages|databases)$/.test(path))result={items:[],databases:[],views:[]};
   else throw Error('Unhandled fixture request '+path);
   await route.fulfill({contentType:'application/json',body:JSON.stringify(result)});
  });
- await page.goto((process.env.DOERS_FIXTURE_BASE_URL||'http://127.0.0.1:8879')+'/dist/index.html#work');
+ await page.goto((process.env.DOERS_FIXTURE_BASE_URL||'http://127.0.0.1:8879')+'/dist/index.html#work/tasks');
  await page.locator(`[data-open="${wid}"]`).first().click();const delivery=page.locator('.wk-page-content .wk-deliveries'),discussion=page.locator('.wk-task-comments');await delivery.getByText('apresentacao.pdf',{exact:true}).waitFor();
  assert.equal(await delivery.evaluate(el=>Boolean(el.closest('.wk-page-content'))),true,'delivery belongs to the page content');assert.equal(await discussion.evaluate(el=>Boolean(el.compareDocumentPosition(document.querySelector('.wk-page-content'))&Node.DOCUMENT_POSITION_FOLLOWING)),true,'comments precede the page content');
  await page.evaluate(()=>{const parent=document.querySelector('.wk-overlay').parentElement;parent.style.transform='translateZ(0)';parent.style.overflow='hidden';});

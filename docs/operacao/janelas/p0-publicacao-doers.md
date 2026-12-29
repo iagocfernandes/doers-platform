@@ -758,3 +758,15 @@ Ensaio P0 no commit exato: [52552502983](https://github.com/iagocfernandes/doers
 **Teste do titular:** aprovado.
 
 **Ainda não comprovado nesta release:** duas pessoas reais com acessos diferentes no mesmo canal; celular físico, Safari e leitor de tela.
+
+## Trigésima segunda publicação, 29/12/2026
+
+Release `5ac1455d8871df3432e47c572029f183de450552`, entre 16:46:46 e 16:47:56 UTC (13:47 em Brasília), no painel de teste da Doers. Substitui `3bb178a`. Dá às páginas do Work a [aparência da etapa 1A](../../specs/guia-de-interface.md) (PR #186) e passa a [ler links, sublinhado e cores](../../specs/formatos-de-pagina.md), sem ainda criá-los (PR #188). Nenhuma migration no Supabase.
+
+Ensaio P0 no commit exato: [52566206257](https://github.com/iagocfernandes/doers-platform/actions/runs/52566206257), aprovado.
+
+**A troca:** concluída, sem volta automática. Dos contêineres do servidor, só o do painel de teste mudou. Conversas e modelos iguais; os três serviços ativos com o código do commit. Os 148 arquivos conferidos da tela têm o mesmo SHA-256 do commit.
+
+**Volta:** enquanto a tela não criar os formatos novos, voltar para antes desta release é seguro. Depois da publicação dos gestos (PR #189), uma versão anterior a esta recusa salvar as páginas que os usarem.
+
+**Ainda não comprovado nesta release:** o uso pelo titular na própria conta; celular físico, Safari e leitor de tela.

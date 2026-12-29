@@ -117,7 +117,7 @@ class WorkPagesTests(OfficeWorkTests):
             {'type': 'doc', 'content': [{'type': 'image', 'attrs': {'src': 'javascript:alert(1)'}}]},
             {'type': 'doc', 'content': [{'type': 'paragraph', 'attrs': {'style': 'x'}}]},
             {'type': 'doc', 'content': [{'type': 'paragraph', 'content': [{'type': 'text', 'text': 'x', 'marks': [{'type': 'link', 'attrs': {'href': 'javascript:x'}}]}]}]},
-            {'type': 'doc', 'content': [{'type': 'heading', 'attrs': {'level': 4}}]},
+            {'type': 'doc', 'content': [{'type': 'heading', 'attrs': {'level': 5}}]},
             {'type': 'doc', 'content': [{'type': 'paragraph', 'content': [{'type': 'text', 'text': 'x' * 33000}]}]},
         ]:
             with self.subTest(doc=str(doc)[:100]):

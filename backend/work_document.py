@@ -7,21 +7,29 @@ from uuid import UUID, uuid4, uuid5
 from backend.operations import BrokerError
 
 BLOCKS = {'paragraph', 'heading', 'bulletList', 'orderedList', 'taskList',
-          'table', 'blockquote', 'horizontalRule', 'fileAttachment', 'linkedWorkView', 'workspacePageLink', 'workspaceToggle', 'workspaceViewTabs'}
+          'table', 'blockquote', 'horizontalRule', 'fileAttachment', 'linkedWorkView', 'workspacePageLink', 'workspaceToggle', 'workspaceViewTabs',
+          'workspaceCallout', 'codeBlock', 'workspaceImage', 'workspaceBookmark', 'workspaceToc'}
 INLINE = {'text', 'hardBreak'}
+MAX_COLUMNS = 5
 CHILDREN = {
-    'workspaceToggle': BLOCKS, 'workspaceViewTabs': {'linkedWorkView'},
-    'doc': BLOCKS, 'blockquote': BLOCKS, 'listItem': BLOCKS, 'taskItem': BLOCKS,
+    'workspaceToggle': BLOCKS, 'workspaceViewTabs': {'linkedWorkView'}, 'workspaceCallout': BLOCKS,
+    # Columns split the page, never another block: they never nest.
+    'doc': BLOCKS | {'workspaceColumns'}, 'workspaceColumns': {'workspaceColumn'}, 'workspaceColumn': BLOCKS,
+    'codeBlock': {'text'}, 'workspaceImage': INLINE, 'blockquote': BLOCKS, 'listItem': BLOCKS, 'taskItem': BLOCKS,
     'tableCell': BLOCKS, 'tableHeader': BLOCKS, 'paragraph': INLINE, 'heading': INLINE,
     'bulletList': {'listItem'}, 'orderedList': {'listItem'}, 'taskList': {'taskItem'},
     'table': {'tableRow'}, 'tableRow': {'tableCell', 'tableHeader'},
 }
 EDITABLE = (set(CHILDREN) | BLOCKS) - {'doc', 'text', 'hardBreak'}
+# Blocks that are only their words.
+WORDS = {'paragraph', 'heading', 'codeBlock', 'workspaceImage'}
 MARKS = {'bold', 'italic', 'strike', 'code', 'underline', 'link', 'textColor'}
 HUES = ('gray', 'brown', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'red')
 COLORS = {*HUES, *(hue + '_background' for hue in HUES)}
-COLORED = {'paragraph', 'heading', 'blockquote', 'listItem', 'taskItem', 'workspaceToggle'}
+COLORED = {'paragraph', 'heading', 'blockquote', 'listItem', 'taskItem', 'workspaceToggle', 'workspaceCallout'}
 MAX_LINK = 2000
+LANGUAGE = re.compile(r'[a-z0-9][a-z0-9+#.-]{0,29}')
+WEB = re.compile(r'https?://[^\s<>"\\]+')
 # The web, an e-mail or a page of this panel. Nothing else: an address here becomes a link somebody clicks.
 LINK = re.compile(r'(?:https?://[^\s<>"\\]+|mailto:[^\s<>"\\]+@[^\s<>"\\]+'
                   r'|#work/(?:pages|tasks|databases)/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?)')
@@ -29,6 +37,10 @@ LINK = re.compile(r'(?:https?://[^\s<>"\\]+|mailto:[^\s<>"\\]+@[^\s<>"\\]+'
 
 def safe_link(value):
     return isinstance(value, str) and len(value) <= MAX_LINK and LINK.fullmatch(value) is not None
+
+
+def valid_emoji(value):
+    return isinstance(value, str) and 1 <= len(value) <= 16 and all(char.isprintable() or char == '\u200d' for char in value)
 
 
 def valid_mark(mark):
@@ -62,6 +74,8 @@ def document(value):
             if not isinstance(attrs, dict):
                 raise ValueError()
             permitted = {'linkedWorkView': {'viewId', 'config'}, 'workspacePageLink': {'pageId'},
+                         'workspaceCallout': {'emoji'}, 'codeBlock': {'language'}, 'workspaceImage': {'attachmentId', 'width'},
+                         'workspaceBookmark': {'url', 'title'}, 'workspaceColumn': {'width'},
                          'fileAttachment': {'attachmentId'}, 'workspaceToggle': {'level'}, 'heading': {'level'}, 'orderedList': {'start', 'type'}, 'taskItem': {'checked'},
                          'tableCell': {'colspan', 'rowspan', 'colwidth', 'align'}, 'tableHeader': {'colspan', 'rowspan', 'colwidth', 'align'}}.get(kind, set())
             if kind in EDITABLE:
@@ -81,6 +95,17 @@ def document(value):
                         raise ValueError()
                 elif key == 'color':
                     if not isinstance(val, str) or val not in COLORS: raise ValueError()
+                elif key == 'emoji':
+                    if not valid_emoji(val): raise ValueError()
+                elif key == 'language':
+                    if val is not None and (not isinstance(val, str) or not LANGUAGE.fullmatch(val)): raise ValueError()
+                elif key == 'url':
+                    if not isinstance(val, str) or len(val) > MAX_LINK or not WEB.fullmatch(val): raise ValueError()
+                elif key == 'title':
+                    if not isinstance(val, str) or len(val) > 300 or any(ord(c) < 32 for c in val): raise ValueError()
+                elif key == 'width':
+                    # Of the page for an image, of the row for a column, in hundredths.
+                    if val is not None and (type(val) is not int or not 10 <= val <= 100): raise ValueError()
                 elif key in ('type', 'align'):
                     if val is not None: raise ValueError()
                 elif kind == 'workspaceToggle' and key == 'level':
@@ -91,9 +116,11 @@ def document(value):
                     if val is not None and (not isinstance(val, list) or len(val) != 1 or any(type(n) is not int or not 1 <= n <= 10000 for n in val)): raise ValueError()
                 elif key in ('colspan', 'rowspan'):
                     if type(val) is not int or val != 1: raise ValueError()
-                elif type(val) is not int or not 1 <= val <= (3 if key == 'level' else 10000 if key == 'start' else 20):
+                elif type(val) is not int or not 1 <= val <= (4 if key == 'level' else 10000 if key == 'start' else 20):
                     raise ValueError()
-            if kind == 'fileAttachment' and 'attachmentId' not in attrs:
+            if kind in ('fileAttachment', 'workspaceImage') and 'attachmentId' not in attrs:
+                raise ValueError()
+            if kind == 'workspaceBookmark' and 'url' not in attrs:
                 raise ValueError()
             if kind == 'linkedWorkView' and 'viewId' not in attrs:
                 raise ValueError()
@@ -117,8 +144,10 @@ def document(value):
             if kind in CHILDREN:
                 content = node.get('content', [])
                 if not isinstance(content, list): raise ValueError()
-                if kind not in ('paragraph', 'heading') and not content: raise ValueError()
-                if kind in ('listItem', 'taskItem', 'workspaceToggle') and (not isinstance(content[0], dict) or content[0].get('type') != 'paragraph'): raise ValueError()
+                if kind not in WORDS and not content: raise ValueError()
+                if kind == 'codeBlock' and any(isinstance(child, dict) and 'marks' in child for child in content): raise ValueError()
+                if kind == 'workspaceColumns' and not 2 <= len(content) <= MAX_COLUMNS: raise ValueError()
+                if kind in ('listItem', 'taskItem', 'workspaceToggle', 'workspaceCallout') and (not isinstance(content[0], dict) or content[0].get('type') != 'paragraph'): raise ValueError()
                 if kind == 'workspaceViewTabs' and len(content) > 50: raise ValueError()
                 if kind in ('table', 'tableRow') and len(content) > 20: raise ValueError()
                 if kind == 'table':
@@ -159,22 +188,30 @@ def plain_text(value, addresses=True):
         if node['type'] == 'linkedWorkView': return '[Visualização vinculada de tarefas]'
         if node['type'] == 'workspacePageLink': return '[Página vinculada]'
         if node['type'] == 'fileAttachment': return '[PDF anexado à tarefa]'
-        children = node.get('content', [])
-        if node['type'] in ('paragraph', 'heading'): return line_text(children, addresses)
+        if node['type'] == 'workspaceToc': return ''
+        children, attrs = node.get('content', []), node.get('attrs', {})
+        if node['type'] == 'workspaceBookmark':
+            title = attrs.get('title', '')
+            return ' '.join(filter(None, [title, (f'({attrs["url"]})' if title else attrs['url']) if addresses else ''])) or '[Marcador de site]'
+        if node['type'] == 'workspaceImage':
+            caption = line_text(children, addresses)
+            return f'[Imagem: {caption}]' if caption else '[Imagem]'
+        if node['type'] in WORDS: return line_text(children, addresses)
         separator = ' | ' if node['type'] == 'tableRow' else '\n'
-        result = separator.join(render(child) for child in children)
+        result = separator.join(render(child) for child in children if child['type'] != 'workspaceToc')
+        if node['type'] == 'workspaceCallout' and 'emoji' in attrs: return attrs['emoji'] + ' ' + result
         if node['type'] == 'taskItem':
             return ('[x] ' if node.get('attrs', {}).get('checked', False) else '[ ] ') + result
         return result
     return render(value)
 
 
-def file_ids(value):
+def file_ids(value, kinds=('fileAttachment', 'workspaceImage')):
     if not value:
         return []
     ids = []
     def visit(node):
-        if node.get('type') == 'fileAttachment':
+        if node.get('type') in kinds:
             attachment_id = node.get('attrs', {}).get('attachmentId')
             if attachment_id not in ids:
                 ids.append(attachment_id)

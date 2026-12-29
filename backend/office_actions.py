@@ -45,6 +45,7 @@ from backend.office_work_tools import HINT as WORKSPACE_HINT, OfficeWorkTools
 from backend.office_workspace_databases import OfficeWorkspaceDatabases
 from backend.office_workspace_pages import OfficeWorkspacePages
 from backend.office_workspace_access import OfficeWorkspaceAccess
+from backend.office_workspace_library import OfficeWorkspaceLibrary
 from backend.office_work_deliveries import OfficeWorkDeliveries, MAX_TEXT as MAX_DELIVERY_TEXT
 from backend.office_work_proposals import MAX_WORK_OUTPUT, ACTION_START, ordinary_chat, work_instructions, work_proposal, work_action
 from backend.provider_service import EFFORTS, MODEL, public_model_pair
@@ -712,6 +713,7 @@ class OfficeActions:
         self.workspace_access = OfficeWorkspaceAccess(self.db)
         self.workspace_databases = OfficeWorkspaceDatabases(self)
         self.workspace_pages = OfficeWorkspacePages(self)
+        self.workspace_library = OfficeWorkspaceLibrary(self)
         self.work_cards = OfficeWorkCards(self)
         self.work_reading = OfficeWorkReading(self)
         self.work_files = OfficeWorkFiles(self)
@@ -773,6 +775,8 @@ class OfficeActions:
                 return self.work_cards.request(operation, context, **kwargs)
             if operation.startswith('office_work_workspace_pages_'):
                 return self.workspace_pages.request(operation, context, **kwargs)
+            if operation.startswith('office_work_workspace_library_'):
+                return self.workspace_library.request(operation, context, **kwargs)
             if operation.startswith('office_work_workspace_databases_'):
                 return self.workspace_databases.request(operation, context, **kwargs)
             if operation.startswith(('office_work_files_', 'office_work_file_')):

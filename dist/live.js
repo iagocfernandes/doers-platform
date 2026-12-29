@@ -7,6 +7,7 @@ import {mountAgentEditor} from './agent-editor.js';
 import {agentIdentity,agentResourceURL,agentIntegrationURL,flattenAgentCatalog,integrationConnectionRoute} from './agent-context.js';
 import {renderAgentPortrait,hydrateAgentPortraits} from './agent-portrait.js';
 import {mountWork} from './work-ui.js';
+import {workAddress,workRoute} from './work-route.js';
 import {mountContextChat} from './context-chat.js';
 import {mountPanelAssistant} from './panel-assistant.js';
 import {createPanelActionRunner} from './panel-assistant-actions.js';
@@ -52,7 +53,7 @@ const whatsappOnboardingSkipped=new Set();
 let organizationSettingsView=null,organizationSettingsKey='',assistantConsentView=null,assistantConsentKey='';
 let agentEditor=null,agentEditorKey='',agentEditorEpoch=0,agentEditorSelected=null;
 const officeResources=new Map();let officeResource='',officeResourceEpoch=0,workTransfer=null;
-let workView=null,workKey='',workDatabase='',workEpoch=0,workDraft=null,workOpenId=null,workSummary=null;
+let workView=null,workKey='',workEpoch=0,workDraft=null,workSummary=null;
 let contextChat=null,contextChatKey='',profileCache=null;
 const contextHost=document.createElement('div');contextHost.id='context-chat-root';document.body.append(contextHost);
 let panelAssistant=null,panelAssistantKey='',panelMutationBusy=false,panelItemContext=null,lastAssistantEditorId='';
@@ -74,18 +75,14 @@ const fmt=value=>{if(!value)return 'Não informado';const d=new Date(value);retu
 const organizationTab=()=>location.hash==='#organization/integrations'?'integrations':location.hash==='#organization/people'?'people':'general';
 // Operação Gustavo uses ClickUp for its work view.
 const usesExternalWorkspace=()=>isSaas()&&organizations.some(org=>org.id===organizationId&&org.slug==="operacao-gustavo");
-const workspaceLocation=()=>/^#work\/pages(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?$/.exec(location.hash);
-// A task or a database has an address of its own, so that a link in a conversation opens it.
-const workItemLocation=()=>/^#work\/(tasks|databases)\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.exec(location.hash);
 // '#conversations' is the list; '#conversations/<id>' and '#conversations/new' open one.
 const conversationsRoute=()=>/^#conversations(?:\/([\w-]{1,128}))?$/.exec(location.hash);
 const isOfficeArea=area=>['office','conversations'].includes(area);
 const page=()=>assistantConsentRoute(location.href)?'assistant-consent':
- conversationsRoute()?'conversations':whatsappOnboardingRoute(location.hash)?'whatsapp-onboarding':location.hash.startsWith('#organization/')?'organization':integrationConnectionRoute(location.hash)?'integrations':workspaceLocation()||workItemLocation()?'work':['','#today'].includes(location.hash)?config?.mode==='local'?'overview':'today':location.hash.slice(1);
+ conversationsRoute()?'conversations':whatsappOnboardingRoute(location.hash)?'whatsapp-onboarding':location.hash.startsWith('#organization/')?'organization':integrationConnectionRoute(location.hash)?'integrations':workRoute(location.hash)?'work':['','#today'].includes(location.hash)?config?.mode==='local'?'overview':'today':location.hash.slice(1);
 const isIntegrationPage=area=>['connections','integrations','whatsapp-onboarding'].includes(area);
-function writeWorkspaceLocation(open,id){
- workDatabase='';
- const hash=open?'#work/pages'+(id?'/'+id:''):'#work';
+function writeWorkspaceLocation(place){
+ const hash=workAddress(place);
  if(location.hash!==hash)history.pushState(null,'',hash);
 }
 const overdue=r=>r.enabled&&r.next_run_at&&Date.parse(r.next_run_at)<Date.parse(data?.routines.observed_at)-120000;
@@ -94,7 +91,7 @@ const routineBadge=r=>`<span class="badge badge-${r.enabled?'green':'gray'}">${r
 const destinationLabel=value=>({none:'Sem destino',local:'Local',origin:'Canal de origem',configured:'Destino configurado',telegram:'Telegram',discord:'Discord',slack:'Slack',whatsapp:'WhatsApp',email:'E-mail',webhook:'Webhook',unknown:'Não informado'}[value]||'Não informado');
 const detail=(label,value)=>`<div class="live-detail"><dt>${label}</dt><dd>${esc(value??'Não informado')}</dd></div>`;
 const heading=(title,sub)=>`<div class="page-title-row"><div><h2>${esc(title)}</h2><p>${esc(sub)}</p></div></div>`;
-function clearData({keepEditor=false,keepOrganization=false}={}){if(!keepEditor)disposeAgentEditor();disposeIntegrations();disposeSupabaseMcp();if(!keepOrganization){disposeOrganizationSettings();disposeAssistantConsent();initialTool=null;}disposeToday();disposeWelcome();todayMemory=null;disposeWork();disposeContext();workDraft=null;workOpenId=null;workSummary=null;profileCache=null;disposeProvider();disposeLearnings();disposeOffice();requestId++;routineActions=new Map();processActions=new Map();memoryDraft=null;routineDraft=null;memoryActions=new Map();openRoutines=new Set();processQuery='';processCategory='all';selectedProcess='';refresh.disabled=false;data=null;error=null;count.textContent='—';status.textContent='Status desconhecido';document.querySelector('#access-label').textContent='Dados reais'}
+function clearData({keepEditor=false,keepOrganization=false}={}){if(!keepEditor)disposeAgentEditor();disposeIntegrations();disposeSupabaseMcp();if(!keepOrganization){disposeOrganizationSettings();disposeAssistantConsent();initialTool=null;}disposeToday();disposeWelcome();todayMemory=null;disposeWork();disposeContext();workDraft=null;workSummary=null;profileCache=null;disposeProvider();disposeLearnings();disposeOffice();requestId++;routineActions=new Map();processActions=new Map();memoryDraft=null;routineDraft=null;memoryActions=new Map();openRoutines=new Set();processQuery='';processCategory='all';selectedProcess='';refresh.disabled=false;data=null;error=null;count.textContent='—';status.textContent='Status desconhecido';document.querySelector('#access-label').textContent='Dados reais'}
 function shell(){
  const agent=agents.find(a=>a.id===agentId), org=organizations.find(o=>o.id===organizationId);
  const gustavo=isGustavoWorkspace();
@@ -522,7 +519,7 @@ function renderPage(){
  if(isGustavoWorkspace()){renderGustavoAgentCard();return}
  if(usesExternalWorkspace()&&page()==='work'){
   history.replaceState(null,'','#integrations');
-  workDraft=null;workOpenId=null;
+  workDraft=null;
  }
  const onboardingTarget=whatsappOnboardingRoute(location.hash);
  const selectedAgent=agents.find(agent=>agent.id===agentId);
@@ -642,8 +639,7 @@ function renderToday(){
   onOpen:item=>{
    const target=item.agentId||(agentIdentity(agentId,agents).parentId===item.parentId?agentId:agents.find(a=>a.parent_id===item.parentId)?.id);
    if(!choose(target))return;
-   if(item.target==='work')workOpenId=item.id;
-   location.hash=item.target==='work'?'work':item.target==='rule'?'rules':'conversations/'+item.id;
+   location.hash=item.target==='work'?'work/tasks/'+item.id:item.target==='rule'?'rules':'conversations/'+item.id;
   }});
 }
 function renderConversationsArea(){
@@ -1484,7 +1480,7 @@ document.addEventListener('keydown',e=>{
 });
 boot();
 
-function disposeWork(){workTransfer=null;workEpoch++;workView?.destroy();workView=null;workKey='';workDatabase='';}
+function disposeWork(){workTransfer=null;workEpoch++;workView?.destroy();workView=null;workKey='';}
 function disposeContext(){contextChat?.destroy();contextChat=null;contextChatKey='';contextHost.innerHTML='';}
 const currentRole=()=>organizations.find(o=>o.id===organizationId)?.role;
 async function authorizedProfiles(){
@@ -1503,7 +1499,7 @@ function workTransport(here){
   const [path,query,...extra]=String(resource).split('?');
   if(extra.length)throw new Error('Consulta da tarefa inválida.');
   const target=new URL(agentURL('work'+path,id,org),location.origin),params=new URLSearchParams(query||'');
-  for(const [key,value] of params){if(!['limit','offset','inline','agent_offset'].includes(key))throw new Error('Consulta da tarefa inválida.');target.searchParams.set(key,value);}
+  for(const [key,value] of params){if(!['limit','offset','inline','agent_offset','q','ref','view_id'].includes(key))throw new Error('Consulta da tarefa inválida.');target.searchParams.append(key,value);}
   return target.pathname+target.search;
  };
  const requestFile=async(path,{signal}={})=>{
@@ -1543,12 +1539,10 @@ async function renderWorkArea(){
  document.querySelector('.agent-heading').hidden=true;
  const key=organizationId+'/'+agentId;
  const syncLocation=()=>{
-  const workspace=workspaceLocation(),item=workItemLocation();
-  // Drawing the area again never opens for the second time what the person already left.
-  if(item?.[1]==='databases'){if(workDatabase!==item[2]){workDatabase=item[2];workView.showWorkspace(true,null,{databaseId:item[2]});}return;}
-  workDatabase='';
-  if(item){history.replaceState(null,'','#work');workView.showWorkspace(false,null);void workView.openItem(item[2]);return;}
-  workView.showWorkspace(Boolean(workspace),workspace?.[1]||null);
+  const place=workRoute(location.hash);
+  // A task and a block open once: drawing the area again never brings back what the person already left.
+  if(place.block||place.kind==='tasks'&&place.id)history.replaceState(null,'',workAddress(place));
+  workView.open(place);
  };
  if(workKey===key&&workView){if(workTransfer){content.replaceChildren(workTransfer);workTransfer=null;workView.setEmbedded(false);workView.setVisible(true);(content.querySelector('.wk-dialog [name=title],.wk-dialog [data-action=close]')||content.querySelector('.wk-toolbar [data-action=new]'))?.focus({preventScroll:true});}syncLocation();return;}
  if(workKey===key)return;
@@ -1559,7 +1553,6 @@ async function renderWorkArea(){
  workView=mountScopedWork(content,profiles);
  syncLocation();
  if(workDraft){const draft=workDraft;workDraft=null;workView.openCreate(draft);}
- if(workOpenId){const target=workOpenId;workOpenId=null;void workView.openItem(target);}
 }
 function disposeOfficeResources(){
  officeResourceEpoch++;officeResource='';
@@ -1581,7 +1574,7 @@ function openOfficeResource(resource,origin){
   },onClose:()=>syncPanelAssistant(),onExpand:()=>{
    // Move the existing Work host, including its rich editor and unsaved draft.
    if(resource==='work'&&workView){workTransfer=popup.body;workTransfer.remove();workTransfer.className='work-page-host';}else if(resource==='work')disposeWork();
-   popup.close({restore:false});location.hash=resource;
+   popup.close({restore:false});location.hash=resource==='work'?'work/tasks':resource;
   }});
   officeResources.set(resource,popup);popup.body.addEventListener('click',()=>queueMicrotask(syncPanelAssistant));
   const current=()=>ticket===contextId&&epoch===officeResourceEpoch&&officeResources.get(resource)===popup&&page()==='office'&&!!user;
@@ -1607,7 +1600,7 @@ function openOfficeResource(resource,origin){
  popup.show(origin);syncPanelAssistant();
 }
 
-function prepareWork(values={}){workDraft={...values};contextChat?.close();if((page()==='work'||officeResource==='work')&&workView){workView.openCreate(workDraft);workDraft=null;}else location.hash='work';}
+function prepareWork(values={}){workDraft={...values};contextChat?.close();if((page()==='work'||officeResource==='work')&&workView){workView.openCreate(workDraft);workDraft=null;}else location.hash='work/tasks';}
 function openFullConversation(id){if(typeof id!=='string')return;officeResources.get(officeResource)?.close({restore:false});contextChat?.close();if(page()==='office'&&officeView)officeView.openConversation?.(id);else location.hash='conversations/'+id;}
 function openAgentConversation(profileId){
  if(hasPendingActions()||agentIdentity(agentId,agents).profileId!==profileId)return;
@@ -1663,7 +1656,7 @@ talkButton.onclick=()=>talkAbout({title:agents.find(a=>a.id===agentId)?.name||'S
 document.addEventListener('click',event=>{
  const talk=event.target.closest('[data-talk-kind]');if(talk){const value=itemContext(talk.dataset.talkKind,talk.dataset.talkId);if(value)void talkAbout(value);return;}
  const routine=event.target.closest('[data-routine-link]');if(routine){openRoutines.add(routine.dataset.routineLink);location.hash='routines';return;}
- const work=event.target.closest('[data-work-link]');if(work){workOpenId=work.dataset.workLink;location.hash='work';return;}
+ const work=event.target.closest('[data-work-link]');if(work){location.hash='work/tasks/'+work.dataset.workLink;return;}
  const conversation=event.target.closest('[data-conversation-link]');if(conversation)openFullConversation(conversation.dataset.conversationLink);
 });
 
