@@ -73,7 +73,7 @@ try {
   await page.reload();
   await checkTitle('Checklist de publicação');
   await editor.waitFor();
-  assert.equal(await addBlock.evaluate(button => Number(getComputedStyle(button.parentElement).opacity)), 1);
+  await page.waitForFunction(button => getComputedStyle(button.parentElement).opacity === '1', await addBlock.elementHandle());
   for (const action of ['Inserir visualização', 'Nova subpágina', 'Inserir e formatar conteúdo']) {
     assert.equal(await button(action, workspace).count(), 0);
   }
