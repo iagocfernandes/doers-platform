@@ -70,7 +70,7 @@ def write(path, text, uid, gid, mode):
 
 def ssh_config(profile, room):
     return (f'Host sala-{profile}\n'
-            f'  ProxyCommand /usr/bin/nc -N -U {room}/porta/porta.sock | /usr/bin/dd bs=65536 count={LIMIT} iflag=count_bytes status=none\n'
+            f'  ProxyCommand /usr/bin/python3 -I {room}/porta.py {room}/porta/porta.sock {LIMIT}\n'
             f'  HostKeyAlias sala-{profile}\n'
             f'  UserKnownHostsFile {room}/chaves/conhecida\n'
             '  GlobalKnownHostsFile /dev/null\n'
@@ -101,6 +101,7 @@ def create(profile, base, media, owner, ssh):
     write(room / 'regras' / 'quem-entra', entry.with_name('entrada.pub').read_text(), 0, 0, 0o644)
     write(room / 'chaves' / 'conhecida', f'sala-{profile} ' + host.with_name('chave-da-sala.pub').read_text(),
           owner.pw_uid, owner.pw_gid, 0o600)
+    write(room / 'porta.py', (SOURCE / 'porta.py').read_text(), 0, 0, 0o644)
     write(ssh / f'doers-sala-{profile}.conf', ssh_config(profile, room), 0, 0, 0o644)
     folder(media / 'salas', owner.pw_uid, owner.pw_gid, 0o700)
     # A sala entra pelo grupo: abre as pastas de cada execução, mas não cria nem troca nada neste nível.

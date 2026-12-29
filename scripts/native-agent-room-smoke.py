@@ -335,7 +335,7 @@ except OSError:
                     peak = max(peak, path.stat().st_size)
             time.sleep(.05)
         time.sleep(20)  # O Hermes tenta baixar até três vezes.
-        assert 100_000_000 < peak <= 256 * 1024 * 1024, ('volume baixado', peak)
+        assert 200_000_000 < peak <= 256 * 1024 * 1024, ('volume baixado', peak)
         assert not list((top / 'tmp').glob('hermes-sync-back-*')), 'o pacote ficou no servidor'
         use(created, 'terminal', command='rm -rf ~/.hermes/cache/x && id -u')
         done.append('volume')
