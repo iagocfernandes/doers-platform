@@ -48,7 +48,7 @@ Em 28/12/2026 o titular pediu que o canal mostre o que a conversa privada já mo
 | 2a | Cartões de tarefa, página e base de dados do Espaço de trabalho, e links do Google como cartão, no canal e na conversa privada | [No painel de teste](../operacao/janelas/p0-publicacao-doers.md#vigésima-sexta-publicação-28122026). No teste do titular o cartão funcionou, mas o Steve recebeu só o endereço e parou no login |
 | 2b | O agente lê o conteúdo dos cartões enviados na mensagem | [No painel de teste](../operacao/janelas/p0-publicacao-doers.md#vigésima-sétima-publicação-28122026). O titular testou e funcionou |
 | 2b | O agente encontra e cria páginas e bases por conta própria, e responde com o cartão | [No painel de teste](../operacao/janelas/p0-publicacao-doers.md#vigésima-oitava-publicação-28122026), com o plugin 1.1.0. O titular testou e funcionou |
-| 2c | "Enviar ao canal" a partir de uma conversa, com confirmação | Construída; falta publicar no painel de teste |
+| 2c | "Enviar ao canal" a partir de uma conversa, com confirmação | [No painel de teste](../operacao/janelas/p0-publicacao-doers.md#trigésima-primeira-publicação-29122026), falta o teste do titular |
 | 3 | Transformar uma mensagem em tarefa, com o caminho de volta, e avisar em Hoje o colega chamado com @ | Planejada |
 | 4 | Perguntas com botões e gráficos | Planejada |
 

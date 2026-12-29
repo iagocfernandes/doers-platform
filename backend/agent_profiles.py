@@ -38,8 +38,16 @@ EXISTING_EDITABLE_FIELDS = ('name', 'role', 'department', 'soul', 'appearance')
 # session_search stays out by default: in a shared agent it would show one person's
 # conversations to another. Agents that already had it keep it (decision 24).
 BASIC_TOOLSETS = ('memory', 'skills', 'todo', 'vision', 'web')
+# With a work room of its own, everything these run and write stays inside it (decision 28).
+# Hermes' own code tool stays out: over SSH it asks for approval at every single use.
+ROOM_TOOLSETS = ('terminal', 'file')
+# Hermes asks before these because it takes any SSH machine for a real one. In the room they reach nothing of
+# anyone's. Turning approvals off instead would also silence the ones of the integrations.
+ROOM_COMMANDS = ('recursive delete', 'script execution via -e/-c flag', 'script execution via heredoc',
+                 'shell command via -c/-lc flag', 'shell execution via heredoc')
 # Our own native plugin (deploy/hermes_plugin). It only asks the panel, which authorizes every call.
 PANEL_PLUGIN, PANEL_TOOLSET = 'doers-painel', 'doers_painel'
+PANEL_AGENT = re.compile(r'agent-[a-f0-9]{16}')
 SHIRTS = ('#4e8d88', '#a080a8', '#c08b57', '#6e8cac', '#859867', '#b77d77', '#7b85a9', '#ae9a62', '#67968b', '#9d86a0')
 SKINS = ('#d5a17d', '#c08b69', '#e0b899', '#a77658', '#bd8d72')
 HAIRS = ('#403b34', '#5d4838', '#342e2a', '#79604b', '#453b34')
@@ -65,6 +73,22 @@ APPEARANCE_OPTIONS = {
     'jewelry': ('none', 'studs', 'hoops', 'necklace'),
     **AVATAR_WARDROBE_OPTIONS,
 }
+
+
+def room_host(profile_id):
+    """The name of the room in the SSH configuration of the server (deploy/ops/sala-do-agente.py)."""
+    return 'sala-' + profile_id
+
+
+def room_supported():
+    """Hermes 0.23.1 may sync a room with the main agent's files when it closes a connection or shuts down (decision 28).
+    From 1.0.8 every sync runs as the owner of the room. Version numbers are placeholders in a source install, so this
+    looks for the fix itself."""
+    try:
+        from terminal_backends.file_sync import FileSyncManager
+    except ImportError:
+        return False
+    return callable(getattr(FileSyncManager, '_owner_scope', None))
 
 
 def default_appearance(index):
@@ -363,17 +387,26 @@ class NativeAgentProfiles:
         return configs
 
     @staticmethod
-    def _basic_toolsets(cfg):
-        """The basic toolsets minus the ones this agent explicitly turned off."""
+    def _allowed_toolsets(cfg, profile_id):
+        """Terminal and files only when Hermes itself runs them in this very agent's room."""
+        terminal = cfg.get('terminal')
+        room = (profile_id is not None and isinstance(terminal, dict) and terminal.get('backend') == 'ssh' and
+                terminal.get('ssh_host') == room_host(profile_id))
+        return (*BASIC_TOOLSETS, *ROOM_TOOLSETS) if room else BASIC_TOOLSETS
+
+    @classmethod
+    def _basic_toolsets(cls, cfg, profile_id=None):
+        """The toolsets of this agent minus the ones it explicitly turned off."""
+        allowed = set(cls._allowed_toolsets(cfg, profile_id))
         agent = cfg.get('agent')
         disabled = agent.get('disabled_toolsets') if isinstance(agent, dict) else None
         if not disabled:
-            return set(BASIC_TOOLSETS)
+            return allowed
         # `hermes config set` stores lists as text; read it exactly as the native resolver does.
         from agent.skill_utils import parse_config_string_list
-        return set(BASIC_TOOLSETS) - {name.strip() for name in parse_config_string_list(disabled)}
+        return allowed - {name.strip() for name in parse_config_string_list(disabled)}
 
-    def _policy(self, cfg, servers):
+    def _policy(self, cfg, servers, profile_id=None):
         """Grant the basic toolsets and the chosen servers, without touching channels or provider."""
         from hermes_cli.tools_config import _get_effective_configurable_toolsets, _get_plugin_toolset_keys, _get_platform_tools
         candidate = copy.deepcopy(cfg)
@@ -386,13 +419,13 @@ class NativeAgentProfiles:
         plugins = candidate.get('plugins')
         active = plugins.get('enabled') if isinstance(plugins, dict) else None
         panel = [PANEL_TOOLSET] if isinstance(active, list) and PANEL_PLUGIN in active else []
-        granted = [*BASIC_TOOLSETS, *panel, *names]
+        granted = [*self._allowed_toolsets(cfg, profile_id), *panel, *names]
         candidate.setdefault('platform_toolsets', {})['api_server'] = granted + ([] if names else ['no_mcp'])
         candidate.setdefault('known_builtin_toolsets', {})['api_server'] = [row[0] for row in _get_effective_configurable_toolsets()]
         candidate.setdefault('known_plugin_toolsets', {})['api_server'] = sorted(_get_plugin_toolset_keys() | set(panel))
         # The native resolver may add platform tools; refuse a wider policy before writing it.
         actual = set(_get_platform_tools(candidate, 'api_server'))
-        if actual - set(panel) != self._basic_toolsets(cfg) | set(names):
+        if actual - set(panel) != self._basic_toolsets(cfg, profile_id) | set(names):
             raise BrokerError('integration_policy_unsupported', 409)
         return candidate
 
@@ -462,7 +495,7 @@ class NativeAgentProfiles:
             if 'integrations' in changed:
                 servers = self._imports(profile_id, record['integrations'], allowed_ids)
                 original = self.config(profile_id)
-                candidate = self._policy(original, servers)
+                candidate = self._policy(original, servers, profile_id)
                 unused = {name for name in ENV_REF.findall(json.dumps(original)) if name.startswith('DOERS_MCP_')}
                 # Recover also after interruption between replacing config and deleting an imported alias.
                 from agent.secret_scope import load_env_file
@@ -494,6 +527,34 @@ class NativeAgentProfiles:
         if candidate is not None and notify:
             self.notify(profile_id)
 
+    def set_room(self, profile_id, key):
+        """Hermes' own remote terminal, pointed at this agent's room. Without `key`, back to the basic toolsets."""
+        if self.existing_homes is not None or not PANEL_AGENT.fullmatch(profile_id):
+            raise BrokerError('invalid_change', 400)
+        from hermes_cli.config import atomic_config_replace, get_config_path
+        path = self.path(profile_id)
+        if not path.is_dir():
+            raise BrokerError('profile_unavailable', 503)
+        if key is not None and not room_supported():
+            raise BrokerError('hermes_version_unsupported', 409)
+        with self.scope(profile_id), profile_config_lock(path):
+            candidate = copy.deepcopy(self.config(profile_id))
+            candidate.pop('terminal', None)
+            allowed = candidate.pop('command_allowlist', None)
+            allowed = [item for item in allowed if item not in ROOM_COMMANDS] if isinstance(allowed, list) else []
+            if key is not None:
+                # Nothing written in the room is copied back to the server: deliveries have their own folder.
+                candidate['terminal'] = dict(backend='ssh', ssh_host=room_host(profile_id), ssh_user='sala', ssh_key=str(key),
+                                             cwd='/home/sala', timeout=180, sync_back_max_bytes=0)
+                allowed += ROOM_COMMANDS
+            if allowed:
+                candidate['command_allowlist'] = allowed
+            servers = candidate.get('mcp_servers')
+            candidate = self._policy(candidate, servers if isinstance(servers, dict) else {}, profile_id)
+            if Path(get_config_path()) != path / 'config.yaml':
+                raise BrokerError('profile_unavailable', 503)
+            atomic_config_replace(path / 'config.yaml', candidate)
+
     def notify(self, profile_id):
         from hermes_cli.gateway_multiplex_served import notify_multiplexer_profiles_changed
         with self.scope('default'):
@@ -524,7 +585,7 @@ class NativeAgentProfiles:
             if not isinstance(rows, list):
                 raise ValueError('Unavailable')
             enabled = [r.get('name') for r in rows if isinstance(r, dict) and r.get('enabled') is True]
-            expected = self._basic_toolsets(self.config(profile_id))
+            expected = self._basic_toolsets(self.config(profile_id), profile_id)
             return dict(builtin_policy='verified' if set(enabled) - {PANEL_TOOLSET} == expected else 'pending', mcp_connections='not_verified')
         except (OSError, ValueError, TypeError, ImportError, BrokerError, http.client.HTTPException):
             return dict(builtin_policy='pending', mcp_connections='not_verified')
@@ -799,7 +860,7 @@ class AgentProfiles:
             if prior['status'] != 'applied':
                 if not (resume_create and operation == prior['operation'] == 'create' and
                         prior['status'] == 'pending' and prior['actor'] == actor and
-                        re.fullmatch(r'agent-[a-f0-9]{16}', prior['profile'])):
+                        PANEL_AGENT.fullmatch(prior['profile'])):
                     raise BrokerError('pending_command', 409)
             return key, prior['profile']
         return key, None

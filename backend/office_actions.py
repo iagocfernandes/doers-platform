@@ -32,7 +32,7 @@ from backend.office_channels import OfficeChannels, INSTRUCTIONS as CHANNEL_INST
 from backend.office_routines import OPERATIONS as ROUTINES
 from backend.office_live import OfficeLive
 from backend.office_steering import OfficeSteering
-from backend.office_media import OfficeMedia
+from backend.office_media import ROOM_FULL, OfficeMedia
 from backend.office_work import OfficeWork, identifier as work_identifier, text as work_text, due as work_due, STATUSES as WORK_STATUSES, PRIORITIES as WORK_PRIORITIES
 from backend.office_chat_work import OfficeChatWork
 from backend.office_work_execution import OfficeWorkExecution
@@ -605,6 +605,7 @@ def _matches_profile(answer, profile):
 def run_error_message(run):
     return {UNVERIFIED: 'Não foi possível confirmar a resposta. Seu pedido foi salvo e pode já ter sido executado. Confira antes de reenviar.',
             'native_office_rejected': 'O Hermes recusou a solicitação. Confira a conexão e as permissões deste perfil.',
+            ROOM_FULL: 'O espaço de arquivos deste agente está cheio. Exclua conversas antigas com ele para liberar espaço e envie o pedido de novo.',
             'native_run_unknown': 'O Hermes ainda não confirmou o estado desta execução.',
             'native_office_unavailable': 'A conexão com o Hermes está temporariamente indisponível.',
             REVOKED: 'O pedido não foi iniciado: quem o fez não tem mais acesso para executar.' if not run['attempts'] else
@@ -708,7 +709,8 @@ class OfficeActions:
         self.work_registry = OfficeWork(self)
         self.work_execution = OfficeWorkExecution(self)
         self.chat_work = OfficeChatWork(self)
-        self.media = OfficeMedia(self.db, config.get('media_root') or (str(Path(database).absolute().parent / 'media') if database != ':memory:' else None), config.get('audio_python'), config.get('audio_helper'), config.get('audio_tts_provider'))
+        self.media = OfficeMedia(self.db, config.get('media_root') or (str(Path(database).absolute().parent / 'media') if database != ':memory:' else None), config.get('audio_python'), config.get('audio_helper'), config.get('audio_tts_provider'),
+                                config.get('rooms_root'))
         self.work_blocks = OfficeWorkBlocks(self)
         self.workspace_access = OfficeWorkspaceAccess(self.db)
         self.workspace_databases = OfficeWorkspaceDatabases(self)
@@ -1530,7 +1532,8 @@ class OfficeActions:
                             self.db.execute('INSERT OR IGNORE INTO office_work_turn_context VALUES(?,?)',
                                             (run['id'], work_instructions(profiles, run['profile'], time.time(),
                                                 self.chat_work.authority(run['id']),
-                                                self.chat_work.trusted_tasks(conversation['id'], (conversation['organization'], conversation['agent'], conversation['actor'])))))
+                                                self.chat_work.trusted_tasks(conversation['id'], (conversation['organization'], conversation['agent'], conversation['actor'])),
+                                                self.media.text_only(profiles))))
                             context = self.db.execute('SELECT instructions FROM office_work_turn_context WHERE run=?', (run['id'],)).fetchone()
                         instructions += '\n' + context['instructions']
                     selection = self.db.execute('SELECT model,provider FROM office_run_models WHERE run=?', (run['id'],)).fetchone()
@@ -1633,7 +1636,7 @@ class OfficeActions:
                         code = UNVERIFIED
                     else:
                         self.db.execute('UPDATE office_session_checks SET failures=failures+1,deadline=? WHERE run=?', (deadline, run['id']))
-                if code in ('native_office_rejected', UNVERIFIED):
+                if code in ('native_office_rejected', ROOM_FULL, UNVERIFIED):
                     self._finish(run, 'failed', '', error=code)
                 elif code == 'native_run_unknown':
                     self.db.execute('UPDATE office_runs SET status=?,error=?,updated=? WHERE id=?', ('unknown', code, time.time(), run['id']))
@@ -1730,6 +1733,7 @@ class OfficeActions:
         self.work_execution.admit()
         with self.lock:
             runs = self.db.execute("SELECT * FROM office_runs WHERE status NOT IN ('completed','failed','cancelled','interrupted') ORDER BY updated LIMIT 12").fetchall()
+        unforeseen = None
         for run in runs:
             if time.time() - run['created'] > 12 * 3600:
                 # Native idempotency retention is 24h. Never replay an admission past our shorter
@@ -1738,7 +1742,13 @@ class OfficeActions:
                     if not run['native_run'] or not self.db.execute('SELECT 1 FROM office_session_checks WHERE run=?', (run['id'],)).fetchone():
                         self.db.execute('UPDATE office_runs SET status=?,error=?,updated=? WHERE id=?', ('unknown', 'recovery_expired', time.time(), run['id']))
                         continue
-            self._advance(run)
+            try:
+                self._advance(run)
+            except Exception as error:  # noqa: BLE001 - one run that cannot be handled never stops the others
+                # It goes to the end of the queue and tries again; the error is raised once everyone was served.
+                unforeseen = unforeseen or error
+                with self.lock:
+                    self.db.execute('UPDATE office_runs SET error=?,updated=? WHERE id=?', ('native_office_unavailable', time.time(), run['id']))
         # Terminal truth must not prevent draining a replay longer than one page.
         # Keep a separate, small recovery budget so history cannot starve live runs.
         with self.lock:
@@ -1761,6 +1771,8 @@ class OfficeActions:
             self._consolidate()
             self.work_execution.sync()
         self.archive.retry()
+        if unforeseen is not None:
+            raise unforeseen
 
     def work(self):
         while not self.stopped.is_set():
