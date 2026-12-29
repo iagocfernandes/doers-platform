@@ -726,6 +726,7 @@
 .ws-menu__item:has(small) > .ws-menu__label {max-width: 62%}
 .ws-menu__item small {min-width: 0;overflow: hidden;color: var(--ws-ink-2);font-size: 12px;text-overflow: ellipsis;white-space: nowrap}
 .ws-menu__heading {margin: 0;padding: 10px 8px 6px;color: var(--ws-ink-2);font-size: 12px;font-weight: 500}
+.workspace-pages .ws-menu__back {display: none}
 .ws-menu__line {height: 1px;margin: 4px 8px;background: var(--ws-line-soft)}
 .ws-menu__foot {
   display: grid;
@@ -927,6 +928,8 @@ body[data-area="work"]:has(.wk-pages-surface:not([hidden]) [data-workspace-pages
   }
   .workspace-pages .ws-menu__item {min-height: 44px;font-size: 16px}
   .workspace-pages .ws-menu__item kbd {display: none}
+  .workspace-pages .ws-menu__back {display: flex;gap: 8px;min-height: 44px;padding: 0 8px;font-size: 16px;font-weight: 600}
+  .workspace-pages .ws-menu__back > .icon {transform: rotate(180deg)}
   /* There is no margin for the handle beside the text: it goes to the foot of the screen, for the line that has the cursor. */
   .workspace-pages .has-gestures > .ws-gutter {position: fixed;z-index: 40;bottom: max(calc(72px + env(safe-area-inset-bottom)), var(--ws-keyboard, 0px));left: 12px !important;top: auto !important;padding: 4px;border-radius: 12px;background: var(--ws-pop);box-shadow: var(--ws-shadow)}
   .workspace-pages .has-gestures:focus-within > .ws-gutter {opacity: 1;pointer-events: auto}

@@ -70,6 +70,45 @@ class WorkspacePagesTests(unittest.TestCase):
         self.error('not_found', as_actor, outsider, 'get', page_id=child['id'])
         self.assertEqual(plain_text(as_actor(self.other_actor, 'get', page_id=page['id'])['item']['document']), 'Privado')
 
+    def test_blocks_change_pages_in_one_transaction_and_come_back(self):
+        block_id = str(uuid4())
+        moved = {'type': 'paragraph', 'attrs': {'blockId': block_id}, 'content': [{'type': 'text', 'text': 'Vai'}]}
+        origin, other = self.create('Origem'), self.create('Destino')
+        origin = self.update(origin, document={'type': 'doc', 'content': [paragraph('Fica')['content'][0], moved]})
+        other = self.update(other, document={'type': 'doc', 'content': [paragraph('Antes')['content'][0], {'type': 'paragraph'}]})
+        words = lambda page: [plain_text({'type': 'doc', 'content': [block]}) for block in self.pages('get', page_id=page['id'])['item']['document']['content']]
+
+        body = {'document': paragraph('Fica'), 'transfer': {'page_id': other['id'], 'blocks': [moved]},
+                'expected_revision': origin['revision'], 'idempotency_key': str(uuid4())}
+        sent = self.pages('update', page_id=origin['id'], body=body)['item']
+        self.assertEqual((words(origin), words(other)), (['Fica'], ['Antes', 'Vai', '']))
+        self.assertEqual(self.pages('get', page_id=other['id'])['item']['revision'], other['revision'] + 1)
+        self.assertEqual(self.pages('update', page_id=origin['id'], body=body)['item'], sent, 'the same request moves it once')
+        self.assertEqual(words(other), ['Antes', 'Vai', ''])
+
+        back = self.update(sent, document={'type': 'doc', 'content': [paragraph('Fica')['content'][0], moved]},
+                           transfer={'page_id': other['id'], 'block_ids': [block_id]})
+        self.assertEqual((words(origin), words(other)), (['Fica', 'Vai'], ['Antes', '']))
+
+        # When one page refuses, neither changes.
+        self.error('work_block_not_found', self.update, back, document=paragraph('Nada'), transfer={'page_id': other['id'], 'block_ids': [block_id]})
+        for transfer in ({'page_id': origin['id'], 'blocks': [moved]}, {'page_id': other['id'], 'blocks': []}, {'page_id': other['id']},
+                         {'page_id': other['id'], 'blocks': [{'type': 'desconhecido'}]}, {'page_id': other['id'], 'blocks': [moved], 'title': 'Outro'}):
+            self.error('invalid_change', self.update, back, document=paragraph('Nada'), transfer=transfer)
+        self.error('invalid_change', self.update, back, title='Sem texto', transfer={'page_id': other['id'], 'blocks': [moved]})
+        self.error('not_found', self.update, back, document=paragraph('Nada'), transfer={'page_id': str(uuid4()), 'blocks': [moved]})
+        self.assertEqual((words(origin), words(other)), (['Fica', 'Vai'], ['Antes', '']))
+
+    def test_blocks_only_go_to_a_page_the_person_can_change(self):
+        access = {'readers': [self.actor, self.other_actor], 'editors': [self.other_actor, self.actor]}
+        closed = self.pages('create', body={'title': 'Fechada', 'access': {**access, 'editors': [self.actor]}, 'idempotency_key': str(uuid4())})['item']
+        shared = self.create('Comum')
+        body = {'document': paragraph('Fica'), 'transfer': {'page_id': closed['id'], 'blocks': paragraph('Vai')['content']},
+                'expected_revision': shared['revision'], 'idempotency_key': str(uuid4())}
+        self.error('workspace_access_read_only', lambda: self.office.request('office_work_workspace_pages_update', self.org, self.agent,
+                   actor_id=self.other_actor, page_id=shared['id'], body=body))
+        self.assertEqual(self.pages('get', page_id=shared['id'])['item']['revision'], shared['revision'])
+
     def test_restricted_creation_validates_access_before_committing(self):
         access = {'readers': [self.actor], 'editors': [self.actor]}
         body = {'title': 'Restrita', 'access': access, 'idempotency_key': str(uuid4())}

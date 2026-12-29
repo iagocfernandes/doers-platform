@@ -45,7 +45,7 @@ try {
   const button = (name, scope = page) => scope.getByRole('button', {name, exact: typeof name === 'string'});
   const dialog = name => page.getByRole('dialog', {name, exact: typeof name === 'string'});
   const combo = (scope, name) => scope.getByRole('combobox', {name, exact: true});
-  const menu = body.getByRole('listbox', {name: 'Tipos de bloco'});
+  const menu = workspace.getByRole('listbox', {name: 'Tipos de bloco'});
   const checkTitle = value => page.waitForFunction(name =>
     document.querySelector('textarea[aria-label="Título da página"]')?.value === name, value);
   const openPage = async (path, title) => {
@@ -87,10 +87,12 @@ try {
   await editor.locator('p').nth(1).click();
   await page.keyboard.type('/página');
   await menu.getByRole('option', {name: /^(Subpágina|Página)$/}).click();
-  const childForm = dialog(/subpágina|nova página/i);
-  await childForm.getByLabel('Título', {exact: true}).fill('Marketing');
-  await button('Criar página', childForm).click();
-  await childForm.waitFor({state: 'hidden'});
+  await checkTitle('Nova página');
+  await page.waitForFunction(() => document.activeElement?.matches('textarea[aria-label="Título da página"]'));
+  await page.keyboard.type('Marketing');
+  await workspace.getByRole('status').filter({hasText: /^Editado agora$/}).waitFor();
+  await button('Áreas', breadcrumb).click();
+  await checkTitle('Áreas');
   assert.equal(page.url(), areasUrl);
   const marketingLink = editor.getByRole('link', {name: 'Marketing', exact: true});
   await marketingLink.waitFor();

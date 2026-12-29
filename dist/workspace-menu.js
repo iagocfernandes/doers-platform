@@ -234,6 +234,17 @@ export function createWorkspaceMenu(host) {
     const list = el('div', 'ws-menu__list');
     list.id = id;
     const panel = {root, list, items, id, source, inline, acts: [], index: 0, query: '', input: null, holder: inline || null, ...rest};
+    if (source) {
+      // On a phone the menus cover each other: this is the way back.
+      const last = el('button', 'ws-menu__back');
+      last.type = 'button';
+      last.tabIndex = -1;
+      last.insertAdjacentHTML('beforeend', icon('chevron'));
+      last.append(el('span', '', label));
+      last.setAttribute('aria-label', 'Voltar');
+      last.addEventListener('click', back);
+      root.append(last);
+    }
     if (find) {
       const input = panel.input = panel.holder = el('input');
       input.type = 'text';

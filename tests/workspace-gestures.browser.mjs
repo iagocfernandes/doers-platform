@@ -73,6 +73,14 @@ try {
       return handle && handle.top + 12 > box.top && handle.top + 12 < box.bottom;
     }, await line(words).first().elementHandle());
   };
+  /** The cursor at the end of a line, once the editor knows it: a browser tells of the click a little later. */
+  const cursorAt = async words => {
+    await line(words).click();
+    await page.waitForFunction(words => {
+      const {selection} = document.querySelector('.tiptap').editor.state;
+      return !selection.node && selection.$from.parent.textContent === words;
+    }, words);
+  };
   const saved = () => page.waitForFunction(() => /^Editado/.test(document.querySelector('.workspace-pages__save-status')?.textContent || ''));
   const newPage = async name => {
     await button('Nova página').first().click();
@@ -192,8 +200,7 @@ try {
   assert.deepEqual((await shape()).slice(0, 6), ['h2:Plano', 'ol:primeiro', 'ul:um', 'p:fim', 'ul:dois', 'ul:dentro']);
 
   // By keyboard: Escape picks the line, the arrows walk, and the line moves, copies, turns and leaves.
-  await line('Plano').click();
-  await page.waitForFunction(() => !document.querySelector('.ProseMirror-selectednode'));
+  await cursorAt('Plano');
   await press('Escape');
   await text.locator('h2.ProseMirror-selectednode').waitFor();
   await press('ArrowDown', mod + '+Shift+ArrowUp');
@@ -222,6 +229,24 @@ try {
   assert.equal(await line('dentro').locator('u').innerText(), 'dentro');
   await button('Limpar formatação', bar).click();
   assert.equal(await line('dentro').locator('strong, u, [data-color]').count(), 0);
+
+  // A collapsible list: Enter goes inside, an empty line leaves, and it stays closed wherever it goes.
+  await cursorAt('dito');
+  await press('Enter');
+  await page.keyboard.type('> guarda');
+  await press('Enter');
+  await page.keyboard.type('segredo');
+  await press('Enter', 'Enter');
+  await page.keyboard.type('fora');
+  assert.deepEqual((await shape()).slice(-5), ['h3:dito', 'toggle:guarda', 'p:segredo', 'p:fora', 'hr:']);
+  await cursorAt('guarda');
+  await press(mod + '+Enter');
+  await line('segredo').waitFor({state: 'hidden'});
+  await press(mod + '+Shift+ArrowUp');
+  assert.deepEqual((await shape()).slice(-5), ['toggle:guarda', 'p:segredo', 'h3:dito', 'p:fora', 'hr:']);
+  assert.equal(await line('segredo').isVisible(), false);
+  await line('dentro').dblclick({position: {x: 24, y: 14}});
+  await bar.waitFor();
 
   // Links: an address without https, a page of the workspace, and what is not an address.
   await press(mod + '+k');
@@ -303,7 +328,7 @@ try {
 
   // On a phone the handle is at the foot of the screen, for the line with the cursor.
   await page.setViewportSize({width: 390, height: 844});
-  await line('junto').click();
+  await cursorAt('junto');
   const phone = await grip.boundingBox();
   assert(phone.y > 700 && phone.y < 780 && phone.x < 120 && phone.height >= 40, JSON.stringify(phone));
   await grip.click();

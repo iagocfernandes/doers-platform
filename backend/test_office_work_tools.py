@@ -256,6 +256,21 @@ class MarkdownTests(unittest.TestCase):
         self.assertIsNone(from_markdown(' \n '))
         self.assertEqual(plain_text(from_markdown('a **b** _c_ ~~d~~ `e*` [f](https://g.test) 2*3*4 nome_do_campo')), 'a b c d e* f (https://g.test) 2*3*4 nome_do_campo')
 
+    def test_addresses_become_links_when_a_page_accepts_them(self):
+        page = '#work/pages/11111111-1111-4111-8111-111111111111'
+        found = document(from_markdown(f'veja [o **guia**](https://g.test/a) e https://x.test/b. [aqui]({page}) [nao](javascript:alert)'))['content'][0]['content']
+        self.assertEqual([(node['text'], node['marks'][0]['attrs']['href']) for node in found if node.get('marks')],
+                         [('o **guia**', 'https://g.test/a'), ('https://x.test/b', 'https://x.test/b'), ('aqui', page)])
+        self.assertEqual(found[-1]['text'], ' nao (javascript:alert)')
+        self.assertEqual([mark['type'] for mark in document(from_markdown('**[a](https://g.test)**'))['content'][0]['content'][0]['marks']], ['bold', 'link'])
+
+    def test_a_text_with_too_many_links_keeps_the_addresses_as_words(self):
+        text = '\n\n'.join(f'[a](https://g.test/{n})' for n in range(260))
+        self.assertRaises(BrokerError, document, from_markdown(text))
+        found = tools.body_of(text)
+        self.assertNotIn('"link"', json.dumps(found))
+        self.assertIn('a (https://g.test/259)', plain_text(found))
+
     def test_nothing_written_disappears(self):
         for text, said in (('## Curso de C#', 'Curso de C#'), ('## Fim ##', 'Fim'), ('```rm -rf``` apaga tudo\nfim', 'rm -rf apaga tudo\nfim'),
                            ('``` isto é texto', '``` isto é texto'), ('|a|b|\n|-|-|\n|1|2|3 extra|', 'a | b\n1 | 2 | 3 extra'), ('use ``x`y`` ok', 'use x`y ok'), ('https://x.test/_next_/*a*', 'https://x.test/_next_/*a'),

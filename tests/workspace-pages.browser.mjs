@@ -46,8 +46,11 @@ try {
   const editor = body.getByRole('textbox', {name: 'Conteúdo da página'});
   const addBlock = body.getByRole('button', {name: 'Adicionar bloco', exact: true});
   const openViewPicker = async () => {
+    // The controls show up beside the line under the mouse.
+    await editor.locator(':scope > p').last().hover();
+    await workspace.locator('.ws-gutter.is-visible').waitFor();
     await addBlock.click();
-    await body.getByRole('option', {name: 'Visualização vinculada', exact: true}).click();
+    await workspace.getByRole('option', {name: 'Visualização vinculada', exact: true}).click();
   };
   const checkTitle = value => page.waitForFunction(name =>
     document.querySelector('textarea[aria-label="Título da página"]')?.value === name, value);
@@ -84,7 +87,7 @@ try {
   await editor.press('End');
   await editor.press('Enter');
   await editor.pressSequentially('/visualização');
-  await body.getByRole('option', {name: 'Visualização vinculada', exact: true}).waitFor();
+  await workspace.getByRole('option', {name: 'Visualização vinculada', exact: true}).waitFor();
   await editor.press('Enter');
   const insert = form('Inserir visualização');
   await insert.getByRole('combobox', {name: 'Visualização', exact: true}).selectOption({label: 'Por canal · Quadro'});
@@ -118,20 +121,22 @@ try {
   const beforeBlockMenu = await editor.evaluate(surface => surface.editor.getJSON());
   await addBlock.focus();
   await addBlock.press('Enter');
-  await body.getByRole('option', {name: 'Página', exact: true}).waitFor();
-  await editor.press('Escape');
+  await workspace.getByRole('option', {name: 'Página', exact: true}).waitFor();
+  await page.keyboard.press('Escape');
   assert.equal(await addBlock.evaluate(node => node === document.activeElement), true);
   assert.equal(await addBlock.getAttribute('aria-expanded'), 'false');
   assert.deepEqual(await editor.evaluate(surface => surface.editor.getJSON()), beforeBlockMenu);
   await addBlock.press('Enter');
-  await body.getByRole('option', {name: 'Página', exact: true}).waitFor();
-  await editor.press('End');
-  await editor.press('ArrowUp');
-  await editor.press('ArrowUp');
-  await editor.press('Enter');
-  const create = form('Nova subpágina');
-  await create.getByLabel('Título', {exact: true}).fill('Sequência editorial');
-  await button('Criar página', create).click();
+  await workspace.getByRole('option', {name: 'Página', exact: true}).waitFor();
+  await page.keyboard.type('página');
+  await page.keyboard.press('Enter');
+  // The new page opens with its name ready to be written, and the link stays where it was asked for.
+  await checkTitle('Nova página');
+  await page.waitForFunction(() => document.activeElement?.matches('textarea[aria-label="Título da página"]'));
+  await page.keyboard.type('Sequência editorial');
+  await workspace.getByRole('status').filter({hasText: /^Editado agora$/}).waitFor();
+  await button('Lançamento', breadcrumb).click();
+  await checkTitle('Lançamento');
   const newLink = childPage('Sequência editorial');
   await newLink.waitFor();
   assert.equal(await newLink.count(), 1);
