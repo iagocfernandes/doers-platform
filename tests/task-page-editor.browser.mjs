@@ -77,6 +77,39 @@ try {
   await page.locator('.tiptap').evaluate(el => { const data = new DataTransfer(); data.setData('text/html', '<p>safe <strong>bold</strong><img src=x onerror="alert(1)"><script>alert(2)</script></p>'); el.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data })); });
   assert.equal(await page.locator('.tiptap img, .tiptap script').count(), 0);
   assert.match(await page.evaluate(() => instance.getText()), /safe bold/);
+
+  // Links, underline and colors come from pages and agents: they are read and kept, but nothing here makes them.
+  const id = n => `${n}`.repeat(8) + '-1111-4111-8111-111111111111';
+  const words = (text, ...marks) => ({ type: 'text', text, ...(marks.length && { marks }) });
+  const link = href => ({ type: 'link', attrs: { href } });
+  const rich = { type: 'doc', content: [
+    { type: 'paragraph', attrs: { blockId: id(1), color: 'red_background' }, content: [
+      words('Site', link('https://exemplo.test/a')), words(' e '), words('página', link('#work/pages/' + id(5))),
+      words(' com '), words('código', { type: 'bold' }, { type: 'textColor', attrs: { color: 'blue' } }, { type: 'code' }), words(' e '), words('traço', { type: 'underline' }),
+    ] },
+    { type: 'heading', attrs: { blockId: id(2), level: 2 }, content: [words('Ruim', link('javascript:alert(1)'))] },
+    { type: 'bulletList', attrs: { blockId: id(3) }, content: [
+      { type: 'listItem', attrs: { blockId: id(4), color: 'green' }, content: [{ type: 'paragraph', attrs: { blockId: id(6) }, content: [words('Item')] }] },
+    ] },
+  ] };
+  await page.evaluate(doc => { instance.destroy(); changes.length = 0; instance = mountTaskEditor(document.querySelector('#host'), { document: doc, onChange: (...args) => changes.push(args) }); }, rich);
+  const sorted = value => JSON.parse(JSON.stringify(value, (key, item) => key === 'marks' ? [...item].sort((a, b) => a.type.localeCompare(b.type)) : item));
+  const kept = await page.evaluate(() => instance.getJSON());
+  assert.deepEqual(sorted(kept), sorted(rich));
+  assert.equal(await page.evaluate(() => changes.length), 0);
+  assert.deepEqual(await page.locator('.tiptap a').evaluateAll(links => links.map(node => [node.getAttribute('href'), node.target, node.rel])),
+    [['https://exemplo.test/a', '_blank', 'noopener noreferrer nofollow'], ['#work/pages/' + id(5), '', ''], [null, '', '']]);
+  assert.equal(await page.locator('li[data-color=green]').count(), 1);
+  await page.locator('.tiptap li p').click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' https://exemplo.test/b ');
+  await page.keyboard.press('ControlOrMeta+u');
+  await page.keyboard.type('fim');
+  await page.locator('.tiptap').evaluate(el => { const data = new DataTransfer(); data.setData('text/html', '<a href="https://exemplo.test/c">c</a> <u>u</u>'); el.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data })); });
+  const typed = await page.evaluate(() => instance.getJSON().content[2].content[0].content[0]);
+  assert.equal(typed.content.map(node => node.text).join(''), 'Item https://exemplo.test/b fimc u');
+  assert.equal(typed.content.some(node => node.marks), false);
+
   assert.deepEqual(errors, []);
   console.log('PASS: text fallback, edits, checklist, table, remount, read-only, HTML paste');
 } finally { await browser.close(); await new Promise(resolve => server.close(resolve)); }

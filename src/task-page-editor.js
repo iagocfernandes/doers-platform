@@ -6,6 +6,7 @@ import { TableKit } from '@tiptap/extension-table';
 import { TextSelection } from '@tiptap/pm/state';
 import { identifyBlocks, PageBlockIdentity, linkedWorkViewNode, mountBlockTools, validViewConfig } from './task-page-blocks.js';
 import { workspacePageId, workspacePageLinkNode } from './workspace-page-link.js';
+import { pageFormats, storedDocument } from './page-formats.js';
 
 // Legacy descriptions are text, including strings that resemble HTML.
 function textDocument(text) {
@@ -155,11 +156,11 @@ export function mountTaskEditor(host, { document = null, description = '', readO
   });
   editor = new Editor({
     element: surface,
-    extensions: [PageBlockIdentity, WorkspaceToggle, WorkspaceViewTabs, ...(fileAttachments ? [TaskFile] : []), linkedWorkViewNode(host,()=>linkedViews), ...(workspacePages ? [workspacePageLinkNode(host.ownerDocument,()=>workspacePages)] : []), StarterKit.configure({ link: false, underline: false, codeBlock: false, heading: { levels: [1, 2, 3] } }), TaskList, TaskItem.configure({ nested: true }), TableKit],
+    extensions: [PageBlockIdentity, WorkspaceToggle, WorkspaceViewTabs, ...(fileAttachments ? [TaskFile] : []), linkedWorkViewNode(host,()=>linkedViews), ...(workspacePages ? [workspacePageLinkNode(host.ownerDocument,()=>workspacePages)] : []), ...pageFormats({openLink: workspacePages?.open}), StarterKit.configure({ link: false, underline: false, code: false, codeBlock: false, heading: { levels: [1, 2, 3] } }), TaskList, TaskItem.configure({ nested: true }), TableKit],
     content: identifyBlocks(document || textDocument(description)),
     editable: !readOnly,
     editorProps: { attributes: { 'aria-label': 'Conteúdo da página', 'aria-multiline': 'true', role: 'textbox' } },
-    onUpdate: ({ editor: updated }) => onChange(updated.getJSON(), updated.getText({ blockSeparator: '\n' })),
+    onUpdate: ({ editor: updated }) => onChange(storedDocument(updated.getJSON()), updated.getText({ blockSeparator: '\n' })),
     onSelectionUpdate: () => updateToolbar(),
     onTransaction: ({transaction}) => {
       if (uploadBookmark) uploadBookmark = uploadBookmark.map(transaction.mapping);
@@ -368,7 +369,7 @@ export function mountTaskEditor(host, { document = null, description = '', readO
       const blank = last?.type.name === 'paragraph' && !last.content.size && doc.childCount > 1;
       return openWorkspacePagePicker({at: doc.content.size - (blank ? last.nodeSize : 0)});
     },
-    getJSON: () => editor.getJSON(),
+    getJSON: () => storedDocument(editor.getJSON()),
     getText: () => editor.getText({ blockSeparator: '\n' }),
     destroy: () => { destroyed=true; pendingInsert=null; host.ownerDocument.removeEventListener('pointerdown', onDocumentPointerDown); blockTools.destroy(); editor.destroy(); container.remove(); },
   };

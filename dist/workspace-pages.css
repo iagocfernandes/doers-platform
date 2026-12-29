@@ -20,6 +20,24 @@
   --ws-blue: #2783de;
   --ws-red: #cf5148;
   --ws-shadow: 0 20px 24px #1919190d, 0 5px 8px #19191907, 0 0 0 1px #2a1c0012;
+  --ws-text-gray: #7d7a75;
+  --ws-text-brown: #9f765a;
+  --ws-text-orange: #d27b2d;
+  --ws-text-yellow: #cb9434;
+  --ws-text-green: #50946e;
+  --ws-text-blue: #387dc9;
+  --ws-text-purple: #9a6bb4;
+  --ws-text-pink: #c14c8a;
+  --ws-text-red: #cf5148;
+  --ws-back-gray: #f0efed;
+  --ws-back-brown: #f5ede9;
+  --ws-back-orange: #fbebde;
+  --ws-back-yellow: #f9f3dc;
+  --ws-back-green: #e8f1ec;
+  --ws-back-blue: #e5f2fc;
+  --ws-back-purple: #f3ebf9;
+  --ws-back-pink: #fae9f1;
+  --ws-back-red: #fce9e7;
   --ws-sidebar: 270px;
   --ws-column: 720px;
   --ws-gutter: 96px;
@@ -61,6 +79,15 @@
   --ws-empty: #474747;
   --ws-code: #ffffff08;
   --ws-shadow: 0 0 0 1px #383836, 0 14px 28px -6px #19191933, 0 2px 4px -1px #1919191e;
+  --ws-back-gray: #383836;
+  --ws-back-brown: #45362d;
+  --ws-back-orange: #53361f;
+  --ws-back-yellow: #504425;
+  --ws-back-green: #263d30;
+  --ws-back-blue: #233850;
+  --ws-back-purple: #3c2d47;
+  --ws-back-pink: #4e2b3c;
+  --ws-back-red: #502c29;
   color-scheme: dark;
 }
 .workspace-pages.is-navigation-open {grid-template-columns: var(--ws-sidebar) minmax(0, 1fr)}

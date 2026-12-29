@@ -174,6 +174,35 @@
 .workspace-pages.is-full-database-page .workspace-pages__editor .tiptap > :is(.task-linked-view, .workspace-view-tabs) {margin-inline: 0}
 .workspace-pages .workspace-pages__editor .tiptap > .task-page-file {margin: 6px 8px;border-color: var(--ws-line)}
 
+/* Words and blocks with a color, and links */
+.workspace-pages [data-color="gray"] {color: var(--ws-text-gray)}
+.workspace-pages [data-color="gray_background"] {background: var(--ws-back-gray)}
+.workspace-pages [data-color="brown"] {color: var(--ws-text-brown)}
+.workspace-pages [data-color="brown_background"] {background: var(--ws-back-brown)}
+.workspace-pages [data-color="orange"] {color: var(--ws-text-orange)}
+.workspace-pages [data-color="orange_background"] {background: var(--ws-back-orange)}
+.workspace-pages [data-color="yellow"] {color: var(--ws-text-yellow)}
+.workspace-pages [data-color="yellow_background"] {background: var(--ws-back-yellow)}
+.workspace-pages [data-color="green"] {color: var(--ws-text-green)}
+.workspace-pages [data-color="green_background"] {background: var(--ws-back-green)}
+.workspace-pages [data-color="blue"] {color: var(--ws-text-blue)}
+.workspace-pages [data-color="blue_background"] {background: var(--ws-back-blue)}
+.workspace-pages [data-color="purple"] {color: var(--ws-text-purple)}
+.workspace-pages [data-color="purple_background"] {background: var(--ws-back-purple)}
+.workspace-pages [data-color="pink"] {color: var(--ws-text-pink)}
+.workspace-pages [data-color="pink_background"] {background: var(--ws-back-pink)}
+.workspace-pages [data-color="red"] {color: var(--ws-text-red)}
+.workspace-pages [data-color="red_background"] {background: var(--ws-back-red)}
+.workspace-pages .workspace-pages__editor .tiptap > [data-color$="_background"] {border-radius: 4px}
+.workspace-pages .workspace-pages__editor .tiptap a:not(.workspace-page-link, .task-linked-view *) {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+  text-underline-offset: 3px;
+  opacity: .75;
+  cursor: pointer;
+}
+
 /* The handle beside a block */
 .workspace-pages .workspace-pages__editor .task-block-gutter {left: -42px;gap: 0;transition: opacity .1s ease}
 .workspace-pages .workspace-pages__editor .task-block-gutter button {
