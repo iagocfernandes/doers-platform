@@ -1,5 +1,6 @@
 import base64
 import contextlib
+import errno
 import hashlib
 import io
 import json
@@ -8,6 +9,7 @@ import stat
 import struct
 import tempfile
 import threading
+import tracemalloc
 import types
 import unittest
 import wave
@@ -17,7 +19,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from backend.office_actions import OfficeActions
-from backend.office_media import CHUNK_SIZE, MAX_FILE_SIZE, OfficeMedia, validate_content
+from backend.office_media import CHUNK_SIZE, MAX_FILE_SIZE, MAX_PARSED_JSON, OfficeMedia, validate_content
 from backend.operations import BrokerError
 from backend.test_office_actions import FakeNative
 from backend.test_platform import ORG_A, ORG_B, AGENT_A, AGENT_B, USER_A, USER_B
@@ -525,6 +527,60 @@ class OfficeMediaTests(unittest.TestCase):
         result = self.request('office_list')['conversations'][0]
         self.assertEqual(result['status'], 'failed')
         self.assertEqual(result['runs'][0]['error_code'], 'native_office_rejected')
+
+    def test_checking_a_file_never_takes_much_more_memory_than_the_file(self):
+        entry = struct.pack('<4s4B4HL2L5H2L', b'PK\x01\x02', 20, 0, 20, 0, 0, 0, 0, 33, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0) + b'a'
+        count = (MAX_FILE_SIZE - 100) // len(entry)
+        directory = entry * count
+        crowded = (directory + struct.pack('<4sQ2H2L4Q', b'PK\x06\x06', 44, 45, 45, 0, 0, count, count, len(directory), 0) +
+                   struct.pack('<4sLQL', b'PK\x06\x07', 0, len(directory), 1) +
+                   struct.pack('<4s4H2LH', b'PK\x05\x06', 0, 0, 65535, 65535, 0xffffffff, 0xffffffff, 0))
+        for name, data, accepted in (('a.json', b'[' + b'[],' * ((MAX_FILE_SIZE - 8) // 3) + b'0]', True),
+                                     ('b.json', b'[' + b'[],' * (MAX_PARSED_JSON // 3 - 2) + b'0]', True),
+                                     ('a.txt', ('😀' + 'x' * 100).encode() * (MAX_FILE_SIZE // 104), True),
+                                     ('a.docx', crowded, False)):
+            with self.subTest(name):
+                self.assertLessEqual(len(data), MAX_FILE_SIZE)
+                tracemalloc.start()
+                try:
+                    with contextlib.nullcontext() if accepted else self.assertRaises(BrokerError):
+                        validate_content(name, data)
+                    self.assertLess(tracemalloc.get_traced_memory()[1], 48 * 1024 * 1024)
+                finally:
+                    tracemalloc.stop()
+        for data in (b'{"a":', b'\xff', b'[1]\x00', b' ' * MAX_PARSED_JSON + b'\xe2\x82'):
+            with self.assertRaises(BrokerError):
+                validate_content('a.json', data)
+        validate_content('a.json', b'\xef\xbb\xbf{"a": 1}')
+
+    def test_a_full_room_tells_the_person_instead_of_waiting(self):
+        inside = 'agent-' + 'a' * 16
+        room = self.room(inside)
+        self.office.bindings[(ORG_A, AGENT_A)] = frozenset(('default', inside))
+        self.office._refresh_profiles = lambda _context: None
+        mkdir = os.mkdir
+
+        def full(name, mode=0o777, *, dir_fd=None):
+            raise OSError(errno.ENOSPC, 'full')
+
+        def status(profile):
+            _, data = self.create(message='Olá', profile_ids=[profile])
+            with patch('os.mkdir', full):
+                self.office.tick()
+            run = self.request('office_get', conversation_id=data['conversation_id'])['conversations'][0]['runs'][0]
+            return run['status'], run['error_code']
+        self.assertEqual(status(inside), ('failed', 'agent_room_full'))
+        self.assertEqual(self.native.calls, [])
+        # The server's own disk is another matter: the request is kept and tried again.
+        self.assertEqual(status('default'), ('queued', 'native_office_unavailable'))
+        self.assertIs(os.mkdir, mkdir)
+        # An attachment that no longer fits ends the same way.
+        _, data = self.create([self.upload()], 'Leia', profile_ids=[inside])
+        with patch('os.fsync', side_effect=OSError(errno.ENOSPC, 'full')):
+            self.office.tick()
+        run = self.request('office_get', conversation_id=data['conversation_id'])['conversations'][0]['runs'][0]
+        self.assertEqual((run['status'], run['error_code']), ('failed', 'agent_room_full'))
+        self.assertTrue(room.is_dir())
 
     def test_office_documents_are_containers_without_path_traversal(self):
         for name, prefix in [('file.docx', 'word/'), ('file.xlsx', 'xl/'), ('file.pptx', 'ppt/')]:

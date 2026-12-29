@@ -30,6 +30,8 @@ UID = 10999  # O mesmo do Dockerfile; não existe no servidor, então fora da sa
 MARK = '.ativa'
 # Ao fechar a conexão, o Hermes baixa a pasta dele na sala inteira antes de conferir o tamanho. O corte fica do lado
 # do servidor, porque dentro da sala o agente poderia desfazê-lo. As entregas não passam por aqui.
+DISK = 2048  # MB
+SLACK = 4 << 30  # O que continua livre no servidor depois de reservar o disco de uma sala.
 LIMIT = 256 * 1024 * 1024
 
 
@@ -101,20 +103,35 @@ def unit_name(room):
     return run('systemd-escape', '--path', '--suffix=mount', room / 'disco', capture_output=True).stdout.strip()
 
 
+def image_file(new, size):
+    with open(new, 'wb') as stream:
+        os.fchmod(stream.fileno(), 0o600)
+        stream.truncate(size)
+    # Sem estas opções, o Linux termina de formatar depois de montar e devolve ao servidor parte do espaço reservado.
+    run('mkfs.ext4', '-q', '-F', '-m', '0', '-E', 'nodiscard,lazy_itable_init=0,lazy_journal_init=0', new)
+    with open(new, 'r+b') as stream:  # Reserva só o que falta; o que já foi gravado fica como está.
+        os.posix_fallocate(stream.fileno(), 0, size)
+        os.fsync(stream.fileno())
+    if new.stat().st_blocks * 512 < size:
+        raise SystemExit('O servidor não reservou o disco da sala.')
+
+
 def disk(room, megabytes, units):
     """Tudo o que a sala grava fica em um disco de tamanho fixo, já reservado: cheio, ele só atrapalha a própria sala."""
     file, new = room / 'disco.img', room / 'disco.novo'
-    if not file.exists():
-        with open(new, 'wb') as stream:
-            os.fchmod(stream.fileno(), 0o600)
-            stream.truncate(megabytes * 1024 * 1024)
-        # Sem estas opções, o Linux termina de formatar depois de montar e devolve ao servidor parte do espaço reservado.
-        run('mkfs.ext4', '-q', '-F', '-m', '0', '-E', 'nodiscard,lazy_itable_init=0,lazy_journal_init=0', new)
-        with open(new, 'r+b') as stream:  # Reserva só o que falta; o que já foi gravado fica como está.
-            os.posix_fallocate(stream.fileno(), 0, megabytes * 1024 * 1024)
-            os.fsync(stream.fileno())
-        if new.stat().st_blocks * 512 < megabytes * 1024 * 1024:
-            raise SystemExit('O servidor não reservou o disco da sala.')
+    size = (megabytes or DISK) * 1024 * 1024
+    if file.exists():
+        if megabytes and file.stat().st_size != size:
+            raise SystemExit('Esta sala já tem um disco de outro tamanho; nada mudou nele.')
+    else:
+        new.unlink(missing_ok=True)
+        if shutil.disk_usage(room).free < size + SLACK:
+            raise SystemExit(f'O servidor precisa ter {(size + SLACK) >> 20} MB livres para criar esta sala.')
+        try:
+            image_file(new, size)
+        except BaseException:
+            new.unlink(missing_ok=True)  # O que já foi reservado volta para o servidor.
+            raise
         new.rename(file)
     folder(room / 'disco', 0, 0, 0o755)
     write(units / unit_name(room), mount_unit(room), 0, 0, 0o644)
@@ -163,8 +180,9 @@ def create(profile, base, owner, ssh, units, megabytes):
     keys(profile, room, owner)
     write(room / 'porta.py', (SOURCE / 'porta.py').read_text(), 0, 0, 0o644)
     write(ssh / f'doers-sala-{profile}.conf', ssh_config(profile, room), 0, 0, 0o644)
+    # O que a sala anterior deixou junto do socket não serve mais e poderia ocupar o lugar dele.
+    run('rm', '-rf', '--one-file-system', room / 'disco/porta')
     folder(room / 'disco/porta', UID, owner.pw_gid, 0o750)
-    (room / 'disco/porta/porta.sock').unlink(missing_ok=True)
     # A sala entra pelo grupo: abre as pastas de cada execução, mas não cria nem troca nada neste nível.
     folder(room / 'disco/entregas', owner.pw_uid, owner.pw_gid, 0o750)
     run(*container(profile, base, owner.pw_gid), stdout=subprocess.DEVNULL)
@@ -200,12 +218,14 @@ def erase(profile, base, units):
     room = base / profile
     if exists(profile):
         raise SystemExit('Desmonte a sala antes de apagar.')
-    run('systemctl', 'disable', '--quiet', '--now', unit_name(room))
+    if (units / unit_name(room)).exists():
+        run('systemctl', 'disable', '--quiet', '--now', unit_name(room))
     if os.path.ismount(room / 'disco'):
         raise SystemExit('O disco da sala ainda está em uso; nada foi apagado.')
     (units / unit_name(room)).unlink(missing_ok=True)
     run('systemctl', 'daemon-reload')
-    shutil.rmtree(room)
+    if room.exists():
+        shutil.rmtree(room)
 
 
 def main():
@@ -214,13 +234,13 @@ def main():
     parser.add_argument('perfil')
     parser.add_argument('--base', type=Path, default=Path('/srv/doers/salas'))
     parser.add_argument('--usuario', default='steve-staging')
-    parser.add_argument('--disco', type=int, default=2048, help='tamanho em MB, reservado ao criar')
+    parser.add_argument('--disco', type=int, help=f'tamanho em MB, reservado ao criar ({DISK})')
     parser.add_argument('--ssh', type=Path, default=Path('/etc/ssh/ssh_config.d'))
     parser.add_argument('--unidades', type=Path, default=Path('/etc/systemd/system'))
     options = parser.parse_args()
     if not PROFILE.fullmatch(options.perfil):
         raise SystemExit('Só agentes criados pelo painel têm sala.')
-    if not options.base.is_absolute() or options.disco < 64:
+    if not options.base.is_absolute() or options.disco is not None and options.disco < 64:
         raise SystemExit('Pasta ou tamanho de disco inválido.')
     owner = pwd.getpwnam(options.usuario)
     if options.acao == 'criar':

@@ -25,7 +25,7 @@ O Hermes já sabe trabalhar em outra máquina (`terminal.backend: ssh`), com con
 - Sem rede. O Hermes entra por um socket, com uma chave que só serve naquela sala. A pesquisa na web continua pela ferramenta própria do agente, fora da sala.
 - Sem privilégios, com o sistema só para leitura e um usuário que não existe no servidor.
 - Limites: 1 GB de memória, um processador, 256 processos e 100 MB por arquivo.
-- Grava no servidor só em um disco próprio de 2 GB, reservado ao criar a sala. Nele ficam a pasta das entregas, a única que o painel lê, e a do socket. Cheio, ele atrapalha apenas a própria sala. O resto é temporário e some quando ela reinicia.
+- Grava no servidor só em um disco próprio de 2 GB, reservado ao criar a sala, que só acontece se o servidor continuar com 4 GB livres. Nele ficam a pasta das entregas, a única que o painel lê, e a do socket. Cheio, ele atrapalha apenas a própria sala. O resto é temporário e some quando ela reinicia.
 - As pastas acima desse disco, as chaves e a configuração são só do root. O Hermes lê a chave dele pelo grupo.
 - O que a sala escreve na cópia das Skills não volta ao servidor (`sync_back_max_bytes: 0`).
 - O servidor corta a conexão depois de receber 256 MB da sala. Ao fechar, o Hermes baixa a pasta dele na sala inteira antes de conferir o tamanho, e isso poderia encher o disco. As entregas não passam por essa conexão. O limite é da conexão inteira, que serve a vários comandos: depois do corte, a ação em andamento dá erro e a seguinte abre outra.
@@ -44,7 +44,7 @@ Em cada conversa, o painel informa quais agentes entregam só texto. A instruç�
 - A sala não instala programas nem baixa imagens da internet. Imagens entram como anexo do pedido.
 - Não há voz nem transcrição dentro dela.
 - As conversas do mesmo agente dividem a mesma sala.
-- Cópias de trabalho antigas ocupam o disco da sala até a conversa ser excluída; se ele encher, o agente recebe erro ao gravar.
+- Cópias de trabalho antigas ocupam o disco da sala até a conversa ser excluída; se ele encher, o agente recebe erro ao gravar, e um pedido novo termina com o aviso de que é preciso excluir conversas antigas. Ainda não há limpeza automática.
 - O painel apaga o que o agente entrega, mas não uma subpasta que o próprio agente feche só para si (permissão 700).
 - Uma rotina de canal criada antes da sala guarda a pasta antiga; ela precisa ser salva de novo.
 - O usuário do Hermes também consegue entrar na sala. Ela protege os outros agentes do agente, não o contrário.

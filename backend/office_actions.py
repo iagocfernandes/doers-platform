@@ -32,7 +32,7 @@ from backend.office_channels import OfficeChannels, INSTRUCTIONS as CHANNEL_INST
 from backend.office_routines import OPERATIONS as ROUTINES
 from backend.office_live import OfficeLive
 from backend.office_steering import OfficeSteering
-from backend.office_media import OfficeMedia
+from backend.office_media import ROOM_FULL, OfficeMedia
 from backend.office_work import OfficeWork, identifier as work_identifier, text as work_text, due as work_due, STATUSES as WORK_STATUSES, PRIORITIES as WORK_PRIORITIES
 from backend.office_chat_work import OfficeChatWork
 from backend.office_work_execution import OfficeWorkExecution
@@ -605,6 +605,7 @@ def _matches_profile(answer, profile):
 def run_error_message(run):
     return {UNVERIFIED: 'Não foi possível confirmar a resposta. Seu pedido foi salvo e pode já ter sido executado. Confira antes de reenviar.',
             'native_office_rejected': 'O Hermes recusou a solicitação. Confira a conexão e as permissões deste perfil.',
+            ROOM_FULL: 'O espaço de arquivos deste agente está cheio. Exclua conversas antigas com ele para liberar espaço e envie o pedido de novo.',
             'native_run_unknown': 'O Hermes ainda não confirmou o estado desta execução.',
             'native_office_unavailable': 'A conexão com o Hermes está temporariamente indisponível.',
             REVOKED: 'O pedido não foi iniciado: quem o fez não tem mais acesso para executar.' if not run['attempts'] else
@@ -1635,7 +1636,7 @@ class OfficeActions:
                         code = UNVERIFIED
                     else:
                         self.db.execute('UPDATE office_session_checks SET failures=failures+1,deadline=? WHERE run=?', (deadline, run['id']))
-                if code in ('native_office_rejected', UNVERIFIED):
+                if code in ('native_office_rejected', ROOM_FULL, UNVERIFIED):
                     self._finish(run, 'failed', '', error=code)
                 elif code == 'native_run_unknown':
                     self.db.execute('UPDATE office_runs SET status=?,error=?,updated=? WHERE id=?', ('unknown', code, time.time(), run['id']))

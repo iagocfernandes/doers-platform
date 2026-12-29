@@ -27,6 +27,7 @@ def connect(path):
         found = os.lstat(path)
     if not stat.S_ISSOCK(found.st_mode):
         raise SystemExit('A porta da sala não é um socket.')
+    room.settimeout(10)  # Quem escuta pode nunca aceitar.
     room.connect(path)
     return room
 
@@ -72,5 +73,5 @@ def relay(room, limit, patience):
 
 
 if __name__ == '__main__':
-    with suppress(ConnectionError):
+    with suppress(ConnectionError, TimeoutError):
         relay(connect(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]) if len(sys.argv) > 3 else 60)

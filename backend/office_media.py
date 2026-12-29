@@ -1,6 +1,8 @@
 """Durable, owner-scoped Office media; browser inputs never select filesystem paths."""
 import base64
 import binascii
+import codecs
+import errno
 import hashlib
 import io
 import json
@@ -23,6 +25,8 @@ CHUNK_SIZE = 8192  # Fits the private broker's 16 KiB request envelope after bas
 MAX_FILE_SIZE = 20 * 1024 * 1024
 MAX_ACTOR_BYTES = 100 * 1024 * 1024
 MAX_ORGANIZATION_BYTES = 1024 * 1024 * 1024
+MAX_PARSED_JSON = 1024 * 1024  # A larger one may take some thirty times its size in memory: it is only checked as text.
+MAX_ZIP_DIRECTORY = 1024 * 1024
 MAX_ATTACHMENTS = 5
 MAX_REFUSED = 10
 TYPES = {
@@ -36,6 +40,7 @@ TYPES = {
 }
 
 MEDIA = re.compile(r'''MEDIA:\s*(?:"([^"\n]*)"|'([^'\n]*)'|([^\s<>]+))''')
+ROOM_FULL = 'agent_room_full'
 ROOM_FOLDER = Path('disco/entregas')  # Of each agent, inside the folder of the rooms (deploy/ops/sala-do-agente.py).
 ROOM_INSTRUCTIONS = (
     'Seu terminal e seus arquivos ficam na sua própria sala de trabalho, sem internet e sem instalar programas. '
@@ -84,10 +89,13 @@ def validate_content(filename, data):
     valid = False
     if ext in ('.txt', '.md', '.csv', '.json'):
         try:
-            value = data.decode('utf-8-sig')
-            valid = '\x00' not in value
-            if ext == '.json':
-                json.loads(value)
+            decoder = codecs.getincrementaldecoder('utf-8-sig')()
+            for start in range(0, len(data), 65536):  # In pieces: the whole text at once may take four times its size.
+                decoder.decode(data[start:start + 65536])
+            decoder.decode(b'', final=True)
+            valid = b'\x00' not in data
+            if ext == '.json' and len(data) <= MAX_PARSED_JSON:
+                json.loads(data.decode('utf-8-sig'))
         except (UnicodeError, ValueError, RecursionError):
             valid = False
     elif ext == '.pdf':
@@ -112,6 +120,10 @@ def validate_content(filename, data):
         valid = len(data) >= 12 and data[4:8] == b'ftyp'
     elif ext in ('.docx', '.xlsx', '.pptx'):
         try:
+            # What ZipFile itself reads first. It lists the whole directory in memory before anyone can count the entries.
+            end = zipfile._EndRecData(io.BytesIO(data))
+            if not end or end[zipfile._ECD_SIZE] > MAX_ZIP_DIRECTORY:
+                raise zipfile.BadZipFile
             with zipfile.ZipFile(io.BytesIO(data)) as archive:
                 entries = archive.infolist()
                 prefix = {'.docx': 'word/', '.xlsx': 'xl/', '.pptx': 'ppt/'}[ext]
@@ -410,6 +422,11 @@ class OfficeMedia:
         """Agents created by the panel that have no room: they cannot open or create files."""
         return sorted(p for p in profiles if PANEL_AGENT.fullmatch(p) and self.room(p) is None)
 
+    def _unavailable(self, error, path):
+        """A full room says so. Trying again, as with the server, would not make space in it."""
+        full = error.errno in (errno.ENOSPC, errno.EDQUOT) and self.rooms is not None and path.is_relative_to(self.rooms)
+        return BrokerError(ROOM_FULL, 507) if full else BrokerError('native_office_unavailable', 503)
+
     def folders(self, run_id):
         """Every place where this run or routine may have left working copies."""
         identifier(run_id)
@@ -446,8 +463,8 @@ class OfficeMedia:
                         os.fchmod(directory, 0o770)
                 finally:
                     os.close(directory)
-        except OSError:
-            raise BrokerError('native_office_unavailable', 503) from None
+        except OSError as error:
+            raise self._unavailable(error, root) from None
         finally:
             if run_fd is not None:
                 os.close(run_fd)
@@ -476,8 +493,8 @@ class OfficeMedia:
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temporary, path.name, src_dir_fd=directory, dst_dir_fd=directory)
-        except OSError:
-            raise BrokerError('native_office_unavailable', 503) from None
+        except OSError as error:
+            raise self._unavailable(error, path) from None
         finally:
             try:
                 os.unlink(temporary, dir_fd=directory)

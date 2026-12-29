@@ -157,6 +157,9 @@ def main():
                                        revision=manager.list()['revision'], idempotency_key=str(uuid4())), str(uuid4()))['id']
         created, plain = create('Com sala'), create('Sem sala')
         rooms = ('--base', halls, '--usuario', me, '--disco', '300')
+        small = subprocess.run(['sudo', '-n', 'python3', '-IB', SCRIPT, 'criar', created, '--base', halls, '--usuario', me, '--disco', '90000000'],
+                               capture_output=True, text=True, check=False)
+        assert small.returncode and 'MB livres' in small.stderr and not list((halls / created).glob('disco*')), small
         sudo('python3', '-IB', SCRIPT, 'criar', created, *rooms)
         sudo('python3', '-IB', SCRIPT, 'conferir', created, *rooms)
         done.append('montar')
@@ -414,6 +417,12 @@ except OSError:
 
         subprocess.run([sys.executable, '-m', 'backend.agent_room', 'desligar', created], check=True)
         assert 'terminal' not in native.config(created) and not set(ROOM_TOOLSETS) & set(native.config(created)['platform_toolsets']['api_server'])
+        # A sala deixa uma pasta no lugar do socket e é montada de novo, com o disco e as entregas de antes.
+        kept = sorted(path.name for path in shared.iterdir())
+        subprocess.run(['docker', 'exec', 'doers-sala-' + created, 'sh', '-c', 'rm -f /run/sala/porta.sock; mkdir -p /run/sala/porta.sock/x'], check=True)
+        sudo('python3', '-IB', SCRIPT, 'desmontar', created, *rooms)
+        sudo('python3', '-IB', SCRIPT, 'criar', created, *rooms)
+        assert sorted(path.name for path in shared.iterdir()) == kept, kept
         sudo('python3', '-IB', SCRIPT, 'desmontar', created, *rooms)
         assert office.media.text_only((created,)) == [created] and shared.is_dir()
         sudo('python3', '-IB', SCRIPT, 'apagar', created, *rooms)
