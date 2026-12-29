@@ -15,7 +15,7 @@ try{
  await page.goto(base+'/dist/index.html');
  await page.evaluate(async()=>{
   document.body.className='platform-ready';document.body.dataset.area='team';document.querySelector('.agent-heading').hidden=true;
-  document.querySelector('#breadcrumb-agent').textContent='Escritório de exemplo';document.querySelector('#breadcrumb-area').textContent='Agentes';
+  document.querySelector('#breadcrumb-agent').textContent='Escritório de exemplo';document.querySelector('#breadcrumb-area').textContent='Agents';
   const {mountShellPicker}=await import('/dist/shell-picker.js');
   mountShellPicker(document.querySelector('#workspace-picker'),{kind:'workspace',items:[{id:'example',name:'Doers · exemplo',description:'Seu espaço de trabalho'}],value:'example',onSelect:()=>{}});
   mountShellPicker(document.querySelector('#agent-picker'),{kind:'agent',items:[{id:'default',name:'Steve',description:'Operador estratégico'}],value:'default',onSelect:()=>{}});

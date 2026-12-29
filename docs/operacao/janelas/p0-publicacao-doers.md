@@ -734,3 +734,15 @@ Ensaio P0 no commit exato: [52411204773](https://github.com/iagocfernandes/doers
 **Teste do titular:** aprovado, com o Steve real. Ele criou uma página restrita e uma base com três registros, e depois encontrou as duas. O titular viu um defeito que já existia: com o menu lateral recolhido, a página ampliada ficava espremida na coluna da lista de conversas.
 
 **Ainda não comprovado nesta release:** duas pessoas reais com acessos diferentes no mesmo canal; celular físico, Safari e leitor de tela.
+
+## Vigésima nona publicação, 29/12/2026
+
+Release `ec5b3f3650968a2953ae63be822e9d666124d519`, no painel de teste da Doers. Substitui `2e26544`. Corrige a página ampliada, que ficava espremida com o menu recolhido, e dá às situações dos cartões [cores que seguem o significado](../../decisoes/26-conversas-e-canais.md) (PR #183). Nenhuma migration no Supabase.
+
+Ensaio P0 no commit exato: [52541465430](https://github.com/iagocfernandes/doers-platform/actions/runs/52541465430), aprovado.
+
+**A troca:** concluída, sem volta automática. Dos contêineres do servidor, só o do painel de teste mudou. Conversas e modelos iguais. Os 144 arquivos conferidos da tela têm o mesmo SHA-256 do commit.
+
+**Teste do titular:** aprovado.
+
+**Ainda não comprovado nesta release:** duas pessoas reais com acessos diferentes no mesmo canal; celular físico, Safari e leitor de tela.

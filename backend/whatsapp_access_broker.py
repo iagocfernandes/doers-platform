@@ -1658,7 +1658,7 @@ class AccessController:
                                   'use Lembretes no ClickUp. Se preferir registrar como tarefa, peça para eu criá-la.')
                 elif any(context.get(key) for key in ('clickup_task_requested', 'clickup_task_needs_title',
                                                        'clickup_reminder_requested', 'clickup_task_update_requested')):
-                    answer = 'O acesso ao ClickUp está indisponível agora. Confira a conexão em Integrações no Doers.'
+                    answer = 'O acesso ao ClickUp está indisponível agora. Confira a conexão em Integrations no Doers.'
             if (answer is None and group and context['gustavo_defaults']
                     and context['role'] in ('admin', 'operator', 'member')
                     and group_reminder_requested(item.get('addressed_request', message))):

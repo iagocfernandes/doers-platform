@@ -41,7 +41,7 @@ const accountToggle=document.querySelector('#account-toggle');
 const accountMenu=document.querySelector('#account-menu');
 const accountAppearanceToggle=document.querySelector('#account-appearance-toggle');
 const accountAppearanceOptions=document.querySelector('#account-appearance-options');
-const areaNames={welcome:'Boas-vindas',today:'Hoje',overview:'Visão geral',routines:'Rotinas',processes:'Processos',knowledge:'Conhecimento',memory:'Memória',rules:'Regras oficiais',connections:'Conexões',office:'Escritório',conversations:'Conversas',work:'Espaço de trabalho',intelligence:'IA e modelo',team:'Agentes',integrations:'Integrações',organization:'Configurações','assistant-consent':'Autorizar assistente','whatsapp-onboarding':'Configuração do WhatsApp'};
+const areaNames={welcome:'Boas-vindas',today:'Home',overview:'Overview',routines:'Routines',processes:'Skills',knowledge:'Knowledge',memory:'Memória',rules:'Regras oficiais',connections:'Conexões',office:'Office',conversations:'Chat',work:'Work',intelligence:'IA e modelo',team:'Agents',integrations:'Integrations',organization:'Configurações','assistant-consent':'Autorizar assistente','whatsapp-onboarding':'Configuração do WhatsApp'};
 let data=null,error=null,loading=false,requestId=0,query='',filter='all';
 let processQuery='',processCategory='all',selectedProcess='',routineActions=new Map(),openRoutines=new Set(),memoryActions=new Map(),processActions=new Map();
 let memoryDraft=null,routineDraft=null;
@@ -147,9 +147,9 @@ function updateShellNavigation(){
  settingsTab.hidden=settingsSeparator.hidden=!settingsIntegration;
  const selected=agents.find(a=>a.id===agentId),org=organizations.find(o=>o.id===organizationId);
  refresh.hidden=isSaas()&&(!user||authScreen==='update'||(current==='connections'&&org?.role==='owner'&&!!whatsappManagementURL(selected)));
- document.querySelector('#breadcrumb-agent').textContent=current==='intelligence'?'Agentes':global?(org?.name||'Seu escritório'):(selected?.name||'Steve');
+ document.querySelector('#breadcrumb-agent').textContent=current==='intelligence'?'Agents':global?(org?.name||'Seu escritório'):(selected?.name||'Steve');
  document.querySelector('#breadcrumb-area').textContent=current==='intelligence'?`${selected?.name||'Agente'} · IA e modelo`:
-  current==='connections'&&isSaas()?'Canais':areaNames[current]||'Seu espaço';
+  current==='connections'&&isSaas()?'Messaging':areaNames[current]||'Seu espaço';
  document.querySelectorAll('[data-page]').forEach(link=>{const active=link.dataset.page===current||(link.dataset.page==='team'&&current==='intelligence')||(link.dataset.page==='knowledge'&&['memory','rules'].includes(current));link.classList.toggle('active',active);if(active)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current')});
 }
 function setAccountAppearanceOpen(open){
@@ -257,7 +257,7 @@ async function load(){
   if(id!==requestId||context!==contextId)return;
   const unauthorized=results.find(r=>r.status==='rejected'&&r.reason.status===401);if(unauthorized)throw unauthorized.reason;
   const identity=agentIdentity(agentId,agents);
-  if(isSaas()&&results[1].status==='fulfilled'&&!matchesProcessScope(results[1].value,organizationId,identity))throw new Error('O serviço não confirmou os processos deste agente.');
+  if(isSaas()&&results[1].status==='fulfilled'&&!matchesProcessScope(results[1].value,organizationId,identity))throw new Error('O serviço não confirmou as skills deste agente.');
   if(isSaas()&&results.some(r=>r.status==='fulfilled'&&!confirmsAgent(r.value)))throw new Error('O serviço não confirmou os dados deste agente. Atualize para tentar novamente.');
   if(results[0].status==='rejected'&&!['connections','intelligence'].includes(page()))throw results[0].reason;
   routines=results[0].status==='fulfilled'?results[0].value:null;
@@ -543,7 +543,7 @@ function renderPage(){
    if(!target.agentId&&!loading){renderWhatsAppOnboardingChoice();return;}
    if(target.agentId===identity.parentId&&target.profileId===identity.profileId&&agents.some(a=>a.id===agentId)){renderTenantConnections();return;}
   }
-  content.innerHTML=heading('Configuração do WhatsApp',loading?'Abrindo o espaço de trabalho…':'Esta conta precisa ser responsável pelo espaço e ter acesso ao agente indicado.')+(!loading?'<a class="btn btn-secondary" href="#conversations">Ir para Conversas</a>':'');
+  content.innerHTML=heading('Configuração do WhatsApp',loading?'Abrindo o espaço de trabalho…':'Esta conta precisa ser responsável pelo espaço e ter acesso ao agente indicado.')+(!loading?'<a class="btn btn-secondary" href="#conversations">Ir para o Chat</a>':'');
   return;
  }
  if(isIntegrationPage(current)&&isSaas()&&organizationId&&agentId&&agents.some(a=>a.id===agentId)){renderTenantConnections();return}
@@ -887,13 +887,13 @@ function updateRoutineSnapshot(snapshot){
 function renderOverview(){
  const {agent,routines,runtime}=data;
  const ticket=contextId,org=organizationId,id=agentId;
- content.innerHTML=heading('Visão geral','Acompanhe as rotinas e os sinais disponíveis deste agente.')+`<div class="stat-grid"><div class="stat"><div class="stat-top">Rotinas configuradas</div><div class="stat-value">${esc(agent.routines_total)}</div></div><div class="stat"><div class="stat-top">Ativas</div><div class="stat-value">${esc(agent.routines_enabled)}</div></div><div class="stat"><div class="stat-top">Pausadas</div><div class="stat-value">${esc(agent.routines_paused)}</div></div></div><section class="card live-panel"><h3>Estado observado</h3><p>${esc(runtime?.scheduler?.status==='observed'?'Sinal recente do agendador':agent.runtime_label||'Sem confirmação de atividade do agente')}</p><p>O sinal do agendador informa apenas sua atividade. A saúde completa do agente e a entrega de mensagens precisam de confirmação própria.</p><dl>${detail('Rotinas que precisam de atenção',agent.routines_attention)}${detail('Último sinal do agendador',fmt(runtime?.scheduler?.last_seen_at||agent.scheduler_last_seen_at))}${detail('Consulta atualizada em',fmt(data.observed))}${detail('Fonte de rotinas atualizada em',fmt(routines.source_updated_at))}</dl><div class="live-inline-links"><a class="text-link" href="#routines">Ver rotinas →</a><a class="text-link" href="#connections">Ver conexões →</a></div></section><p class="live-note">Horários em ${esc(routines.timezone||'America/Sao_Paulo')} · Fonte: ${isSaas()?'Hermes · acesso por empresa':'Hermes local · perfil default'}</p>`;
+ content.innerHTML=heading('Overview','Acompanhe as rotinas e os sinais disponíveis deste agente.')+`<div class="stat-grid"><div class="stat"><div class="stat-top">Rotinas configuradas</div><div class="stat-value">${esc(agent.routines_total)}</div></div><div class="stat"><div class="stat-top">Ativas</div><div class="stat-value">${esc(agent.routines_enabled)}</div></div><div class="stat"><div class="stat-top">Pausadas</div><div class="stat-value">${esc(agent.routines_paused)}</div></div></div><section class="card live-panel"><h3>Estado observado</h3><p>${esc(runtime?.scheduler?.status==='observed'?'Sinal recente do agendador':agent.runtime_label||'Sem confirmação de atividade do agente')}</p><p>O sinal do agendador informa apenas sua atividade. A saúde completa do agente e a entrega de mensagens precisam de confirmação própria.</p><dl>${detail('Rotinas que precisam de atenção',agent.routines_attention)}${detail('Último sinal do agendador',fmt(runtime?.scheduler?.last_seen_at||agent.scheduler_last_seen_at))}${detail('Consulta atualizada em',fmt(data.observed))}${detail('Fonte de rotinas atualizada em',fmt(routines.source_updated_at))}</dl><div class="live-inline-links"><a class="text-link" href="#routines">Ver rotinas →</a><a class="text-link" href="#connections">Ver conexões →</a></div></section><p class="live-note">Horários em ${esc(routines.timezone||'America/Sao_Paulo')} · Fonte: ${isSaas()?'Hermes · acesso por empresa':'Hermes local · perfil default'}</p>`;
  if(isSaas()){const host=document.createElement('div');host.id='work-attention';content.prepend(host);void loadAttention(host,{ticket,org,id});}
 }
 function renderRoutines(){
  const {routines}=data;
  const canCreate=isSaas()&&routines.capabilities?.create===true;
- content.innerHTML=heading('Rotinas',canCreate?'Crie, ajuste, pause ou exclua os agendamentos deste agente.':'Ative ou pause os agendamentos quando seu acesso permitir.')+`${canCreate?routineCreateForm({processes:data.processes?.processes||[],timezone:routines.timezone||'America/Sao_Paulo',pending:routineActions.get('new')?.phase==='pending'}):''}<div class="toolbar"><label class="search-field"><input id="routine-search" type="search" placeholder="Buscar rotina..." aria-label="Buscar rotina"></label><select class="filter-select" id="routine-filter" aria-label="Filtrar rotinas"><option value="all">Todas</option><option value="active">Ativas</option><option value="paused">Pausadas</option><option value="attention">Atenção</option></select></div><p id="routine-count" class="section-summary"></p><div id="routine-feedback"></div><div id="routine-items"></div><p class="live-note">${isSaas()?'Estas rotinas pertencem ao ambiente vinculado pela Doers a este agente.':'O perfil principal inclui todas as rotinas registradas nele, inclusive nomes de outros clientes. O nome não define a quem pertence a rotina.'}</p><p class="live-note">Consulta: ${esc(fmt(routines.observed_at))} · Fonte atualizada: ${esc(fmt(routines.source_updated_at))} · Horários em ${esc(routines.timezone||'America/Sao_Paulo')}</p>`;
+ content.innerHTML=heading('Routines',canCreate?'Crie, ajuste, pause ou exclua os agendamentos deste agente.':'Ative ou pause os agendamentos quando seu acesso permitir.')+`${canCreate?routineCreateForm({processes:data.processes?.processes||[],timezone:routines.timezone||'America/Sao_Paulo',pending:routineActions.get('new')?.phase==='pending'}):''}<div class="toolbar"><label class="search-field"><input id="routine-search" type="search" placeholder="Buscar rotina..." aria-label="Buscar rotina"></label><select class="filter-select" id="routine-filter" aria-label="Filtrar rotinas"><option value="all">Todas</option><option value="active">Ativas</option><option value="paused">Pausadas</option><option value="attention">Atenção</option></select></div><p id="routine-count" class="section-summary"></p><div id="routine-feedback"></div><div id="routine-items"></div><p class="live-note">${isSaas()?'Estas rotinas pertencem ao ambiente vinculado pela Doers a este agente.':'O perfil principal inclui todas as rotinas registradas nele, inclusive nomes de outros clientes. O nome não define a quem pertence a rotina.'}</p><p class="live-note">Consulta: ${esc(fmt(routines.observed_at))} · Fonte atualizada: ${esc(fmt(routines.source_updated_at))} · Horários em ${esc(routines.timezone||'America/Sao_Paulo')}</p>`;
  const createForm=content.querySelector('[data-create-routine]');
  if(createForm){
   bindScheduleMode(createForm);
@@ -909,7 +909,7 @@ function renderList(){
  const recentAction=[...routineActions.entries()].at(-1);const recentName=recentAction&&data.routines.routines.find(r=>r.id===recentAction[0])?.name;content.querySelector('#routine-feedback').innerHTML=recentAction?`<p class="live-action-message live-action-${esc(recentAction[1].phase)}" role="status">${recentName?esc(recentName)+': ':''}${esc(recentAction[1].message)}</p>`:'';
  content.querySelector('#routine-items').innerHTML=list.length?`<div class="routine-list">${list.map(r=>{
   const action=routineActions.get(r.id),pending=action?.phase==='pending',allowed=r.capabilities?.toggle===true;
-  return `<details class="live-routine" data-routine-id="${esc(r.id)}" ${openRoutines.has(r.id)?'open':''}><summary><div class="live-routine-title"><strong>${esc(r.name)}</strong>${routineBadge(r)}<span>${esc(r.schedule?.display||'Agendamento não informado')}</span></div><div class="live-next"><small>PRÓXIMA EXECUÇÃO</small>${r.enabled?esc(fmt(r.next_run_at)):'Sem próxima execução'}${overdue(r)?'<em>Horário previsto já passou</em>':''}</div><span aria-hidden="true">⌄</span></summary><div class="live-routine-body"><dl class="live-details">${detail('Estado do agendamento',stateLabel(r))}${detail('Agendamento',r.schedule?.display)}${detail('Fuso horário',r.schedule?.timezone||data.routines.timezone)}${detail('Última execução',fmt(r.last_run_at))}${detail('Último resultado',r.status_label)}${detail('Modo de execução',r.execution_mode==='agent'?'Agente':r.execution_mode==='script'?'Script':'Não informado')}${detail('Destino',destinationLabel(r.destination_kind))}${detail('Processos configurados',r.skills?.length?r.skills.join(', '):'Nenhum informado')}</dl><div class="live-routine-controls"><button type="button" class="btn btn-secondary" data-talk-kind="routine" data-talk-id="${esc(r.id)}">${icon('chat')} Conversar sobre esta rotina</button>${allowed?`<button type="button" class="btn ${r.enabled?'btn-secondary':'btn-primary'}" data-toggle-routine="${esc(r.id)}" ${pending?'disabled':''}>${pending?'Confirmando alteração…':r.enabled?'Pausar rotina':'Ativar rotina'}</button>`:'<span class="live-note">Ativação e pausa indisponíveis para este acesso ou ambiente.</span>'}${isSaas()&&r.capabilities?.remove===true?`<button type="button" class="btn btn-danger" data-remove-routine="${esc(r.id)}" ${pending?'disabled':''}>Excluir rotina</button>`:''}<span class="live-note">Pausar impede novos disparos; uma execução já iniciada pode continuar. Ativar uma rotina atrasada pode dispará-la na próxima verificação.</span></div>${r.capabilities?.edit===true?routineEditForm(r,pending):'<p class="live-note live-controls-note">Nome e horário não podem ser alterados por este acesso ou ambiente.</p>'}<p class="live-note live-controls-note">A execução manual ainda não está disponível por esta tela.</p>${action?`<p class="live-action-message live-action-${esc(action.phase)}" role="status">${esc(action.message)}</p>`:''}${r.needs_attention&&r.last_status==='ok'?'<p class="live-attention">A entrega mais recente ou a configuração pode precisar de atenção.</p>':''}</div></details>`;
+  return `<details class="live-routine" data-routine-id="${esc(r.id)}" ${openRoutines.has(r.id)?'open':''}><summary><div class="live-routine-title"><strong>${esc(r.name)}</strong>${routineBadge(r)}<span>${esc(r.schedule?.display||'Agendamento não informado')}</span></div><div class="live-next"><small>PRÓXIMA EXECUÇÃO</small>${r.enabled?esc(fmt(r.next_run_at)):'Sem próxima execução'}${overdue(r)?'<em>Horário previsto já passou</em>':''}</div><span aria-hidden="true">⌄</span></summary><div class="live-routine-body"><dl class="live-details">${detail('Estado do agendamento',stateLabel(r))}${detail('Agendamento',r.schedule?.display)}${detail('Fuso horário',r.schedule?.timezone||data.routines.timezone)}${detail('Última execução',fmt(r.last_run_at))}${detail('Último resultado',r.status_label)}${detail('Modo de execução',r.execution_mode==='agent'?'Agente':r.execution_mode==='script'?'Script':'Não informado')}${detail('Destino',destinationLabel(r.destination_kind))}${detail('Skills configuradas',r.skills?.length?r.skills.join(', '):'Nenhum informado')}</dl><div class="live-routine-controls"><button type="button" class="btn btn-secondary" data-talk-kind="routine" data-talk-id="${esc(r.id)}">${icon('chat')} Conversar sobre esta rotina</button>${allowed?`<button type="button" class="btn ${r.enabled?'btn-secondary':'btn-primary'}" data-toggle-routine="${esc(r.id)}" ${pending?'disabled':''}>${pending?'Confirmando alteração…':r.enabled?'Pausar rotina':'Ativar rotina'}</button>`:'<span class="live-note">Ativação e pausa indisponíveis para este acesso ou ambiente.</span>'}${isSaas()&&r.capabilities?.remove===true?`<button type="button" class="btn btn-danger" data-remove-routine="${esc(r.id)}" ${pending?'disabled':''}>Excluir rotina</button>`:''}<span class="live-note">Pausar impede novos disparos; uma execução já iniciada pode continuar. Ativar uma rotina atrasada pode dispará-la na próxima verificação.</span></div>${r.capabilities?.edit===true?routineEditForm(r,pending):'<p class="live-note live-controls-note">Nome e horário não podem ser alterados por este acesso ou ambiente.</p>'}<p class="live-note live-controls-note">A execução manual ainda não está disponível por esta tela.</p>${action?`<p class="live-action-message live-action-${esc(action.phase)}" role="status">${esc(action.message)}</p>`:''}${r.needs_attention&&r.last_status==='ok'?'<p class="live-attention">A entrega mais recente ou a configuração pode precisar de atenção.</p>':''}</div></details>`;
  }).join('')}</div>`:`<div class="card empty-state"><h3>${data.routines.routines.length?'Nenhuma rotina encontrada':'Nenhuma rotina configurada'}</h3><p>${data.routines.routines.length?'Não há resultados para esta busca ou filtro.':'As rotinas deste agente aparecerão aqui.'}</p></div>`;
  content.querySelectorAll('[data-routine-id]').forEach(el=>el.ontoggle=()=>{if(el.open)openRoutines.add(el.dataset.routineId);else openRoutines.delete(el.dataset.routineId)});
  content.querySelectorAll('[data-toggle-routine]').forEach(button=>button.onclick=()=>toggleRoutine(button.dataset.toggleRoutine));
@@ -1020,16 +1020,16 @@ function readableBody(body){
  return out||'<p>Sem instruções adicionais disponíveis.</p>';
 }
 function renderProcesses(target=content){
- if(!data?.processes||!Array.isArray(data.processes.processes)){if(target===content)renderUnavailable('Processos',data?.processesError);else target.innerHTML=heading('Processos',data?.processesError||'Não foi possível consultar esta área.');return}
+ if(!data?.processes||!Array.isArray(data.processes.processes)){if(target===content)renderUnavailable('Skills',data?.processesError);else target.innerHTML=heading('Skills',data?.processesError||'Não foi possível consultar esta área.');return}
  const processes=data.processes.processes,categories=[...new Set(processes.map(p=>p.category||'Geral'))].sort((a,b)=>a.localeCompare(b,'pt-BR'));
- target.innerHTML=heading('Processos','Como o agente faz o trabalho. As rotinas definem quando ele acontece.')+`<div class="toolbar"><label class="search-field"><input id="process-search" type="search" placeholder="Buscar processo..." aria-label="Buscar processo"></label><select class="filter-select" id="process-category" aria-label="Categoria do processo"><option value="all">Todas as categorias</option>${categories.map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('')}</select></div><p class="section-summary" id="process-count"></p><div id="process-content"></div><p class="live-note">${esc(data.processes.coverage_label||'Processos do perfil vinculado a este agente')} · Consulta em ${esc(fmt(data.processes.observed_at))}. A presença de um processo não confirma sua execução. ${data.processes.capabilities?.toggle===true?'Abra um processo para ativá-lo ou desativá-lo. A edição do conteúdo ainda não está disponível.':'A edição ainda não está disponível.'}</p>`;
+ target.innerHTML=heading('Skills','Como o agente faz o trabalho. As rotinas definem quando ele acontece.')+`<div class="toolbar"><label class="search-field"><input id="process-search" type="search" placeholder="Buscar skill…" aria-label="Buscar skill"></label><select class="filter-select" id="process-category" aria-label="Categoria da skill"><option value="all">Todas as categorias</option>${categories.map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('')}</select></div><p class="section-summary" id="process-count"></p><div id="process-content"></div><p class="live-note">${esc(data.processes.coverage_label||'Skills do perfil vinculado a este agente')} · Consulta em ${esc(fmt(data.processes.observed_at))}. A presença de uma skill não confirma sua execução. ${data.processes.capabilities?.toggle===true?'Abra uma skill para ativá-la ou desativá-la. A edição do conteúdo ainda não está disponível.':'A edição ainda não está disponível.'}</p>`;
  const search=target.querySelector('#process-search'),category=target.querySelector('#process-category');search.value=processQuery;category.value=processCategory;search.oninput=()=>{processQuery=search.value;renderProcessList(target)};category.onchange=()=>{processCategory=category.value;selectedProcess='';renderProcessList(target)};renderProcessList(target);
 }
 function renderProcessList(target=content){
  const items=data.processes.processes.filter(p=>`${p.name} ${p.description||''} ${p.category||''}`.toLocaleLowerCase('pt-BR').includes(processQuery.toLocaleLowerCase('pt-BR'))&&(processCategory==='all'||(p.category||'Geral')===processCategory));
- target.querySelector('#process-count').textContent=`${items.length} ${items.length===1?'processo encontrado':'processos encontrados'}`;
+ target.querySelector('#process-count').textContent=`${items.length} ${items.length===1?'skill encontrada':'skills encontradas'}`;
  const selected=items.find(p=>p.id===selectedProcess);
- target.querySelector('#process-content').innerHTML=selected?`<article class="card live-process-detail"><button class="text-link" id="process-back">← Voltar aos processos</button><div class="live-process-header"><span class="badge badge-gray">${esc(selected.category||'Geral')}</span><h3>${esc(selected.name)}</h3>${selected.description?`<p>${esc(selected.description)}</p>`:''}<small>${esc(selected.enabled===false?'Indisponível para novas consultas do agente':selected.enabled===true?'Disponível para novas consultas do agente':'Instruções disponíveis · ativação não informada')}</small>${Array.isArray(selected.platform_restrictions)&&selected.platform_restrictions.length?`<p class="live-process-restriction">Disponibilidade restrita nos canais: ${esc(selected.platform_restrictions.map(value=>({whatsapp:'WhatsApp',telegram:'Telegram',slack:'Slack',discord:'Discord',email:'E-mail',cli:'Terminal'}[value]||value)).join(', '))}.</p>`:''}</div>${processActions.get(selected.id)?`<p class="live-action-message live-action-${esc(processActions.get(selected.id).phase)}" role="status">${esc(processActions.get(selected.id).message)}</p>`:''}${processToggleMarkup(selected,{pending:processActions.get(selected.id)?.phase==='pending',readOnly:!isSaas()})}${processUsage(selected)}<div class="live-readable">${Array.isArray(selected.sections)&&selected.sections.length?selected.sections.map(section=>`<section>${section.title?`<h3>${esc(section.title)}</h3>`:''}${readableBody(section.body)}</section>`).join(''):'<p>As instruções deste processo não estão disponíveis para consulta.</p>'}</div></article>`:items.length?`<div class="live-process-grid">${items.map(p=>`<button type="button" class="card live-process-card" data-process="${esc(p.id)}"><span class="badge badge-gray">${esc(p.category||'Geral')}</span><h3>${esc(p.name)}</h3><p>${esc(p.description||'Veja as instruções deste processo.')}</p><span class="text-link">Ler processo →</span></button>`).join('')}</div>`:'<section class="card empty-state"><h3>Nenhum processo encontrado</h3><p>Não há processos disponíveis para esta busca ou categoria.</p></section>';
+ target.querySelector('#process-content').innerHTML=selected?`<article class="card live-process-detail"><button class="text-link" id="process-back">← Voltar às skills</button><div class="live-process-header"><span class="badge badge-gray">${esc(selected.category||'Geral')}</span><h3>${esc(selected.name)}</h3>${selected.description?`<p>${esc(selected.description)}</p>`:''}<small>${esc(selected.enabled===false?'Indisponível para novas consultas do agente':selected.enabled===true?'Disponível para novas consultas do agente':'Instruções disponíveis · ativação não informada')}</small>${Array.isArray(selected.platform_restrictions)&&selected.platform_restrictions.length?`<p class="live-process-restriction">Disponibilidade restrita nos canais: ${esc(selected.platform_restrictions.map(value=>({whatsapp:'WhatsApp',telegram:'Telegram',slack:'Slack',discord:'Discord',email:'E-mail',cli:'Terminal'}[value]||value)).join(', '))}.</p>`:''}</div>${processActions.get(selected.id)?`<p class="live-action-message live-action-${esc(processActions.get(selected.id).phase)}" role="status">${esc(processActions.get(selected.id).message)}</p>`:''}${processToggleMarkup(selected,{pending:processActions.get(selected.id)?.phase==='pending',readOnly:!isSaas()})}${processUsage(selected)}<div class="live-readable">${Array.isArray(selected.sections)&&selected.sections.length?selected.sections.map(section=>`<section>${section.title?`<h3>${esc(section.title)}</h3>`:''}${readableBody(section.body)}</section>`).join(''):'<p>As instruções desta skill não estão disponíveis para consulta.</p>'}</div></article>`:items.length?`<div class="live-process-grid">${items.map(p=>`<button type="button" class="card live-process-card" data-process="${esc(p.id)}"><span class="badge badge-gray">${esc(p.category||'Geral')}</span><h3>${esc(p.name)}</h3><p>${esc(p.description||'Veja as instruções desta skill.')}</p><span class="text-link">Ler skill →</span></button>`).join('')}</div>`:'<section class="card empty-state"><h3>Nenhuma skill encontrada</h3><p>Não há skills disponíveis para esta busca ou categoria.</p></section>';
  const rendered=data.processes;
  target.querySelectorAll('[data-process-activation]').forEach(button=>button.onclick=()=>{
   if(button.isConnected&&data?.processes===rendered)return toggleProcess(button.dataset.processActivation,button.dataset.enabled==='true',target);
@@ -1057,7 +1057,7 @@ async function toggleProcess(id,enabled,target=content){
   if(!matches(snapshot))throw new Error('A alteração foi enviada, mas não foi possível confirmar o estado.');
   data.processes=snapshot;
   if(snapshot.processes.find(p=>p.id===id)?.enabled!==enabled)throw new Error('O estado retornado não confirma a alteração solicitada.');
-  setState('success',enabled?'Processo ativado e confirmado no Hermes. Vale para novas sessões.':'Processo desativado e confirmado no Hermes. Vale para novas sessões.');
+  setState('success',enabled?'Skill ativada e confirmada no Hermes. Vale para novas sessões.':'Skill desativada e confirmada no Hermes. Vale para novas sessões.');
  }catch(e){
   if(!sameContext())return;if(e.status===401){await loseSession();return}
   let reloaded=false;
@@ -1208,7 +1208,7 @@ function renderOrganizationSettings(){
    <nav class="org-settings-tabs" aria-label="Configurações da organização">
      <a href="#organization" ${tab==='general'?'aria-current="page"':''}>Geral</a>
      ${org.role==='owner'?`<a href="#organization/people" ${tab==='people'?'aria-current="page"':''}>Pessoas</a>`:''}
-     <a href="#organization/integrations" ${tab==='integrations'?'aria-current="page"':''}>Integrações</a>
+     <a href="#organization/integrations" ${tab==='integrations'?'aria-current="page"':''}>Integrations</a>
    </nav>
    <div id="organization-settings-root"></div>
   </div>`;
@@ -1292,7 +1292,7 @@ function bindWhatsAppDeferral(button,org,actor,isCurrent,canDefer=()=>true){
   if(!isCurrent())return;
   if(!saved){
    whatsappOnboardingSkipped.add(org);
-   whatsappOnboardingNotice={organizationId:org,actorId:actor,message:'Sua preferência não foi salva. Você pode voltar à configuração em Canais.'};
+   whatsappOnboardingNotice={organizationId:org,actorId:actor,message:'Sua preferência não foi salva. Você pode voltar à configuração em Messaging.'};
   }
   leaveWhatsAppOnboarding(isCurrent);
  });
@@ -1330,7 +1330,7 @@ function renderTenantConnections(){
  disposeIntegrations();integrationsKey=key;
  if(managementURL){
   content.innerHTML=`<section class="channels-page" data-whatsapp-management>
-   ${heading('Canais','Gerencie o WhatsApp deste agente.')}
+   ${heading('Messaging','Gerencie o WhatsApp deste agente.')}
    <article class="tenant-integrations tenant-integration-card tenant-channel-card">
     <div class="tenant-channel-brand"><span class="tenant-channel-mark" aria-hidden="true">${renderIntegrationBrand({id:'whatsapp'})}</span>
      <div><h3>WhatsApp</h3><p class="tenant-channel-hint">Entre no app Fazenda para abrir o QR code, consultar o status da conexão e gerenciar permissões.</p></div>
@@ -1346,11 +1346,11 @@ function renderTenantConnections(){
  const entry=connection?{kind:'connect',id:connection.toolkit}:!channels&&initialTool?.organizationId===org&&initialTool?.agentId===id?initialTool.entry:null;
  initialTool=null;
  const channelSubtitle=managedHere?'Conecte o WhatsApp e gerencie quem pode conversar com este agente.':'Gerencie a conexão e o acesso do Steve pelo WhatsApp.';
- const title=heading(channels?'Canais':'Integrações',channels?channelSubtitle:'Conecte os serviços que você quer usar com este agente.');
+ const title=heading(channels?'Messaging':'Integrations',channels?channelSubtitle:'Conecte os serviços que você quer usar com este agente.');
  const integrationsRoot='<div id="tenant-integrations-root"></div>';
  content.innerHTML=onboarding
   ? '<section class="channels-page whatsapp-onboarding-page" aria-label="Configuração do WhatsApp">'+heading('Conectar WhatsApp','Vincule o número que você quer usar neste espaço de trabalho.')+integrationsRoot+
-    '<p class="live-note" data-onboarding-feedback role="status" hidden></p><div class="whatsapp-onboarding-actions"><button class="btn btn-secondary" type="button" data-onboarding-later>Fazer depois</button><button class="btn btn-primary" type="button" data-onboarding-continue hidden>Ir para Conversas</button></div></section>'
+    '<p class="live-note" data-onboarding-feedback role="status" hidden></p><div class="whatsapp-onboarding-actions"><button class="btn btn-secondary" type="button" data-onboarding-later>Fazer depois</button><button class="btn btn-primary" type="button" data-onboarding-continue hidden>Ir para o Chat</button></div></section>'
   : channels
   ? '<div class="channels-page">'+title+integrationsRoot+'<div id="whatsapp-access-root"></div></div>'
   : connection?heading('Conectar ferramenta','Autorize o acesso à sua conta para este agente.')+'<p><a class="text-link" href="#integrations">Ver todas as integrações</a></p>'+integrationsRoot:title+integrationsRoot;
@@ -1571,7 +1571,7 @@ function openOfficeResource(resource,origin){
  let popup=officeResources.get(resource);
  if(!popup){
   const ticket=contextId,epoch=officeResourceEpoch;
-  popup=mountOfficeResourcePopup({resource,title:resource==='work'?'Tarefas e projetos':'Biblioteca · Processos',onVisibility:visible=>{
+  popup=mountOfficeResourcePopup({resource,title:resource==='work'?'Tarefas e projetos':'Biblioteca · Skills',onVisibility:visible=>{
    if(resource==='work')workView?.setVisible(visible);
    if(visible)officeResource=resource;else if(officeResource===resource)officeResource='';
    content.inert=visible;document.body.classList.toggle('office-resource-open',visible);syncPanelAssistant();
@@ -1582,20 +1582,20 @@ function openOfficeResource(resource,origin){
   }});
   officeResources.set(resource,popup);popup.body.addEventListener('click',()=>queueMicrotask(syncPanelAssistant));
   const current=()=>ticket===contextId&&epoch===officeResourceEpoch&&officeResources.get(resource)===popup&&page()==='office'&&!!user;
-  popup.body.innerHTML='<p class="live-note" role="status">Abrindo '+(resource==='work'?'tarefas…':'processos…')+'</p>';
+  popup.body.innerHTML='<p class="live-note" role="status">Abrindo '+(resource==='work'?'tarefas…':'skills…')+'</p>';
   if(resource==='work'){
    disposeWork();workKey=organizationId+'/'+agentId;const workTicket=workEpoch;
    void authorizedProfiles().then(profiles=>{if(!current()||workTicket!==workEpoch)return;workView=mountScopedWork(popup.body,profiles,{embedded:true});workView.setVisible(popup.isOpen());syncPanelAssistant();});
   }else{
    const org=organizationId,id=agentId;
    const loadProcesses=async()=>{
-    popup.body.innerHTML='<p class="live-note" role="status">Abrindo processos…</p>';
+    popup.body.innerHTML='<p class="live-note" role="status">Abrindo skills…</p>';
     const results=await Promise.allSettled([readAgent('processes',id,org),readAgent('routines',id,org)]);if(!current())return;
     try{
      for(const result of results)if(result.status==='rejected'&&result.reason.status===401){await loseSession();return;}
      if(results[0].status==='rejected')throw results[0].reason;
      const processes=results[0].value,routines=results[1].status==='fulfilled'?results[1].value:null;
-     if(!Array.isArray(processes?.processes))throw Error('O serviço não confirmou os processos deste agente.');
+     if(!Array.isArray(processes?.processes))throw Error('O serviço não confirmou as skills deste agente.');
      data={...data,processes,routines};renderProcesses(popup.body);syncPanelAssistant();
     }catch(error){if(!current())return;popup.body.innerHTML='<p class="live-note" role="alert">'+esc(failure(error))+'</p><button class="btn btn-secondary" data-resource-retry>Tentar novamente</button>';popup.body.querySelector('[data-resource-retry]').onclick=loadProcesses;}
    };void loadProcesses();
@@ -1624,16 +1624,16 @@ function talkAbout(details,options){
 function processUsage(process){
  const names=new Set([process.name,String(process.name).split('/').pop()].map(v=>String(v).toLocaleLowerCase('pt-BR')));
  const related=(data?.routines?.routines||[]).filter(r=>(r.skills||[]).some(v=>names.has(String(v).toLocaleLowerCase('pt-BR'))||names.has(String(v).split('/').pop().toLocaleLowerCase('pt-BR'))));
- return `<section class="product-usage"><div class="product-usage-heading"><h3>Como usar este processo</h3><button type="button" class="btn btn-secondary" data-talk-kind="process" data-talk-id="${esc(process.id)}">${icon('chat')} Conversar sobre isto</button></div><p>Defina com o assistente as informações necessárias e a entrega esperada antes de começar.</p><div class="product-prompt"><span>PEÇA ASSIM</span><button type="button" data-talk-kind="process" data-talk-id="${esc(process.id)}">Quero usar ${esc(process.name)}. Vamos definir as informações necessárias e a entrega?</button></div>${related.length?`<div class="product-related"><strong>Configurado nas rotinas</strong>${related.map(r=>`<button class="text-link" type="button" data-routine-link="${esc(r.id)}">${esc(r.name)} →</button>`).join('')}</div>`:'<p class="product-note">Este processo pode ser usado em uma conversa. Nenhuma rotina vinculada foi identificada na configuração consultada.</p>'}<p class="product-note">O vínculo mostra a configuração; o uso em uma execução precisa de confirmação do agente.</p></section>`;
+ return `<section class="product-usage"><div class="product-usage-heading"><h3>Como usar esta skill</h3><button type="button" class="btn btn-secondary" data-talk-kind="process" data-talk-id="${esc(process.id)}">${icon('chat')} Conversar sobre isto</button></div><p>Defina com o assistente as informações necessárias e a entrega esperada antes de começar.</p><div class="product-prompt"><span>PEÇA ASSIM</span><button type="button" data-talk-kind="process" data-talk-id="${esc(process.id)}">Quero usar ${esc(process.name)}. Vamos definir as informações necessárias e a entrega?</button></div>${related.length?`<div class="product-related"><strong>Configurado nas rotinas</strong>${related.map(r=>`<button class="text-link" type="button" data-routine-link="${esc(r.id)}">${esc(r.name)} →</button>`).join('')}</div>`:'<p class="product-note">Esta skill pode ser usada em uma conversa. Nenhuma rotina vinculada foi identificada na configuração consultada.</p>'}<p class="product-note">O vínculo mostra a configuração; o uso em uma execução precisa de confirmação do agente.</p></section>`;
 }
 function itemContext(kind,id){
  if(kind==='routine'){
   const r=data?.routines?.routines?.find(r=>r.id===id);if(!r)return null;
-  return {title:r.name,sourceLabel:'Rotina',excerpt:[r.name,'Agendamento: '+(r.schedule?.display||'Não informado'),'Estado: '+stateLabel(r),'Processos configurados: '+(r.skills?.join(', ')||'Nenhum informado')].join('\n'),source:{kind,id:r.id,revision:r.revision},suggestions:['Explique esta rotina','Proponha uma melhoria','Que informações ela precisa?']};
+  return {title:r.name,sourceLabel:'Rotina',excerpt:[r.name,'Agendamento: '+(r.schedule?.display||'Não informado'),'Estado: '+stateLabel(r),'Skills configuradas: '+(r.skills?.join(', ')||'Nenhum informado')].join('\n'),source:{kind,id:r.id,revision:r.revision},suggestions:['Explique esta rotina','Proponha uma melhoria','Que informações ela precisa?']};
  }
  if(kind==='process'){
   const p=data?.processes?.processes?.find(p=>p.id===id);if(!p)return null;
-  return {title:p.name,sourceLabel:'Processo',excerpt:[p.name,p.description,...(p.sections||[]).map(s=>(s.title||'')+'\n'+s.body)].join('\n\n').slice(0,5000),source:{kind,id:p.id},suggestions:['Explique como usar este processo','Quais informações preciso fornecer?','Ajude a preparar uma primeira entrega']};
+  return {title:p.name,sourceLabel:'Skill',excerpt:[p.name,p.description,...(p.sections||[]).map(s=>(s.title||'')+'\n'+s.body)].join('\n\n').slice(0,5000),source:{kind,id:p.id},suggestions:['Explique como usar esta skill','Quais informações preciso fornecer?','Ajude a preparar uma primeira entrega']};
  }
  if(kind==='memory'){
   const m=data?.memory?.entries?.find(m=>m.id===id);if(!m)return null;
@@ -1652,7 +1652,7 @@ async function loadAttention(host,{ticket,org,id}){
   const attention=(snapshot?.work_items||[]).filter(w=>w.status==='waiting'||!['completed','cancelled'].includes(w.status)&&w.due_at&&Date.parse(w.due_at)<Date.now());
   if(!attention.length&&!upcoming.length&&!unread.length){host.remove();return;}
   const entries=[...new Map([...attention,...upcoming].map(w=>[w.id,w])).values()].slice(0,4);
-  host.innerHTML=`<section class="product-attention"><div><span class="product-eyebrow">SEU DIA</span><h2>Precisa da sua atenção</h2></div><div class="product-attention-list">${entries.map(w=>`<button type="button" data-work-link="${esc(w.id)}"><span>${icon('check')}<strong>${esc(w.title)}</strong></span><small>${w.status==='waiting'?'Aguardando alguém':Date.parse(w.due_at)<Date.now()?'Prazo passou':'Hoje'}</small></button>`).join('')}${unread.slice(0,3).map(r=>`<button type="button" data-conversation-link="${esc(r.id)}"><span>${icon('document')}<strong>${esc(r.title)}</strong></span><small>Entrega para revisar</small></button>`).join('')}</div>${usesExternalWorkspace()?'':'<a class="text-link" href="#work">Abrir espaço de trabalho →</a>'}</section>`;
+  host.innerHTML=`<section class="product-attention"><div><span class="product-eyebrow">SEU DIA</span><h2>Precisa da sua atenção</h2></div><div class="product-attention-list">${entries.map(w=>`<button type="button" data-work-link="${esc(w.id)}"><span>${icon('check')}<strong>${esc(w.title)}</strong></span><small>${w.status==='waiting'?'Aguardando alguém':Date.parse(w.due_at)<Date.now()?'Prazo passou':'Hoje'}</small></button>`).join('')}${unread.slice(0,3).map(r=>`<button type="button" data-conversation-link="${esc(r.id)}"><span>${icon('document')}<strong>${esc(r.title)}</strong></span><small>Entrega para revisar</small></button>`).join('')}</div>${usesExternalWorkspace()?'':'<a class="text-link" href="#work">Abrir o Work →</a>'}</section>`;
  }catch{if(host.isConnected)host.remove();}
 }
 const talkButton=document.querySelector('#talk-agent');
@@ -1806,7 +1806,7 @@ function panelPageContext(){
   context.data.team=(officeData?.profiles||[]).map(row=>({id:row.id,name:row.name,role:row.role}));
  }else if(screen==='work'){
   const form=workView?.getAssistantContext?.();
-  if(form){context.key+='/'+form.kind+'/'+(form.task?.id||'new');context.title=form.kind==='task'?(form.mode==='new'?'Nova tarefa':'Tarefa · '+(form.task?.title||'Detalhes')):'Espaço de trabalho · '+({projects:'Projetos',properties:'Propriedades','save-view':'Salvar visualização','view-settings':'Configurar visualização'}[form.kind]||'Configuração');context.data.work_form=form;}
+  if(form){context.key+='/'+form.kind+'/'+(form.task?.id||'new');context.title=form.kind==='task'?(form.mode==='new'?'Nova tarefa':'Tarefa · '+(form.task?.title||'Detalhes')):'Work · '+({projects:'Projetos',properties:'Propriedades','save-view':'Salvar visualização','view-settings':'Configurar visualização'}[form.kind]||'Configuração');context.data.work_form=form;}
   const workItems=workView?.getItems?.()||workSummary?.work_items||[];
   context.data.work=workItems.map(row=>({id:row.id,revision:row.revision,creator_id:row.creator_id,title:row.title,status:row.status,due_at:row.due_at,project_id:row.project_id,assignee_profile_id:row.assignee_profile_id,assignee_user_id:row.assignee_user_id,priority:row.priority,expected_delivery:row.expected_delivery,outcome:row.outcome,property_values:row.property_values,execution_state:row.execution?.state,capabilities:{update:allowed},dirty:form?.task?.id===row.id&&form.dirty===true}));
   context.data.work_total=workItems.length;
@@ -1815,7 +1815,7 @@ function panelPageContext(){
   context.data.work_members=workView?.getMembers?.()||[];
   context.data.work_profiles=(profileCache?.profiles||[]).map(row=>({id:row.id,name:row.name||row.display_name||row.id}));
   if(allowed&&workView&&workItems.length)actions.push('work_open','work_update');
-  context.data.guidance='Espaço de trabalho reúne projetos e tarefas nas visualizações de tabela, Kanban e calendário. Pedidos imediatos no chat são executados na própria conversa. Pedidos explícitos para registrar, delegar ou agendar usam o protocolo de trabalho e retornam um cartão com o registro confirmado, ajustável no chat. Prazo de entrega é diferente do início da execução. Os controles Executar agora e Agendar ficam no topo da tarefa; agendamentos confirmados são acompanhados pelo servidor com o app fechado. Nunca afirme que salvou ou agendou algo antes da confirmação real do servidor. Configurações e alterações fora do protocolo de trabalho mantêm os controles de revisão próprios.';
+  context.data.guidance='Work reúne projetos e tarefas nas visualizações de tabela, Kanban e calendário. Pedidos imediatos no chat são executados na própria conversa. Pedidos explícitos para registrar, delegar ou agendar usam o protocolo de trabalho e retornam um cartão com o registro confirmado, ajustável no chat. Prazo de entrega é diferente do início da execução. Os controles Executar agora e Agendar ficam no topo da tarefa; agendamentos confirmados são acompanhados pelo servidor com o app fechado. Nunca afirme que salvou ou agendou algo antes da confirmação real do servidor. Configurações e alterações fora do protocolo de trabalho mantêm os controles de revisão próprios.';
   context.suggestions=['Como organizo este trabalho em projetos e tarefas?','Como delego uma tarefa com dia e horário?','Qual a diferença entre prazo e execução?'];
  }else context.data.summary={routines_total:data?.routines?.routines?.length,routines_enabled:data?.routines?.routines?.filter(row=>row.enabled).length};
  return context;

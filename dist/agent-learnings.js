@@ -1,20 +1,20 @@
 import {escapeHTML as esc} from './ui.js';
 
-const KINDS={created:'Processo criado',edited:'Processo alterado',removed:'Processo apagado',archived:'Processo arquivado',restored:'Trazido de volta',undone:'Alteração desfeita',redone:'Alteração refeita',recovered:'Processo recuperado'};
+const KINDS={created:'Skill criada',edited:'Skill alterada',removed:'Skill apagada',archived:'Skill arquivada',restored:'Trazido de volta',undone:'Alteração desfeita',redone:'Alteração refeita',recovered:'Skill recuperada'};
 const ORIGINS={conversation:'pelo agente, durante uma conversa',review:'pelo agente, na revisão depois de uma conversa',maintenance:'na manutenção automática do Hermes'};
-const REASONS={official:'É uma regra oficial da empresa. Só o dono muda, em Regras oficiais.',locked:'Este processo está travado no Hermes.',protected:'Este processo é protegido e não muda por aqui.',ambiguous:'Existe mais de uma versão deste processo, ou o nome dele difere da pasta. Arquivar ou trazer de volta por aqui poderia pegar a versão errada.',newer:'O agente apagou uma versão mais nova do que a arquivada. Recupere essa.',changed:'Os arquivos mudaram depois deste registro. Desfazer agora poderia apagar um trabalho mais novo.'};
+const REASONS={official:'É uma regra oficial da empresa. Só o dono muda, em Regras oficiais.',locked:'Esta skill está travada no Hermes.',protected:'Esta skill é protegida e não muda por aqui.',ambiguous:'Existe mais de uma versão desta skill, ou o nome dela difere da pasta. Arquivar ou trazer de volta por aqui poderia pegar a versão errada.',newer:'O agente apagou uma versão mais nova do que a arquivada. Recupere essa.',changed:'Os arquivos mudaram depois deste registro. Desfazer agora poderia apagar um trabalho mais novo.'};
 const ACTIONS={
  undo:{label:'Desfazer',title:'Desfazer esta alteração?',text:name=>`“${name}” volta a ser como era antes desta alteração.`,after:'Você pode refazer depois.',done:'Alteração desfeita.'},
  redo:{label:'Refazer',title:'Refazer esta alteração?',text:name=>`“${name}” volta à versão que tinha sido desfeita.`,after:'Você pode desfazer de novo.',done:'Alteração refeita.'},
- recover:{label:'Recuperar',title:'Recuperar este processo?',text:name=>`“${name}” volta a existir, como era antes de ser apagado.`,after:'',done:'Processo recuperado.'},
- archive:{label:'Arquivar',title:'Arquivar este processo?',text:name=>`O agente deixa de usar “${name}”. Nada é apagado.`,after:'Você pode trazer de volta depois.',done:'Processo arquivado.'},
- restore:{label:'Trazer de volta',title:'Trazer este processo de volta?',text:name=>`O agente volta a poder usar “${name}”.`,after:'',done:'Processo trazido de volta.'},
+ recover:{label:'Recuperar',title:'Recuperar esta skill?',text:name=>`“${name}” volta a existir, como era antes de ser apagada.`,after:'',done:'Skill recuperada.'},
+ archive:{label:'Arquivar',title:'Arquivar esta skill?',text:name=>`O agente deixa de usar “${name}”. Nada é apagado.`,after:'Você pode trazer de volta depois.',done:'Skill arquivada.'},
+ restore:{label:'Trazer de volta',title:'Trazer esta skill de volta?',text:name=>`O agente volta a poder usar “${name}”.`,after:'',done:'Skill trazida de volta.'},
 };
 const FUTURE='Vale para novas conversas. As que já começaram continuam como estão.';
 
 export function knowledgeHeading(tab,sub){
  const link=(id,href,label)=>`<a href="${href}" ${tab===id?'aria-current="page"':''}>${label}</a>`;
- return `<div class="page-title-row"><div><h2>Conhecimento</h2><p>${esc(sub)}</p></div></div><nav class="org-settings-tabs live-knowledge-tabs" aria-label="Partes do conhecimento">${link('knowledge','#knowledge','Aprendizados')}${link('rules','#rules','Regras oficiais')}${link('memory','#memory','Memória')}</nav>`;
+ return `<div class="page-title-row"><div><h2>Knowledge</h2><p>${esc(sub)}</p></div></div><nav class="org-settings-tabs live-knowledge-tabs" aria-label="Partes do conhecimento">${link('knowledge','#knowledge','Aprendizados')}${link('rules','#rules','Regras oficiais')}${link('memory','#memory','Memória')}</nav>`;
 }
 
 function author(item){

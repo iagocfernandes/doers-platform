@@ -40,7 +40,7 @@ def require_process_scope(data, org_id, agent_id, profile_id):
     expected = (org_id, agent_id, 'default' if profile_id is None else profile_id)
     if not isinstance(data, dict) or (
             data.get('organization_id'), data.get('agent_id'), data.get('profile_id')) != expected:
-        raise failure(503, 'profile_unavailable', 'O serviço não confirmou os processos deste agente.')
+        raise failure(503, 'profile_unavailable', 'O serviço não confirmou as skills deste agente.')
 
 
 def register_agent_admin_routes(app, *, agent_context, member_role, scoped_capabilities, invoke):
@@ -85,9 +85,9 @@ def register_agent_admin_routes(app, *, agent_context, member_role, scoped_capab
         if (not PROCESS_ID.fullmatch(process_id) or not profile_id or not profile_id.strip() or
                 len(request.query_params.getlist('profile_id')) != 1 or
                 len(request.query_params.getlist('organization_id')) != 1):
-            raise failure(400, 'invalid_change', 'Este processo não pode ser identificado.')
+            raise failure(400, 'invalid_change', 'Esta skill não pode ser identificada.')
         return await command(request, agent_id, organization_id, profile_id, 'process_activation', validate_process_activation,
-                             'Atualize os processos antes de alterar a ativação.', process_id=process_id)
+                             'Atualize as skills antes de alterar a ativação.', process_id=process_id)
 
     def learning_view(data, user, token, org_id, scoped_id, profile_id):
         require_process_scope(data, org_id, scoped_id, profile_id)

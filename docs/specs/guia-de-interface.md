@@ -39,6 +39,8 @@ Quem usa não é técnico. Em cada tela a pessoa responde, sem ajuda: onde estou
 | Catálogo de modelos indisponível | Não deu para carregar outros modelos agora. A conversa segue normal. |
 | Erro 404 | O que aconteceu e o que a pessoa pode fazer |
 
+As áreas do menu têm nome em inglês (Home, Chat, Work, Agents, Office, Skills); o resto da tela fala português. Ao citar uma área, use o nome do menu: "Abrir no Work". A lista está na [decisão 25](../decisoes/25-experiencia-do-painel.md#nomes-do-menu).
+
 Frases curtas, na voz de quem ajuda. Sem travessão. Botão diz o que faz ("Criar uma tarefa"), nunca "OK".
 
 Um texto que promete privacidade ou efeito precisa ser exato. "No painel, só você vê esta conversa" vem sempre com "o que o agente aprende aqui vale para toda a equipe".
@@ -59,11 +61,11 @@ Um texto que promete privacidade ou efeito precisa ser exato. "No painel, só vo
 - As rotinas abrem no lugar do tópico (`dist/channel-routines.js`). Um relatório longo aparece cortado no canal, com "Mostrar tudo", e inteiro no tópico.
 - Uma leitura nunca redesenha o campo em que alguém escreve. O que foi digitado em uma rotina nova espera a pessoa voltar.
 
-## Itens do Espaço de trabalho em uma conversa
+## Itens do Work em uma conversa
 
 - O cartão tem uma moldura só. A base mostra até três registros; o resto abre ao lado (`dist/work-cards.js`, `dist/work-cards.css`).
 - Tudo o que abre ao lado usa o mesmo lugar, os mesmos botões e a mesma tecla Esc: arquivo, tarefa, página, base e tópico (`dist/side-panel.js`). Abrir um fecha o outro.
-- Ao lado fica o conteúdo. Mudar a estrutura fica no Espaço de trabalho, a um toque no topo do painel.
+- Ao lado fica o conteúdo. Mudar a estrutura fica no Work, a um toque no topo do painel.
 - Uma leitura nova nunca apaga o que a pessoa está escrevendo, nem tira o foco do teclado.
 
 ## Uma tela está pronta quando

@@ -138,7 +138,7 @@ try {
     assert.ok(calls.some(call=>call.url.pathname.endsWith('/office/conversations')));
     window.location.hash='#connections';
     await wait(()=>window.document.querySelector('[data-channel-setup]'),'Canais offers the same setup step after deferral');
-    assert.equal(title(),'Canais');
+    assert.equal(title(),'Messaging');
     assert.equal(window.document.querySelector('[data-connect="whatsapp"]'),null);
     assert.equal(calls.some(call=>call.method==='POST'),false);
   });
@@ -218,7 +218,7 @@ try {
     assert.equal(window.location.hash,'');
     window.location.hash='#connections';
     await wait(()=>doc.querySelector('[data-whatsapp-management] a'),'Canais displays the Fazenda settings link');
-    assert.equal(title(),'Canais');
+    assert.equal(title(),'Messaging');
     const link=doc.querySelector('[data-whatsapp-management] a');
     assert.equal(link.href,managementURL);
     assert.equal(link.target,'_blank');

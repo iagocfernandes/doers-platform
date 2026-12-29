@@ -725,7 +725,7 @@ function validateCandidates(journal, operation, candidates) {
 
 export function createWorkspacePlanImporter({request, scope, stateStorage, signal, locks, onProgress = () => {}}) {
   require(scope?.organizationId === ORG && scope.agentId === STEVE && ['owner', 'operator'].includes(scope.role),
-    'Abra Trabalho em Doers, no vínculo Steve, com permissão de edição.');
+    'Abra o Work em Doers, no vínculo Steve, com permissão de edição.');
   const prefix = ['doers-workspace-import-v1', ORG, STEVE, uuid(scope.actorId)].join(':');
   let active = false;
 

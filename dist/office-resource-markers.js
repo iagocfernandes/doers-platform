@@ -4,9 +4,9 @@ import {escapeHTML as esc,icon} from './ui.js';
 const RESOURCES=[
  {id:'computer',name:'Computador do Steve',description:'Ver a tela do Steve',glyph:'monitor'},
  {id:'work',name:'Tarefas',description:'Abrir gestor de tarefas',glyph:'check'},
- {id:'processes',name:'Processos',description:'Consultar processos',glyph:'folder'},
+ {id:'processes',name:'Skills',description:'Consultar skills',glyph:'folder'},
  {id:'team',name:'Equipe',description:'Ver todos os agentes',glyph:'group',kind:'zone'},
- {id:'chat',name:'Conversas',description:'Abrir conversas',glyph:'chat',kind:'zone'},
+ {id:'chat',name:'Chat',description:'Abrir conversas',glyph:'chat',kind:'zone'},
 ];
 
 /** Contextual actions over existing physical targets; invisible until hover or keyboard focus. */

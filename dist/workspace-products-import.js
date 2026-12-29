@@ -125,7 +125,7 @@ function productsPages(pages, databaseId) {
 
 export function createProductsImporter({request, scope, stateStorage, signal, locks, onProgress = () => {}}) {
   assert(scope?.organizationId === ORG && scope.agentId === STEVE && WRITERS.has(scope.role),
-    'Abra Trabalho na organização Doers, no vínculo Steve, com permissão de edição.');
+    'Abra o Work na organização Doers, no vínculo Steve, com permissão de edição.');
   const actor = id(scope.actorId);
   const storageKey = ['doers-products-import-v1', ORG, STEVE, actor].join(':');
   let running = false;
@@ -451,7 +451,7 @@ export function mountProductsImport(host, {request, scope, onImported = () => {}
     const result = await importer.inspect(payload);
     plan = payload;
     verified = result.complete;
-    const destination = result.parentId ? 'Doers Workspace' : 'raiz de Trabalho';
+    const destination = result.parentId ? 'Doers Workspace' : 'raiz do Work';
     const base = result.databaseId ? 'Base ' + result.databaseId + ' com ' + result.fields + ' campos personalizados.' :
       'Uma base Products será criada.';
     report(base + ' Destino da página: ' + destination + '. Lote com 8 registros e 3 visualizações.');

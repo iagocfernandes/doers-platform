@@ -34,7 +34,7 @@ MAX_RECORDS = 100
 # How much text one search opens, newest first, after looking at every title.
 MAX_SCAN, OPEN_COST = 2_000_000, 200
 CARD = 'Para mostrar o item na conversa, escreva o valor de "cartao" sozinho em uma linha da resposta, sem mudar o endereço.'
-HINT = ('Para procurar, ler ou criar páginas e bases de dados no Espaço de trabalho deste painel, use a ferramenta doers_espaco_de_trabalho, se ela existir '
+HINT = ('Para procurar, ler ou criar páginas e bases de dados no Work, o Espaço de trabalho deste painel, use a ferramenta doers_espaco_de_trabalho, se ela existir '
         'neste agente. Crie só quando pedirem ou quando a entrega pedida for uma página ou base, e mostre o cartão que ela devolver. '
         'Tarefas continuam no gestor.')
 ACTIONS = {
@@ -56,10 +56,10 @@ RULES = ('"empresa" mostra a toda a empresa, como tudo o que se cria no painel. 
          'sigiloso, e conte à pessoa quem poderá ver: isso não muda depois. Ainda não dá para editar nem excluir por aqui.')
 REASONS = {
     'not_found': 'O item não existe ou quem pediu não tem acesso a ele.',
-    'work_limit': 'O Espaço de trabalho chegou ao limite de itens. Avise quem pediu.',
+    'work_limit': 'O Work chegou ao limite de itens. Avise quem pediu.',
     'workspace_access_conflict': 'O texto ou o destino aponta para um item restrito, que nem todos que verão este item podem abrir.',
     'workspace_access_read_only': 'Quem pediu pode ver este item, mas não pode mudar.',
-    REVOKED: 'Quem fez este pedido não tem mais acesso para usar o Espaço de trabalho.',
+    REVOKED: 'Quem fez este pedido não tem mais acesso para usar o Work.',
     ACCESS_UNAVAILABLE: 'Não foi possível confirmar o acesso de quem fez este pedido. Tente novamente.',
 }
 
