@@ -65,6 +65,9 @@ class OfficeChannels:
             CREATE TABLE IF NOT EXISTS office_channel_reads (
               place TEXT NOT NULL, actor TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY(place,actor));
         ''')
+        # Whose answer a person brought from a private conversation. The author is still the person.
+        if 'via' not in {row['name'] for row in self.db.execute('PRAGMA table_info(office_channel_posts)')}:
+            self.db.execute('ALTER TABLE office_channel_posts ADD COLUMN via TEXT')
         self.routines = OfficeRoutines(office)
 
     # The panel resolves role and names from the caller's own session; this private socket trusts only the panel.
@@ -198,10 +201,27 @@ class OfficeChannels:
                         (place, context[2], min(body['seq'], last)))
         return self.listing(context)
 
+    def _answer(self, context, given):
+        """An answer of the person's own private conversation, as they read it there: agent, text and files."""
+        from backend.office_actions import TERMINAL, uuid
+        if not isinstance(given, dict) or set(given) != {'conversation_id', 'message_id'}:
+            fail()
+        conversation = self.office._owned(context, given['conversation_id'])
+        row = self.db.execute('''SELECT m.id,m.profile,m.text,r.status FROM office_messages m JOIN office_runs r ON r.id=m.run
+            WHERE m.id=? AND m.conversation=? AND m.role='assistant' ''', (uuid(given['message_id']), conversation['id'])).fetchone()
+        if row is None or row['status'] not in TERMINAL or conversation['kind'] == 'meeting':
+            fail('not_found', 404)
+        text, files = self.office.visible_text(conversation, row['text'], row['status'] == 'completed'), self.office.media.for_message(row['id'])
+        if not text.strip() and not files:
+            fail('not_found', 404)
+        return row['profile'], text, files
+
     def post(self, context, role, channel_id, body, author_name=None, profile_names=None):
         from backend.office_actions import TERMINAL, bounded_text
+        if isinstance(body, dict) and 'answer' in body and set(body) != {'answer', 'idempotency_key'}:
+            fail()
         if (not isinstance(body, dict) or 'idempotency_key' not in body or not isinstance(body.get('text', ''), str) or
-                set(body) - {'text', 'idempotency_key', 'mentions', 'thread_id', 'attachment_ids'}):
+                set(body) - {'text', 'idempotency_key', 'mentions', 'thread_id', 'attachment_ids', 'answer'}):
             fail()
         files = body.get('attachment_ids', [])
         mentions, names = body.get('mentions', []), profile_names if isinstance(profile_names, dict) else {}
@@ -210,11 +230,16 @@ class OfficeChannels:
             fail()
         channel = self._channel(context, channel_id, writable=True)
         # A file may go without a word; a message with neither is nothing.
-        text = '' if files and not body.get('text', '').strip() else bounded_text(body.get('text', ''))
+        text = '' if 'answer' in body or files and not body.get('text', '').strip() else bounded_text(body.get('text', ''))
         key, digest, existing = self.office._replay(context, body | {'channel_id': channel['id']})
         if existing:
             return self._after(context, role, channel, existing['conversation'])
         self.office.media.validate_ids(context, files)
+        via, copies = None, []
+        if 'answer' in body:
+            via, text, copies = self._answer(context, body['answer'])
+            if copies:
+                self.office.media.check_quota(context, sum(file['size'] for file in copies))
         if not set(mentions) <= self.office.bindings[context[:2]]:
             fail('profile_archived', 409)
         root = self._root(channel, body['thread_id']) if body.get('thread_id') is not None else None
@@ -231,9 +256,10 @@ class OfficeChannels:
         author_name = ' '.join(author_name.split())[:160]
 
         def save():
-            seq = self.db.execute('INSERT INTO office_channel_posts(id,channel,thread,author,author_name,text,mentions,files,created) VALUES(?,?,?,?,?,?,?,?,?)',
-                                  (post, channel['id'], root['id'] if root else None, context[2], author_name, text, json.dumps(mentions), len(files), now)).lastrowid
+            seq = self.db.execute('INSERT INTO office_channel_posts(id,channel,thread,author,author_name,text,mentions,files,created,via) VALUES(?,?,?,?,?,?,?,?,?,?)',
+                                  (post, channel['id'], root['id'] if root else None, context[2], author_name, text, json.dumps(mentions), len(files) + len(copies), now, via)).lastrowid
             self.office.media.share(files, channel['id'], post)
+            self.office.media.copy(context, copies, channel['id'], post)
             self.db.execute('INSERT INTO office_requests VALUES(?,?,?)', (key, digest, post))
             for profile in mentions:
                 session = self.db.execute('SELECT * FROM office_channel_sessions WHERE thread=? AND profile=? AND actor=?', (thread, profile, context[2])).fetchone()
@@ -312,6 +338,8 @@ class OfficeChannels:
             who = row['author_name'] if row['author'] else 'Agente ' + label(row['profile'])
             if row['routine']:
                 who = ('Você' if row['profile'] == profile else who) + ', em uma publicação de rotina'
+            if row['via']:
+                who += ', trazendo ' + ('uma resposta sua' if row['via'] == profile else 'uma resposta do agente ' + label(row['via'])) + ' de uma conversa privada'
             # Quoted line by line, so that nothing written by a colleague passes for the request below.
             sent = [json.dumps(file['name'], ensure_ascii=False) for file in self.office.media.for_message(row['id'])]
             said = ' '.join(part for part in (clean(row['text']), f"(enviou {', '.join(sent)})" if sent else '') if part)
@@ -416,7 +444,7 @@ class OfficeChannels:
         if row['files'] and not files and not refused:
             # From before the channel kept files. Nobody knows which of them the agent meant for everyone, so they stay closed.
             refused = [{'name': 'Arquivo', 'reason': 'outside'}]
-        return {'id': row['id'], 'seq': row['seq'], 'author_id': row['author'], 'author_name': row['author_name'], 'profile_id': row['profile'],
+        return {'id': row['id'], 'seq': row['seq'], 'author_id': row['author'], 'author_name': row['author_name'], 'profile_id': row['profile'], 'via_profile_id': row['via'],
                 'text': clean(row['text'])[:12000], 'mentions': json.loads(row['mentions']), 'attachments': files, 'refused': refused, 'routine_id': row['routine'], 'created_at': iso(row['created']),
                 'removed': row['removed'] is not None, 'can_remove': row['removed'] is None and (role == OWNER or role in WRITERS and row['author'] == context[2])}
 

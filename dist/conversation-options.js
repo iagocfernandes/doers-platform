@@ -113,7 +113,7 @@ export function createConversationOptions({conversation,agentName,keep,signal}){
   for(const type of ['pointerup','pointercancel'])root.addEventListener(type,stop,{signal});
   root.addEventListener('scroll',stop,{signal,capture:true});
  }
- return {watch,run,
+ return {watch,run,tell,
   /** After the list is drawn again, the open menu still belongs to its row. */
   sync(){if(!menu)return;if(conversation(shown))dots(shown)?.setAttribute('aria-expanded','true');else close();},
   destroy(){close();clearTimeout(noteTimer);note?.remove();note=null;question?.remove();question=null;},

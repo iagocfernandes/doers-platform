@@ -171,6 +171,8 @@ html[data-color-scheme="dark"]{--ch-red:#ff8a80;--ch-off:#68686e;--ch-on:#2f9e56
 .ch-pill[aria-expanded="true"]{background:color-mix(in srgb,var(--cv-blue) 13%,transparent);color:var(--cv-blue-ink)}
 .ch-tag{align-self:center;display:inline-flex;align-items:center;gap:5px;min-width:0;margin:0 -4px;padding:1px 4px;border:0;border-radius:7px;background:none;color:var(--cv-sub);font-size:13px;text-align:left}
 span.ch-tag{margin:0;padding:0}
+.ch-post.is-fresh{animation:ch-fresh 3.6s ease-out}
+@keyframes ch-fresh{0%,45%{background:color-mix(in srgb,var(--cv-blue) 12%,transparent)}}
 .ch-tag svg{flex:none;width:14px;height:14px}
 .ch-text.is-cut{max-height:250px;overflow:hidden;-webkit-mask-image:linear-gradient(#000 66%,transparent);mask-image:linear-gradient(#000 66%,transparent)}
 .ch-more{display:block;min-height:40px;margin:0 0 -4px -8px;padding:0 8px;border:0;border-radius:10px;background:none;color:var(--cv-blue-ink);font-size:14.5px;font-weight:580}

@@ -81,7 +81,7 @@ def register_channel_routes(app, *, agent_context, member_role, scoped_capabilit
 
     @app.post(BASE + '/{channel_id}/posts')
     async def channel_post(agent_id: str, channel_id: str, request: Request, organization_id: Optional[str] = None):
-        return await change('post', agent_id, request, organization_id, {'text', 'mentions', 'thread_id', 'attachment_ids', 'idempotency_key'},
+        return await change('post', agent_id, request, organization_id, {'text', 'mentions', 'thread_id', 'attachment_ids', 'answer', 'idempotency_key'},
                             {'idempotency_key'}, work=publish, channel_id=channel_id)
 
     # Whoever reads the channel opens its files, no matter who sent them.

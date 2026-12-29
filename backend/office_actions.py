@@ -15,6 +15,7 @@ import socket
 import sqlite3
 import threading
 import time
+from functools import partial
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
@@ -1074,6 +1075,14 @@ class OfficeActions:
         except (ValueError, TypeError, UnicodeError):
             raise BrokerError('invalid_change', 400) from None
 
+    def visible_text(self, row, value, completed):
+        """What the person reads of an answer: without the parts meant for the panel."""
+        if completed and row['purpose'] in ('agent_setup', 'panel_assistant'):
+            value = (agent_proposal if row['purpose'] == 'agent_setup' else panel_proposal)(value)[0]
+        if completed and ordinary_chat(row):
+            value = work_action(work_proposal(value, self.bindings.get((row['organization'], row['agent']), ()))[0])[0]
+        return clean(value)[:12000]
+
     def _entry(self, row, before=None):
         scope = 'messages:' + row['id']
         params = [row['id']]
@@ -1091,6 +1100,7 @@ class OfficeActions:
         managed = ordinary_chat(row)
         profiles = self.bindings.get((row['organization'], row['agent']), ())
         parse_proposal = agent_proposal if setup else panel_proposal
+        visible_output = partial(self.visible_text, row)
         proposal = None
         task_proposal = None
         if setup or panel:
@@ -1103,11 +1113,6 @@ class OfficeActions:
                 _, values = work_proposal(latest['output'], profiles)
                 if values is not None:
                     task_proposal = {'values': values, 'conversation_id': row['id'], 'result_id': latest['id']}
-        def visible_output(value, completed):
-            value = parse_proposal(value)[0] if (setup or panel) and completed else value
-            value = work_proposal(value, profiles)[0] if managed and completed else value
-            value = work_action(value)[0] if managed and completed else value
-            return clean(value)[:12000]
         metadata = {r['id']: r for r in self.db.execute('''
             SELECT r.id,r.phase,r.round,r.status,r.profile,r.created,r.updated,
                    s.provider AS selected_provider,s.model AS selected_model,

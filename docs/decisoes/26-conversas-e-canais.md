@@ -48,7 +48,7 @@ Em 28/12/2026 o titular pediu que o canal mostre o que a conversa privada já mo
 | 2a | Cartões de tarefa, página e base de dados do Espaço de trabalho, e links do Google como cartão, no canal e na conversa privada | [No painel de teste](../operacao/janelas/p0-publicacao-doers.md#vigésima-sexta-publicação-28122026). No teste do titular o cartão funcionou, mas o Steve recebeu só o endereço e parou no login |
 | 2b | O agente lê o conteúdo dos cartões enviados na mensagem | [No painel de teste](../operacao/janelas/p0-publicacao-doers.md#vigésima-sétima-publicação-28122026). O titular testou e funcionou |
 | 2b | O agente encontra e cria páginas e bases por conta própria, e responde com o cartão | [No painel de teste](../operacao/janelas/p0-publicacao-doers.md#vigésima-oitava-publicação-28122026), com o plugin 1.1.0. O titular testou e funcionou |
-| 2c | "Enviar ao canal" a partir de uma conversa, com confirmação | Planejada |
+| 2c | "Enviar ao canal" a partir de uma conversa, com confirmação | Construída; falta publicar no painel de teste |
 | 3 | Transformar uma mensagem em tarefa, com o caminho de volta, e avisar em Hoje o colega chamado com @ | Planejada |
 | 4 | Perguntas com botões e gráficos | Planejada |
 
@@ -69,6 +69,18 @@ Canais privados ficam fora desta fila, mas precisam existir antes de alguém tra
 | O que fica no Espaço de trabalho | Prazo, responsável, propriedades e visualizações | Ao lado fica só o conteúdo; a estrutura muda no lugar dela |
 | Concluir uma tarefa sem resultado | Pede "O que foi realizado?" antes, como no Espaço de trabalho | A regra da tarefa é a mesma em todo lugar |
 | Links do Google | Abrem no Google, em outra aba. O painel não lê o nome nem o conteúdo | O arquivo é de outro serviço, com as permissões dele |
+
+**Regras de "Enviar ao canal"**
+
+| Assunto | Regra | Por quê |
+| --- | --- | --- |
+| O que vai | Uma resposta do agente, inteira, com os arquivos e cartões dela. O pedido e o resto da conversa não vão | A conversa continua privada |
+| Quem envia | Quem escreve em canal, e só respostas das próprias conversas. O painel diz ao servidor qual é a resposta, e o servidor a copia | O texto não pode ser trocado e atribuído ao agente |
+| Antes de enviar | Abre ao lado com o que será enviado, a escolha do canal, quem vai ver e o aviso de item restrito. Nada sai sem confirmar | É a passagem do privado para a empresa. Vale também para uma resposta que usou Gmail ou Agenda: quem decide é a pessoa |
+| Como aparece | Mensagem de quem enviou, com "Resposta de" e o nome do agente. Nenhum agente é acionado | Quem publica responde pela publicação |
+| Arquivos | O canal recebe uma cópia, que conta no espaço de quem enviou | Remover de um lado não apaga do outro |
+| Item restrito | O cartão segue a regra de sempre: "Página restrita" para quem não tem acesso. O nome escrito no meio do texto vai com o texto, e o painel avisa | O aviso não promete o que não acontece |
+| Remover | Como qualquer mensagem do canal. A conversa privada não muda | |
 
 **Regras dos arquivos**
 
