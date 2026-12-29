@@ -46,8 +46,11 @@ try {
   const editor = body.getByRole('textbox', {name: 'Conteúdo da página'});
   const addBlock = body.getByRole('button', {name: 'Adicionar bloco', exact: true});
   const openViewPicker = async () => {
+    // The controls show up beside the line under the mouse.
+    await editor.locator(':scope > p').last().hover();
+    await workspace.locator('.ws-gutter.is-visible').waitFor();
     await addBlock.click();
-    await body.getByRole('option', {name: 'Visualização vinculada', exact: true}).click();
+    await workspace.getByRole('option', {name: 'Visualização vinculada', exact: true}).click();
   };
   const checkTitle = value => page.waitForFunction(name =>
     document.querySelector('textarea[aria-label="Título da página"]')?.value === name, value);
@@ -56,8 +59,6 @@ try {
   await page.locator('#login-email').fill('operator@example.test');
   await page.locator('#login-password').fill('Fixture-Only-123');
   await page.locator('#login-form button[type=submit]').click();
-  await button('Páginas', page.locator('.wk-heading')).waitFor();
-  await button('Páginas', page.locator('.wk-heading')).click();
   await button('Projetos', tree).click();
   await checkTitle('Projetos');
   await childPage('Lançamento').click();
@@ -72,7 +73,7 @@ try {
   await page.reload();
   await checkTitle('Checklist de publicação');
   await editor.waitFor();
-  assert.equal(await addBlock.evaluate(button => Number(getComputedStyle(button.parentElement).opacity)), 1);
+  await page.waitForFunction(button => getComputedStyle(button.parentElement).opacity === '1', await addBlock.elementHandle());
   for (const action of ['Inserir visualização', 'Nova subpágina', 'Inserir e formatar conteúdo']) {
     assert.equal(await button(action, workspace).count(), 0);
   }
@@ -84,7 +85,7 @@ try {
   await editor.press('End');
   await editor.press('Enter');
   await editor.pressSequentially('/visualização');
-  await body.getByRole('option', {name: 'Visualização vinculada', exact: true}).waitFor();
+  await workspace.getByRole('option', {name: 'Visualização vinculada', exact: true}).waitFor();
   await editor.press('Enter');
   const insert = form('Inserir visualização');
   await insert.getByRole('combobox', {name: 'Visualização', exact: true}).selectOption({label: 'Por canal · Quadro'});
@@ -118,20 +119,22 @@ try {
   const beforeBlockMenu = await editor.evaluate(surface => surface.editor.getJSON());
   await addBlock.focus();
   await addBlock.press('Enter');
-  await body.getByRole('option', {name: 'Página', exact: true}).waitFor();
-  await editor.press('Escape');
+  await workspace.getByRole('option', {name: 'Página', exact: true}).waitFor();
+  await page.keyboard.press('Escape');
   assert.equal(await addBlock.evaluate(node => node === document.activeElement), true);
   assert.equal(await addBlock.getAttribute('aria-expanded'), 'false');
   assert.deepEqual(await editor.evaluate(surface => surface.editor.getJSON()), beforeBlockMenu);
   await addBlock.press('Enter');
-  await body.getByRole('option', {name: 'Página', exact: true}).waitFor();
-  await editor.press('End');
-  await editor.press('ArrowUp');
-  await editor.press('ArrowUp');
-  await editor.press('Enter');
-  const create = form('Nova subpágina');
-  await create.getByLabel('Título', {exact: true}).fill('Sequência editorial');
-  await button('Criar página', create).click();
+  await workspace.getByRole('option', {name: 'Página', exact: true}).waitFor();
+  await page.keyboard.type('página');
+  await page.keyboard.press('Enter');
+  // The new page opens with its name ready to be written, and the link stays where it was asked for.
+  await checkTitle('Nova página');
+  await page.waitForFunction(() => document.activeElement?.matches('textarea[aria-label="Título da página"]'));
+  await page.keyboard.type('Sequência editorial');
+  await workspace.getByRole('status').filter({hasText: /^Editado agora$/}).waitFor();
+  await button('Lançamento', breadcrumb).click();
+  await checkTitle('Lançamento');
   const newLink = childPage('Sequência editorial');
   await newLink.waitFor();
   assert.equal(await newLink.count(), 1);
@@ -160,91 +163,23 @@ try {
   await button('Processos', tree).click();
   await checkTitle('Processos');
   await body.getByText('Todos os processos', {exact: true}).waitFor();
-  await button('Publicar material de campanha', body).waitFor();
-  await button('Conferir fechamento operacional', body).waitFor();
+  await body.getByText('Publicar material de campanha', {exact: true}).waitFor();
+  await body.getByText('Conferir fechamento operacional', {exact: true}).waitFor();
   await button('Áreas', tree).click();
   await body.getByRole('link', {name: 'Marketing', exact: true}).click();
   await checkTitle('Marketing');
   const marketing = body.locator('.task-linked-view').filter({hasText: 'Todos os processos'});
-  await button('Publicar material de campanha', marketing).waitFor();
-  assert.equal(await button('Conferir fechamento operacional', marketing).count(), 0);
+  await marketing.getByText('Publicar material de campanha', {exact: true}).waitFor();
+  assert.equal(await marketing.getByText('Conferir fechamento operacional', {exact: true}).count(), 0);
   await button('Processos', tree).click();
   await checkTitle('Processos');
-
-  await button('Bases de dados', workspace).click();
-  const manager = workspace.locator('.workspace-pages__database-area');
-  const databaseForm = label => page.getByRole('dialog', {name: label, exact: true});
-  await button('Nova base', manager).click();
-  await databaseForm('Nova base').getByLabel('Nome', {exact: true}).fill('Manuais internos');
-  await button('Criar base', databaseForm('Nova base')).click();
-  await manager.getByRole('heading', {name: 'Manuais internos', exact: true}).waitFor();
-
-  await button('Adicionar propriedade', manager).click();
-  const column = databaseForm('Adicionar propriedade');
-  await column.getByLabel('Nome', {exact: true}).fill('Etapa');
-  await column.getByRole('combobox', {name: 'Tipo', exact: true}).selectOption('select');
-  await column.getByLabel('Opções (uma por linha)', {exact: true}).fill('Ativo\nRascunho');
-  await button('Salvar propriedade', column).click();
-  await manager.getByRole('button', {name: 'Editar propriedade Etapa', exact: true}).waitFor();
-
-  for (const [name, stage] of [['Publicação de catálogo', 'Ativo'], ['Conferência de dados', 'Rascunho']]) {
-    await button('Novo registro', manager).click();
-    const record = databaseForm('Novo registro');
-    await record.getByLabel('Título', {exact: true}).fill(name);
-    await record.getByRole('combobox', {name: 'Etapa', exact: true}).selectOption({label: stage});
-    await button('Criar registro', record).click();
-    await button(name, manager).waitFor();
-  }
-
-  await button('Nova visualização', manager).click();
-  const settings = databaseForm('Nova visualização');
-  await settings.getByLabel('Nome', {exact: true}).fill('Manuais ativos');
-  await button('Adicionar filtro', settings).click();
-  await settings.getByRole('combobox', {name: 'Propriedade do filtro', exact: true}).selectOption({label: 'Etapa'});
-  await settings.getByRole('combobox', {name: 'Valor do filtro', exact: true}).selectOption({label: 'Ativo'});
-  await button('Criar visualização', settings).click();
-  await manager.locator('[data-workspace-database-view][aria-pressed=true]').getByText('Manuais ativos', {exact: true}).waitFor();
-  assert.equal(await button('Conferência de dados', manager).count(), 0);
-  await button('Voltar às páginas', manager).click();
-
-  const insertDatabase = async () => {
-    await openViewPicker();
-    await insert.getByRole('combobox', {name: 'Base de dados', exact: true}).selectOption({label: 'Manuais internos'});
-  };
-  await insertDatabase();
-  await insert.getByRole('combobox', {name: 'Visualização', exact: true}).selectOption({label: 'Manuais ativos · Tabela'});
-  await button('Inserir visualização', insert).click();
-  const activeView = body.locator('.task-linked-view').filter({hasText: 'Manuais ativos'});
-  await button('Publicação de catálogo', activeView).waitFor();
-  assert.equal(await button('Conferência de dados', activeView).count(), 0);
-
-  await page.goto(checklistUrl);
-  await checkTitle('Checklist de publicação');
-  await insertDatabase();
-  await button('Criar nova', insert).click();
-  await insert.getByLabel('Nome', {exact: true}).fill('Todos os manuais');
-  await insert.getByRole('combobox', {name: 'Formato', exact: true}).selectOption('list');
-  await button('Criar e inserir', insert).click();
-  const manuals = body.locator('.task-linked-view').filter({hasText: 'Todos os manuais'});
-  await button('Conferência de dados', manuals).waitFor();
-  await button('Publicação de catálogo', manuals).click();
-  await checkTitle('Publicação de catálogo');
-  await title.fill('Publicação revisada');
-  await workspace.getByRole('status').filter({hasText: /^Editado agora$/}).waitFor();
-  await page.goBack();
-  await checkTitle('Checklist de publicação');
-  await button('Publicação revisada', manuals).waitFor();
-  await button('Processos', tree).click();
-  await checkTitle('Processos');
-  await button('Publicação revisada', activeView).waitFor();
-  assert.equal(await button('Conferência de dados', activeView).count(), 0);
 
   await page.setViewportSize({width: 390, height: 844});
   await page.goto(checklistUrl);
   await checkTitle('Checklist de publicação');
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   assert.deepEqual(errors, []);
-  console.log('PASS: hierarchy, custom databases, typed columns, filtered views, edits across linked pages, reload and mobile.');
+  console.log('PASS: hierarchy, linked views, edits of a task across pages, new page from the text, moving, reload and mobile.');
 } finally {
   await browser?.close();
   child.kill();

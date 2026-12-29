@@ -51,8 +51,7 @@ class OfficeWorkCards:
             except BrokerError as error:
                 if error.code != 'not_found':
                     raise
-                # Whoever may not open it learns only that it is restricted: no title, owner or date.
-                cards.append({'kind': kind, 'id': item_id, 'unavailable': 'restricted' if self.exists(context, kind, item_id) else 'missing'})
+                cards.append({'kind': kind, 'id': item_id, 'unavailable': self.office.workspace_library.missing(context, kind, item_id)})
         return {'cards': cards}
 
     def find(self, context, kind, q):
@@ -68,14 +67,6 @@ class OfficeWorkCards:
             rows = [{'id': row['id'], 'title': row['name']} for row in self.office.workspace_databases.list(context)['databases']]
         found = [row['id'] for row in rows if wanted in plain(row['title'])]
         return {'cards': [getattr(self, kind)(context, item_id) for item_id in found[:MAX_FOUND]], 'has_more': len(found) > MAX_FOUND}
-
-    def exists(self, context, kind, item_id):
-        if kind == 'page' and self.db.execute('SELECT 1 FROM office_workspace_pages WHERE id=? AND organization=? AND agent=?',
-                                              (item_id, *context[:2])).fetchone():
-            return True
-        return kind != 'task' and self.db.execute(
-            'SELECT 1 FROM office_workspace_database_items WHERE id=? AND organization=? AND agent=? AND kind=?',
-            (item_id, *context[:2], 'record' if kind == 'page' else 'database')).fetchone() is not None
 
     def task(self, context, item_id):
         row = self.office.work_registry.owned(context, item_id)
@@ -93,12 +84,13 @@ class OfficeWorkCards:
         pages, databases = self.office.workspace_pages, self.office.workspace_databases
         row, record = pages.resolve(context, item_id)
         if record:
-            title, style, path = json.loads(row['data'])['title'], {}, [json.loads(databases.owned(context, 'database', row['database_id'])['data'])['name']]
+            data = json.loads(row['data'])
+            title, style, path = data['title'], data.get('appearance', {}), [json.loads(databases.owned(context, 'database', row['database_id'])['data'])['name']]
         else:
             title, style, path = row['title'], json.loads(row['appearance']), self.path(context, row['parent_id'])
         access = pages.access.metadata(context, pages.access.get('record' if record else 'page', row['id']))
         return {'kind': 'page', 'id': row['id'], 'title': title, 'path': path, 'updated_at': iso(row['updated']),
-                'emoji': style.get('emoji')} | access
+                'emoji': style.get('emoji'), 'appearance': style} | access
 
     def path(self, context, parent_id):
         """Names above a page, up to the first one this person may not see."""

@@ -5,6 +5,9 @@ export const viewLayoutGlyph = layout => ({
   table: 'table', list: 'list', board: 'board', calendar: 'calendar', gallery: 'overview', timeline: 'clock',
 })[layout] || 'table';
 
+// Open or closed is of who reads, not of the page: it lasts while the panel is open, wherever the block goes.
+const opened = new Map();
+
 export const WorkspaceToggle = Node.create({
   name: 'workspaceToggle',
   group: 'block',
@@ -28,6 +31,7 @@ export const WorkspaceToggle = Node.create({
       button.setAttribute('aria-controls', contentDOM.id);
       const setOpen = open => {
         dom.dataset.open = String(open);
+        if (dom.dataset.blockId) opened.set(dom.dataset.blockId, open);
         button.setAttribute('aria-expanded', String(open));
         button.textContent = open ? '▾' : '▸';
       };
@@ -42,8 +46,8 @@ export const WorkspaceToggle = Node.create({
       };
       dom.append(button, contentDOM);
       button.addEventListener('click', () => setOpen(dom.dataset.open !== 'true'));
-      setOpen(!node.firstChild?.textContent);
       sync(node);
+      setOpen(opened.get(node.attrs.blockId) ?? !node.firstChild?.textContent);
       return {dom, contentDOM, update: sync, stopEvent: e => button.contains(e.target),
         ignoreMutation: change => change.type !== 'selection' && !contentDOM.contains(change.target)};
     };

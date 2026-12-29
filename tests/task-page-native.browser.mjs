@@ -36,10 +36,11 @@ try{for(const width of [1470,390]){
   }else if(p.endsWith('/work/'+wid))result={item:server};
   else if(p.endsWith('/work'))result={work_items:[server],projects:[],views:[{id:'55555555-5555-4555-8555-555555555555',name:'Entregas da equipe',layout:'table',config:{}}],property_definitions:[],shared:true,has_more:false};
   else if(p.endsWith('/provider'))result={enabled:false};
+  else if(/\/workspace-(pages|databases)$/.test(p))result={items:[],databases:[],views:[]};
   else throw Error('Unhandled fixture '+p+' '+req.method());
   await route.fulfill({contentType:'application/json',body:JSON.stringify(result)});
  });
- const open=async()=>{await page.goto((process.env.DOERS_FIXTURE_BASE_URL||'http://127.0.0.1:8879')+'/dist/index.html#work');await page.locator(`[data-open="${wid}"]`).first().click();await page.locator('.tiptap').waitFor();};
+ const open=async()=>{await page.goto((process.env.DOERS_FIXTURE_BASE_URL||'http://127.0.0.1:8879')+'/dist/index.html#work/tasks');await page.locator(`[data-open="${wid}"]`).first().click();await page.locator('.tiptap').waitFor();};
  const saved=async()=>page.waitForFunction(()=>document.querySelector('.wk-save-status')?.textContent.includes('Todas as alterações salvas'),null,{timeout:15000});
  await open();await page.getByRole('button',{name:'Tela inteira',exact:true}).click();
  const title=page.locator('[name=title]');await title.fill('Preparar apresentação da plataforma e do Steve para Gustavão');

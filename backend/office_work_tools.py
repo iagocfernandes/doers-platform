@@ -14,11 +14,9 @@ from backend.member_access import OPERATORS, REVOKED, UNAVAILABLE as ACCESS_UNAV
 from backend.office_calendar_tool import OFFICE_SESSION
 from backend.office_work_cards import plain
 from backend.office_work_reading import EVERYONE, STATUS, linked
-from backend.office_workspace_access import VISIBLE
-from backend.office_workspace_databases import VISIBLE_ITEMS
 from backend.operations import BrokerError
-from backend.work_document import document, plain_text
-from backend.work_markdown import from_markdown
+from backend.work_document import document
+from backend.work_markdown import from_markdown, without_links
 
 OPERATION = 'workspace_tool'
 KINDS = {'pagina': 'page', 'base': 'database', 'tarefa': 'task'}
@@ -32,7 +30,7 @@ COMPANY, PERSON = 'empresa', 'so_quem_pediu'
 MAX_FOUND = 20
 MAX_RECORDS = 100
 # How much text one search opens, newest first, after looking at every title.
-MAX_SCAN, OPEN_COST = 2_000_000, 200
+MAX_SCAN = 2_000_000
 CARD = 'Para mostrar o item na conversa, escreva o valor de "cartao" sozinho em uma linha da resposta, sem mudar o endereço.'
 HINT = ('Para procurar, ler ou criar páginas e bases de dados no Work, o Espaço de trabalho deste painel, use a ferramenta doers_espaco_de_trabalho, se ela existir '
         'neste agente. Crie só quando pedirem ou quando a entrega pedida for uma página ou base, e mostre o cartão que ela devolver. '
@@ -42,7 +40,7 @@ ACTIONS = {
                  {'texto': 'palavras', 'tipo': 'opcional: pagina, base ou tarefa'}),
     'ler': ('Traz o conteúdo de um item.', {'item': 'o "cartao" ou o endereço do item', 'inicio': 'opcional, em bases: a partir de qual registro'}),
     'criar_pagina': ('Cria uma página.', {
-        'titulo': 'até 160 caracteres', 'texto': 'conteúdo em Markdown: títulos, listas, tarefas [ ], tabelas e citações, até 16000 caracteres',
+        'titulo': 'até 160 caracteres', 'texto': 'conteúdo em Markdown: títulos, listas, tarefas [ ], tabelas, citações, código, avisos em destaque (> [!NOTE], [!TIP], [!WARNING]) e sumário ([TOC]), até 16000 caracteres',
         'dentro_de': 'opcional: o "cartao" da página acima', 'quem_ve': 'em conversa direta, obrigatório: empresa ou so_quem_pediu'}),
     'criar_base': ('Cria uma base de dados, que é uma tabela com colunas.', {
         'nome': 'até 160 caracteres', 'descricao': 'opcional',
@@ -53,7 +51,7 @@ ACTIONS = {
         'base': 'o "cartao" da base', 'registros': f'até {MAX_RECORDS} de {{titulo, campos, texto}}'}),
 }
 RULES = ('"empresa" mostra a toda a empresa, como tudo o que se cria no painel. Use "so_quem_pediu" quando o conteúdo vier de contas pessoais ou for '
-         'sigiloso, e conte à pessoa quem poderá ver: isso não muda depois. Ainda não dá para editar nem excluir por aqui.')
+         'sigiloso, e conte à pessoa quem poderá ver: depois, isso só muda no painel, em "Quem vê". Ainda não dá para editar nem excluir por aqui.')
 REASONS = {
     'not_found': 'O item não existe ou quem pediu não tem acesso a ele.',
     'work_limit': 'O Work chegou ao limite de itens. Avise quem pediu.',
@@ -82,10 +80,12 @@ def words(value, name, limit, required=True):
 
 def body_of(value, name='texto'):
     found = from_markdown(words(value, name, 32000, required=False))
-    try:
-        return document(found)
-    except BrokerError:
-        raise Refused(f'O "{name}" é grande demais para uma página. Divida em páginas menores, umas dentro da outra.') from None
+    for blocks in (lambda: found, lambda: without_links(found)):
+        try:
+            return document(blocks())
+        except BrokerError:
+            continue
+    raise Refused(f'O "{name}" é grande demais para uma página. Divida em páginas menores, umas dentro da outra.')
 
 
 def card(kind, item_id, title):
@@ -181,7 +181,10 @@ class Call:
         except BrokerError as error:
             if error.code != 'not_found':
                 raise
-            if self.channel and cards.exists(self.author, kind, item_id):
+            why = self.office.workspace_library.missing(self.author, kind, item_id)
+            if why == 'trashed':
+                raise Refused('Este item está na lixeira do Work. Quem pode editar o item pode restaurar pelo painel.') from None
+            if self.channel and (why == 'restricted' or self.office.workspace_library.find(self.author, kind, item_id) is not None):
                 raise Refused('Este item é restrito e não pode ser usado em um canal. Sugira uma conversa direta.') from None
             raise
 
@@ -205,7 +208,7 @@ class Call:
         wanted = plain(words(texto, 'texto', 160, required=False)).split()
         kinds = [KINDS[tipo]] if tipo else list(PLACES)
         with self.going():
-            found, partial = self.search(wanted, kinds)
+            found, partial = self.office.workspace_library.search(self.reader, wanted, kinds, most=MAX_FOUND, scan=MAX_SCAN)
             shown = [self.entry(kind, getattr(self.office.work_cards, kind)(self.reader, item_id)) for kind, item_id in found[:MAX_FOUND]]
         result = {'encontrados': shown}
         if len(found) > MAX_FOUND:
@@ -226,52 +229,6 @@ class Call:
         if kind == 'database':
             entry['registros'] = found['total']
         return entry
-
-    def search(self, wanted, kinds):
-        """Items whose title has every word, then the ones whose text has them, the newest first in each group, and if some were left closed."""
-        # A title as saved, and the text a second look opens. Records are pages too.
-        sources = {
-            'page': [('''SELECT page.id,page.title,page.updated,page.document AS body,NULL AS data FROM office_workspace_pages page
-                         LEFT JOIN office_workspace_access acl ON acl.kind='page' AND acl.id=page.id
-                         WHERE page.organization=? AND page.agent=? AND ''' + VISIBLE, self.reader),
-                     ('''SELECT item.id,json_extract(item.data,'$.title') AS title,item.updated,item.data,
-                         (SELECT saved.document FROM office_workspace_record_documents saved WHERE saved.record_id=item.id) AS body '''
-                      + VISIBLE_ITEMS + " AND item.kind='record'", self.reader)],
-            'database': [("SELECT item.id,json_extract(item.data,'$.name') AS title,item.updated,item.data,NULL AS body "
-                          + VISIBLE_ITEMS + " AND item.kind='database'", self.reader)],
-            'task': [('''SELECT item.id,item.title,item.updated,json_quote(item.description) AS data,
-                         (SELECT saved.document FROM office_work_pages saved WHERE saved.work_id=item.id) AS body
-                         FROM office_work_items item WHERE item.organization=? AND item.agent=?''', self.reader[:2])]}
-        every = [(kind, sql, params) for kind in kinds for sql, params in sources[kind]]
-        rows = sorted(((row['updated'], kind, row['id'], row['title']) for kind, sql, params in every
-                       for row in self.db.execute(f'SELECT id,title,updated FROM ({sql})', params)), reverse=True)
-        titled = [(kind, item_id) for _, kind, item_id, title in rows if all(word in plain(title) for word in wanted)]
-        if not wanted or len(titled) > MAX_FOUND:
-            return titled, False
-        known, size = set(titled), 0
-        for _, kind, item_id, title in rows:
-            if (kind, item_id) in known:
-                continue
-            if size > MAX_SCAN:
-                return titled, True
-            row = next(row for sql, params in sources[kind] for row in self.db.execute(f'SELECT data,body FROM ({sql}) WHERE id=?', (*params, item_id)))
-            # Opening an item costs something even when it is empty.
-            size += len(row['body'] or '') + len(row['data'] or '') + OPEN_COST
-            data = json.loads(row['data'] or 'null')
-            seen = plain(' '.join((title, data if isinstance(data, str) else self.said(data), plain_text(json.loads(row['body'] or 'null')))))
-            if all(word in seen for word in wanted):
-                titled.append((kind, item_id))
-        return titled, False
-
-    @staticmethod
-    def said(data):
-        """The words of a database or of the columns of a record. An id of another record says nothing."""
-        if not data:
-            return ''
-        values = [data.get('description', ''), *(prop['name'] for prop in data.get('properties', []))]
-        for value in data.get('values', {}).values():
-            values += value if isinstance(value, list) else [value]
-        return ' '.join(str(value) for value in values if not isinstance(value, bool))
 
     def ler(self, item=None, inicio=0):
         kind, item_id = self.item(item, 'item', *PLACES)

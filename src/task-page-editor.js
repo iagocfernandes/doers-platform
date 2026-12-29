@@ -7,6 +7,8 @@ import { TextSelection } from '@tiptap/pm/state';
 import { identifyBlocks, PageBlockIdentity, linkedWorkViewNode, mountBlockTools, validViewConfig } from './task-page-blocks.js';
 import { workspacePageId, workspacePageLinkNode } from './workspace-page-link.js';
 import { pageFormats, storedDocument } from './page-formats.js';
+import { workspaceBlocks } from './workspace-blocks.js';
+import { mountGestures } from './workspace-gestures.js';
 
 // Legacy descriptions are text, including strings that resemble HTML.
 function textDocument(text) {
@@ -15,14 +17,14 @@ function textDocument(text) {
   })) };
 }
 
-export function mountTaskEditor(host, { document = null, description = '', readOnly = false, files = null, fileAttachments = true, workspaceAttachments = false, linkedViews = null, workspacePages = null, blockFirst = false, onChange = () => {} } = {}) {
-  let isReadOnly = readOnly, destroyed = false, uploadBookmark = null, pendingInsert = null;
+export function mountTaskEditor(host, { document = null, description = '', readOnly = false, files = null, fileAttachments = true, workspaceAttachments = false, linkedViews = null, workspacePages = null, gestures = null, onChange = () => {} } = {}) {
+  let isReadOnly = readOnly, destroyed = false, uploadBookmark = null, pendingInsert = null, placeFile = null;
   const fileViews=new Set();
   const fileLabel = workspaceAttachments ? 'arquivo' : 'PDF';
   const previewLabel = workspaceAttachments ? 'Ver prévia' : 'Ver PDF';
   const container = host.ownerDocument.createElement('div');
   container.className = 'task-page-editor';
-  container.classList.toggle('is-block-first', blockFirst);
+  container.classList.toggle('has-gestures', Boolean(gestures));
   const trigger = host.ownerDocument.createElement('button');
   trigger.type = 'button';
   trigger.className = 'task-page-editor__trigger';
@@ -58,14 +60,13 @@ export function mountTaskEditor(host, { document = null, description = '', readO
     if (event.key === 'Escape' && !toolbar.hidden) {
       event.stopPropagation();
       setMenuOpen(false);
-      if (blockFirst) editor.commands.focus(null, {scrollIntoView: false});
-      else trigger.focus();
+      trigger.focus();
     }
   }
   host.ownerDocument.addEventListener('pointerdown', onDocumentPointerDown);
   container.addEventListener('keydown', onKeyDown);
   const buttons = [];
-  let headingSelect, pdfButton, uploading=false;
+  let headingSelect, pdfButton, sendFile, uploading=false;
   let editor;
   const TaskFile=Node.create({
     name:'fileAttachment',group:'block',atom:true,draggable:true,
@@ -73,7 +74,7 @@ export function mountTaskEditor(host, { document = null, description = '', readO
     parseHTML(){return [{tag:'div[data-task-file-id]',getAttrs:el=>({attachmentId:el.getAttribute('data-task-file-id')})}];},
     renderHTML({node}){return ['div',{'data-task-file-id':node.attrs.attachmentId},workspaceAttachments ? 'Arquivo' : 'PDF'];},
     addNodeView(){return ({node,getPos,editor:instance})=>{
-      const doc=host.ownerDocument,dom=doc.createElement('div');dom.className='task-page-file';dom.contentEditable='false';dom.dataset.taskFileId=node.attrs.attachmentId;
+      const doc=host.ownerDocument,dom=doc.createElement('div');dom.className='task-page-file';dom.contentEditable='false';dom.dataset.taskFileId=node.attrs.attachmentId;if(gestures)dom.dataset.blockId=node.attrs.blockId;
       const heading = doc.createElement('strong'), tools = doc.createElement('div');
       const message = doc.createElement('p'), preview = doc.createElement('div');
       heading.textContent = 'Carregando ' + fileLabel + '…';
@@ -156,7 +157,7 @@ export function mountTaskEditor(host, { document = null, description = '', readO
   });
   editor = new Editor({
     element: surface,
-    extensions: [PageBlockIdentity, WorkspaceToggle, WorkspaceViewTabs, ...(fileAttachments ? [TaskFile] : []), linkedWorkViewNode(host,()=>linkedViews), ...(workspacePages ? [workspacePageLinkNode(host.ownerDocument,()=>workspacePages)] : []), ...pageFormats({openLink: workspacePages?.open}), StarterKit.configure({ link: false, underline: false, code: false, codeBlock: false, heading: { levels: [1, 2, 3] } }), TaskList, TaskItem.configure({ nested: true }), TableKit],
+    extensions: [PageBlockIdentity, WorkspaceToggle, WorkspaceViewTabs, ...(fileAttachments ? [TaskFile] : []), linkedWorkViewNode(host,()=>linkedViews), ...(workspacePages ? [workspacePageLinkNode(host.ownerDocument,()=>workspacePages)] : []), ...pageFormats({authoring: Boolean(gestures), openLink: workspacePages?.open}), ...workspaceBlocks(host.ownerDocument, {files: () => files, menu: () => gestures?.menu || null}), StarterKit.configure({ document: false, link: false, underline: false, code: false, codeBlock: false, heading: { levels: [1, 2, 3, 4] } }), TaskList, TaskItem.configure({ nested: true }), TableKit.configure({table: {allowTableNodeSelection: Boolean(gestures)}})],
     content: identifyBlocks(document || textDocument(description)),
     editable: !readOnly,
     editorProps: { attributes: { 'aria-label': 'Conteúdo da página', 'aria-multiline': 'true', role: 'textbox' } },
@@ -186,7 +187,7 @@ export function mountTaskEditor(host, { document = null, description = '', readO
     container.classList.toggle('is-empty', editor.isEmpty && !isReadOnly);
     if (headingSelect) {
       headingSelect.disabled = isReadOnly;
-      headingSelect.value = [1, 2, 3].find(level => editor.isActive('heading', { level }))?.toString() || '0';
+      headingSelect.value = [1, 2, 3, 4].find(level => editor.isActive('heading', { level }))?.toString() || '0';
     }
     for (const { button, active, can, tableOnly } of buttons) {
       button.hidden = Boolean(tableOnly && !editor.isActive('table'));
@@ -197,7 +198,7 @@ export function mountTaskEditor(host, { document = null, description = '', readO
   {
     headingSelect = host.ownerDocument.createElement('select');
     headingSelect.setAttribute('aria-label', 'Estilo do texto');
-    for (const [value, label] of [['0', 'Texto'], ['1', 'Título 1'], ['2', 'Título 2'], ['3', 'Título 3']]) {
+    for (const [value, label] of [['0', 'Texto'], ['1', 'Título 1'], ['2', 'Título 2'], ['3', 'Título 3'], ['4', 'Título 4']]) {
       const option = host.ownerDocument.createElement('option');
       option.value = value;
       option.textContent = label;
@@ -221,15 +222,14 @@ export function mountTaskEditor(host, { document = null, description = '', readO
       pdfButton.disabled = !files || isReadOnly;
       pdfButton.addEventListener('mousedown', event => event.preventDefault());
       pdfButton.addEventListener('click', () => {
+        placeFile = null;
         uploadBookmark = editor.state.selection.getBookmark();
         fileInput.click();
         setMenuOpen(false);
       });
       toolbar.append(pdfButton);
-      fileInput.addEventListener('change', async () => {
-        const file = fileInput.files?.[0];
-        fileInput.value = '';
-        if (!file || !files || isReadOnly) return;
+      sendFile = async file => {
+        if (!file || !files || isReadOnly || uploading) return;
         uploading = true;
         pdfButton.disabled = true;
         fileStatus.textContent = 'Enviando ' + fileLabel + '…';
@@ -239,18 +239,28 @@ export function mountTaskEditor(host, { document = null, description = '', readO
           }});
           if (destroyed || isReadOnly) return;
           const selection = uploadBookmark?.resolve(editor.state.doc);
-          if (selection) editor.commands.setTextSelection({from: selection.from, to: selection.to});
-          editor.chain().focus().insertContent([
-            {type: 'fileAttachment', attrs: {attachmentId: metadata.id}}, {type: 'paragraph'},
-          ]).run();
-          fileStatus.textContent = (workspaceAttachments ? 'Arquivo' : 'PDF') + ' anexado à página.';
+          if (placeFile) placeFile(metadata.id);
+          else {
+            if (selection) editor.commands.setTextSelection({from: selection.from, to: selection.to});
+            editor.chain().focus().insertContent([
+              {type: 'fileAttachment', attrs: {attachmentId: metadata.id}}, {type: 'paragraph'},
+            ]).run();
+          }
+          const done = fileStatus.textContent = (workspaceAttachments ? 'Arquivo' : 'PDF') + ' anexado à página.';
+          // On a page of the workspace the file itself is the answer: the words go away.
+          if (gestures) setTimeout(() => {if (fileStatus.textContent === done) fileStatus.textContent = '';}, 3000);
         } catch (error) {
           if (!destroyed) fileStatus.textContent = error.message || 'Não foi possível anexar o ' + fileLabel + '.';
         } finally {
           uploading = false;
-          uploadBookmark = null;
+          uploadBookmark = placeFile = null;
           if (!destroyed) pdfButton.disabled = isReadOnly || !files;
         }
+      };
+      fileInput.addEventListener('change', () => {
+        const file = fileInput.files?.[0];
+        fileInput.value = '';
+        void sendFile(file);
       });
 
     }
@@ -317,21 +327,28 @@ export function mountTaskEditor(host, { document = null, description = '', readO
       insertLinkedView(viewId, config, position), range);
   }
 
-  function openFormatting(anchor) {
-    const bounds = container.getBoundingClientRect();
-    toolbar.style.top = Math.max(0, anchor.bottom - bounds.top + 3) + 'px';
-    toolbar.style.left = Math.max(0, Math.min(anchor.left - bounds.left, bounds.width - 290)) + 'px';
-    setMenuOpen(true);
-    headingSelect.focus({preventScroll: true});
-  }
-
-  trigger.hidden = isReadOnly || blockFirst;
-  const blockTools = mountBlockTools(editor, container, {
+  trigger.hidden = isReadOnly || Boolean(gestures);
+  const blockTools = gestures ? mountGestures(editor, container, {
+    ...gestures,
+    open: workspacePages?.open,
+    createPage: workspacePages?.create,
+    insertView: linkedViews?.openInsert?.bind(linkedViews),
+    attachFile: pdfButton && files ? place => {
+      if (pdfButton.disabled) return;
+      placeFile = place;
+      fileInput.accept = '.pdf,.png,.jpg,.jpeg,.json';
+      fileInput.click();
+    } : null,
+    /** An image chosen now, or the one that was pasted or dropped. */
+    attachImage: pdfButton && files ? (place, file = null) => {
+      if (pdfButton.disabled) return;
+      placeFile = place;
+      fileInput.accept = '.png,.jpg,.jpeg';
+      if (file) return sendFile(file);
+      fileInput.click();
+    } : null,
+  }) : mountBlockTools(editor, container, {
     getViews: () => linkedViews,
-    blockFirst,
-    openFormatting: blockFirst ? openFormatting : null,
-    openWorkspacePage: workspacePages?.create ? openWorkspacePagePicker : null,
-    openLinkedView: linkedViews?.openInsert ? openLinkedViewPicker : null,
     attachPDF: !pdfButton ? null : () => {
       if (!pdfButton.disabled) pdfButton.click();
       else fileStatus.textContent = 'Informe um título para anexar um PDF.';
@@ -344,7 +361,7 @@ export function mountTaskEditor(host, { document = null, description = '', readO
       isReadOnly = Boolean(value);
       if (isReadOnly) pendingInsert = null;
       editor.setEditable(!isReadOnly, false);
-      trigger.hidden = isReadOnly || blockFirst;
+      trigger.hidden = isReadOnly || Boolean(gestures);
       setMenuOpen(false);
       updateToolbar();
       for(const view of fileViews)view.readOnly();
@@ -369,6 +386,7 @@ export function mountTaskEditor(host, { document = null, description = '', readO
       const blank = last?.type.name === 'paragraph' && !last.content.size && doc.childCount > 1;
       return openWorkspacePagePicker({at: doc.content.size - (blank ? last.nodeSize : 0)});
     },
+    showBlock: id => blockTools.show?.(id) || false,
     getJSON: () => storedDocument(editor.getJSON()),
     getText: () => editor.getText({ blockSeparator: '\n' }),
     destroy: () => { destroyed=true; pendingInsert=null; host.ownerDocument.removeEventListener('pointerdown', onDocumentPointerDown); blockTools.destroy(); editor.destroy(); container.remove(); },

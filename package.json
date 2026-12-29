@@ -22,6 +22,8 @@
     "@supabase/supabase-js": "2.119.0",
     "@tiptap/core": "3.34.0",
     "@tiptap/extension-code": "3.34.0",
+    "@tiptap/extension-code-block": "3.34.0",
+    "@tiptap/extension-document": "3.34.0",
     "@tiptap/extension-link": "3.34.0",
     "@tiptap/extension-list": "3.34.0",
     "@tiptap/extension-table": "3.34.0",

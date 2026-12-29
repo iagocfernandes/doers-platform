@@ -82,9 +82,12 @@ export const pill=text=>`<span class="wc-pill is-${toneOf(text)}">${esc(text)}</
 export const statusMark=status=>`<span class="wc-status is-${esc(status)}">${esc(WORK_STATUS[status]||status)}</span>`;
 const records=count=>count===1?'1 registro':`${count} registros`;
 
+// What a card says of an item that does not open.
+const OFF={missing:[name=>name+' não encontrada','O item pode ter sido removido.'],restricted:[name=>name+' restrita','Peça acesso a quem enviou.'],trashed:[name=>name+' na lixeira','Quem edita pode restaurar no Work.']};
+
 export function cardMarkup(card,{personName=()=>'',open=false,canEdit=false}={}){
  const ref=refOf(card.kind,card.id);
- if(card.unavailable){const gone=card.unavailable==='missing';return `<div class="wc-card is-off"><span class="wc-badge">${gone?workGlyph(card.kind):LOCK}</span><span class="wc-text"><strong>${gone?`${WORK_NAME[card.kind]} não encontrada`:card.kind==='database'?'Base restrita':'Página restrita'}</strong><small>${gone?'O item pode ter sido removido.':'Peça acesso a quem enviou.'}</small></span></div>`;}
+ if(card.unavailable){const [title,detail]=OFF[card.unavailable]||OFF.restricted;return `<div class="wc-card is-off"><span class="wc-badge">${card.unavailable==='restricted'?LOCK:workGlyph(card.kind)}</span><span class="wc-text"><strong>${title(card.kind==='database'?'Base':WORK_NAME[card.kind])}</strong><small>${detail}</small></span></div>`;}
  const attributes=`class="wc-open" data-work-open="${esc(ref)}" href="${workHash(card.kind,card.id)}" aria-current="${open}"`;
  if(card.kind==='task'){
   const done=card.status==='completed',due=dueText(card.due_at,['completed','cancelled'].includes(card.status)),who=personName(card);
@@ -109,7 +112,7 @@ export function createWorkCards(host,{ask,agentName=id=>id,canEdit=()=>false,onO
    const ref=spot.dataset.workCard||spot.dataset.workRef,card=get(ref);if(!card)continue;
    if(spot.dataset.workRef){
     // The name follows the item, unless whoever wrote the link gave it another.
-    const text=card.unavailable?card.unavailable==='missing'?'Item não encontrado':WORK_NAME[card.kind]+' restrita':card.title;
+    const text=card.unavailable?card.unavailable==='missing'?'Item não encontrado':WORK_NAME[card.kind]+(card.unavailable==='trashed'?' na lixeira':' restrita'):card.title;
     if(!spot.closest('[data-work-card]')&&!spot.hasAttribute('data-named')&&spot.textContent!==text)spot.textContent=text;continue;
    }
    const html=cardMarkup(card,{personName,open:isOpen(ref),canEdit:canEdit()});if(drawn.get(spot)===html)continue;

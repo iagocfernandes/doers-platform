@@ -7,7 +7,7 @@ import {Underline} from '@tiptap/extension-underline';
 /** The same names and addresses that backend/work_document.py accepts. */
 export const hues = ['gray', 'brown', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'red'];
 const colors = new Set(hues.flatMap(hue => [hue, hue + '_background']));
-export const coloredBlocks = ['paragraph', 'heading', 'blockquote', 'listItem', 'taskItem', 'workspaceToggle'];
+export const coloredBlocks = ['paragraph', 'heading', 'blockquote', 'listItem', 'taskItem', 'workspaceToggle', 'workspaceCallout'];
 const id = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
 const inside = new RegExp(`^#work/(pages|tasks|databases)/(${id})(?:/(${id}))?$`);
 const outside = /^(?:https?:\/\/[^\s<>"\\]+|mailto:[^\s<>"\\]+@[^\s<>"\\]+)$/;
@@ -89,11 +89,12 @@ export function pageFormats({authoring = false, openLink = null} = {}) {
   ];
 }
 
-/** The document as it is stored: a block without a color says nothing about it. */
+/** The document as it is stored: a block without a color, an icon, a language, a width or a title says nothing about it. */
+const unsaid = ['color', 'emoji', 'language', 'width', 'title'];
 export function storedDocument(value) {
   const visit = node => {
-    if (node.attrs && node.attrs.color === null) {
-      const {color, ...attrs} = node.attrs;
+    if (node.attrs && unsaid.some(name => node.attrs[name] === null)) {
+      const attrs = Object.fromEntries(Object.entries(node.attrs).filter(([name, value]) => value !== null || !unsaid.includes(name)));
       node = {...node, attrs};
       if (!Object.keys(attrs).length) delete node.attrs;
     }

@@ -117,7 +117,7 @@ try {
 
   await page.mouse.move(1200, 850);
   const side = await measure(sidebar, {width: 270, height: 900, background: 'rgb(249, 248, 247)'}, 'barra lateral');
-  await measure(sidebar.getByRole('button', {name: 'Buscar páginas'}), {width: 246, height: 32}, 'busca');
+  await measure(sidebar.getByRole('button', {name: 'Buscar no Work'}), {width: 246, height: 32}, 'busca');
   const rows = tree.locator('.workspace-pages__tree-row');
   const first = await measure(rows, {height: 30, font: 14}, 'linha');
   near((await box(rows.nth(1))).y - first.y, 31, 'passo entre linhas');
@@ -133,9 +133,9 @@ try {
 
   // Icon and cover, saved with the page.
   await title.hover();
+  // A first icon comes at once, with the others open to choose from.
   await button('Adicionar ícone').click();
-  await button('Trocar ícone').click();
-  await workspace.getByRole('menuitem', {name: 'Usar 🚀', exact: true}).click();
+  await workspace.getByRole('option', {name: 'Foguete, lançamento', exact: true}).click();
   await title.hover();
   await button('Adicionar capa').click();
   await workspace.locator('.workspace-pages__cover').hover({position: {x: 40, y: 40}});
@@ -163,7 +163,7 @@ try {
   await measure(menu, {width: 257}, 'menu');
   await measure(menu.getByRole('option'), {height: 28, font: 14}, 'item do menu');
   await page.keyboard.type('mover');
-  assert.equal(await menu.getByRole('option').count(), 1);
+  assert.deepEqual((await menu.getByRole('option').allInnerTexts()).map(text => text.split('\n')[0]), ['Mover para', 'Mover para a lixeira']);
   await page.keyboard.press('Escape');
   await menu.waitFor({state: 'hidden'});
   assert(await button('Ações da página').evaluate(node => node === document.activeElement));

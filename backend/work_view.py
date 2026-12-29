@@ -91,7 +91,8 @@ def comparable(value):
     return str(value)
 
 
-def select_rows(rows, config, actor_id=None, now=None):
+def select_rows(rows, config, actor_id=None, now=None, arranged=False):
+    """The rows a view shows. `arranged` ones keep the order they come in where no rule decides."""
     zone = ZoneInfo('America/Sao_Paulo')
     today = (now or datetime.now(timezone.utc)).astimezone(zone).date()
     def is_today(value):
@@ -119,7 +120,8 @@ def select_rows(rows, config, actor_id=None, now=None):
             actual, expected = comparable(value(row, field)), comparable(wanted)
             return expected.casefold() in actual.casefold() if rule['operator'] == 'contains' else (actual != expected if rule['operator'] == 'not_equals' else actual == expected)
         rows = [row for row in rows if matches(row)]
-    rows.sort(key=lambda row: row['id'])
+    if not arranged:
+        rows.sort(key=lambda row: row['id'])
     for sort in reversed(config['sort']):
         def key(row):
             item = value(row, sort['field'])

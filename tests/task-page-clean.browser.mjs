@@ -26,10 +26,11 @@ try{for(const width of [1470,390])for(const reader of [false,true]){
   else if(p.endsWith('/files'))result={files:[],has_more:false};
   else if(task&&p.endsWith('/work/'+task.id)){if(req.method()==='PATCH'){assert(!reader);const body=req.postDataJSON();assert.equal(body.expected_revision,task.revision);writes.push(body);const {idempotency_key,expected_revision,...fields}=body;Object.assign(task,fields,{revision:task.revision+1});}result={item:task};}
   else if(p.endsWith('/work'))result={work_items:rows,projects:[],views:[],property_definitions:[],shared:true,has_more:false};
-  else if(p.endsWith('/provider'))result={enabled:false};else throw Error('Unhandled fixture '+p+' '+req.method());
+  else if(p.endsWith('/provider'))result={enabled:false};else if(/\/workspace-(pages|databases)$/.test(p))result={items:[],databases:[],views:[]};
+  else throw Error('Unhandled fixture '+p+' '+req.method());
   await route.fulfill({contentType:'application/json',body:JSON.stringify(result)});
  });
- await page.goto((process.env.DOERS_FIXTURE_BASE_URL||'http://127.0.0.1:8879')+'/dist/index.html#work');await page.locator(`[data-open="${emptyId}"]`).first().click();await page.locator('.tiptap').waitFor();
+ await page.goto((process.env.DOERS_FIXTURE_BASE_URL||'http://127.0.0.1:8879')+'/dist/index.html#work/tasks');await page.locator(`[data-open="${emptyId}"]`).first().click();await page.locator('.tiptap').waitFor();
  const content=page.locator('.wk-page-content'),props=page.locator('.wk-page-properties'),discussion=page.locator('.wk-task-comments');await discussion.waitFor({state:'attached'});
  assert(await props.evaluate(el=>Boolean(el.compareDocumentPosition(document.querySelector('.wk-task-comments'))&Node.DOCUMENT_POSITION_FOLLOWING)));assert(await discussion.evaluate(el=>Boolean(el.compareDocumentPosition(document.querySelector('.wk-page-content'))&Node.DOCUMENT_POSITION_FOLLOWING)));
  assert.equal(await content.getByText('Entregas',{exact:true}).count(),0);assert.equal(await page.getByText('Nenhuma entrega disponível ainda.',{exact:true}).count(),0);assert.equal(await page.getByText('Nenhuma subtarefa.',{exact:true}).count(),0);assert.equal(await page.locator('[name=outcome]').count(),0);assert.equal(await page.locator('.wk-subtasks').count(),0);

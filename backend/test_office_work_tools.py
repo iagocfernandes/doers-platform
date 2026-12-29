@@ -252,9 +252,35 @@ class MarkdownTests(unittest.TestCase):
 
     def test_the_usual_marks_become_blocks(self):
         self.assertEqual(self.types('# A\ntexto\n- a\n1. b\n- [x] c\n> d\n\n---\n```\ne\n```\n#work/pages/11111111-1111-4111-8111-111111111111'),
-                         ['heading', 'paragraph', 'bulletList', 'orderedList', 'taskList', 'blockquote', 'horizontalRule', 'paragraph', 'workspacePageLink'])
+                         ['heading', 'paragraph', 'bulletList', 'orderedList', 'taskList', 'blockquote', 'horizontalRule', 'codeBlock', 'workspacePageLink'])
         self.assertIsNone(from_markdown(' \n '))
         self.assertEqual(plain_text(from_markdown('a **b** _c_ ~~d~~ `e*` [f](https://g.test) 2*3*4 nome_do_campo')), 'a b c d e* f (https://g.test) 2*3*4 nome_do_campo')
+
+    def test_code_notices_summary_and_the_fourth_title(self):
+        found = document(from_markdown('#### Quarto\n[TOC]\n```Python\nif a:\n    b()\n\n# fim\n```\n> [!WARNING] Cuidado\n> com isto\n\n> 💡 Uma ideia\n> - a\n\n> [!TIP]\n> # Título\n\n> citação'))['content']
+        self.assertEqual([(block['type'], block.get('attrs')) for block in found], [
+            ('heading', {'level': 4}), ('workspaceToc', None), ('codeBlock', {'language': 'python'}), ('workspaceCallout', {'emoji': '⚠️', 'color': 'yellow_background'}),
+            ('workspaceCallout', {'emoji': '💡', 'color': 'gray_background'}), ('workspaceCallout', {'emoji': '✅', 'color': 'green_background'}), ('blockquote', None)])
+        self.assertEqual(found[2]['content'], [{'type': 'text', 'text': 'if a:\n    b()\n\n# fim'}])
+        self.assertEqual([[block['type'] for block in found[index]['content']] for index in (3, 4, 5)], [['paragraph'], ['paragraph', 'bulletList'], ['paragraph', 'heading']])
+        self.assertEqual(plain_text({'type': 'doc', 'content': found}),
+                         'Quarto\nif a:\n    b()\n\n# fim\n⚠️ Cuidado\ncom isto\n💡 Uma ideia\na\n✅ \nTítulo\ncitação')
+        self.assertEqual(self.types('```\n```\n[toc] no meio'), ['codeBlock', 'paragraph'])
+
+    def test_addresses_become_links_when_a_page_accepts_them(self):
+        page = '#work/pages/11111111-1111-4111-8111-111111111111'
+        found = document(from_markdown(f'veja [o **guia**](https://g.test/a) e https://x.test/b. [aqui]({page}) [nao](javascript:alert)'))['content'][0]['content']
+        self.assertEqual([(node['text'], node['marks'][0]['attrs']['href']) for node in found if node.get('marks')],
+                         [('o **guia**', 'https://g.test/a'), ('https://x.test/b', 'https://x.test/b'), ('aqui', page)])
+        self.assertEqual(found[-1]['text'], ' nao (javascript:alert)')
+        self.assertEqual([mark['type'] for mark in document(from_markdown('**[a](https://g.test)**'))['content'][0]['content'][0]['marks']], ['bold', 'link'])
+
+    def test_a_text_with_too_many_links_keeps_the_addresses_as_words(self):
+        text = '\n\n'.join(f'[a](https://g.test/{n})' for n in range(260))
+        self.assertRaises(BrokerError, document, from_markdown(text))
+        found = tools.body_of(text)
+        self.assertNotIn('"link"', json.dumps(found))
+        self.assertIn('a (https://g.test/259)', plain_text(found))
 
     def test_nothing_written_disappears(self):
         for text, said in (('## Curso de C#', 'Curso de C#'), ('## Fim ##', 'Fim'), ('```rm -rf``` apaga tudo\nfim', 'rm -rf apaga tudo\nfim'),

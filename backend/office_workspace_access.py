@@ -1,4 +1,4 @@
-"""Explicit and immutable access for newly created workspace resources."""
+"""Who may see and change each item of the workspace."""
 from dataclasses import dataclass
 import json
 
@@ -8,6 +8,11 @@ from backend.operations import BrokerError
 
 MAX_ACCESS_MEMBERS = 100
 VISIBLE = '(acl.id IS NULL OR EXISTS (SELECT 1 FROM json_each(acl.readers) WHERE value=?))'
+
+
+def live(alias):
+    """What is in the trash exists for nobody until somebody brings it back."""
+    return f'NOT EXISTS (SELECT 1 FROM office_workspace_trash gone WHERE gone.id={alias}.id)'
 
 
 @dataclass(frozen=True)
@@ -32,6 +37,16 @@ class WorkspaceAccess:
         if not editors <= readers:
             raise BrokerError('invalid_change', 400)
         return cls(readers, editors)
+
+    def within(self, other):
+        """The people of this access who are also in the other one, or None when nobody would be left to change the item."""
+        if other is None:
+            return self
+        readers, editors = self.readers & other.readers, self.editors & other.editors
+        return WorkspaceAccess(readers, editors) if editors else None
+
+    def value(self):
+        return {'readers': sorted(self.readers), 'editors': sorted(self.editors)}
 
 
 def require_compatible(access, target, *, edit=False):
@@ -65,6 +80,10 @@ class OfficeWorkspaceAccess:
         if access is not None:
             self.db.execute('INSERT INTO office_workspace_access VALUES (?,?,?,?)',
                             (kind, resource_id, json.dumps(sorted(access.readers)), json.dumps(sorted(access.editors))))
+
+    def change(self, kind, resource_id, access):
+        self.db.execute('DELETE FROM office_workspace_access WHERE kind=? AND id=?', (kind, resource_id))
+        self.add(kind, resource_id, access)
 
     @staticmethod
     def can_read(context, access):

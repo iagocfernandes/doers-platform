@@ -103,7 +103,7 @@ class WorkspaceStructureFixtureTests(unittest.TestCase):
         self.assertEqual(projects['properties'][0]['target_database_id'], clients['id'])
         self.assertEqual(clients['properties'][0]['target_database_id'], projects['id'])
         pages = self.invoke('office_work_workspace_pages_list')['pages']
-        root = self.invoke('office_work_workspace_pages_get', page_id=pages[0]['id'])['item']
+        root = self.invoke('office_work_workspace_pages_get', page_id=next(page['id'] for page in pages if page['title'] == 'Central'))['item']
         proxies = [item['attrs']['pageId'] for item in root['document']['content']]
         self.assertEqual(len(set(proxies)), 2)
         for proxy, view in zip(proxies, catalog['views']):
