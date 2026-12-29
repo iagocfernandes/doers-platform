@@ -147,6 +147,26 @@ try {
   await titled('Projetos');
   assert.equal(await place(), '#work');
 
+  // Inside a page shared with some people: closed to me, and then again to everyone of the page above.
+  await tree.getByRole('button', {name: 'Processos', exact: true}).hover();
+  await button('Nova página dentro de Processos', sidebar).click();
+  await titled('Nova página');
+  await page.keyboard.type('Detalhe');
+  await w.saved();
+  await button('Compartilhar').click();
+  const chosen = name => share.getByRole('radio', {name}).and(page.locator('[aria-checked="true"]')).waitFor();
+  await chosen(/Todos da página acima/);
+  await share.getByRole('radio', {name: /Só você/}).click();
+  await share.getByRole('button', {name: 'Aplicar'}).click();
+  await share.getByRole('button', {name: 'Aplicar'}).waitFor({state: 'detached'});
+  await chosen(/Só você/);
+  await share.getByRole('radio', {name: /Todos da página acima/}).click();
+  await share.getByText(/Marina · teste passa a ver/).waitFor();
+  await share.getByRole('button', {name: 'Aplicar'}).click();
+  await share.getByRole('button', {name: 'Aplicar'}).waitFor({state: 'detached'});
+  await chosen(/Todos da página acima/);
+  await page.keyboard.press('Escape');
+
   assert.deepEqual(w.errors, []);
   assert.deepEqual(w.failed, []);
   assert.deepEqual(w.elsewhere, []);

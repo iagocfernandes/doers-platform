@@ -261,8 +261,13 @@ class OfficeWorkspaceDatabases:
             except BrokerError as error:
                 return error.code == 'not_found'  # Another item in the trash: its place is kept.
         if row['kind'] == 'record':
-            data['values'] = {key: value for key, value in data['values'].items() if key in definitions
-                              and accepted(lambda: self.property_value(context, definitions[key], value, access=self.access.get('record', row['id'])))}
+            for key, value in list(data['values'].items()):
+                if key in definitions and definitions[key]['type'] == 'relation' and isinstance(value, list):
+                    # The records of the base this column points to, also the ones in the trash or closed to who brings this one back.
+                    data['values'][key] = [each['id'] for each in self.db.execute('''SELECT item.id FROM json_each(?) saved JOIN office_workspace_database_items item
+                        ON item.id=saved.value WHERE item.kind='record' AND item.database_id=? ORDER BY saved.key''', (encode(value), definitions[key]['target_database_id']))]
+                elif key not in definitions or not accepted(lambda: self.property_value(context, definitions[key], value)):
+                    del data['values'][key]
         elif not accepted(lambda: self.view_config(definitions, data['config'])):
             fields, config = BUILTIN_FIELDS | definitions.keys(), data['config']
             config['filters'] = [rule for rule in config['filters'] if rule['field'] in fields]
@@ -311,10 +316,15 @@ class OfficeWorkspaceDatabases:
             for key, value in changes.items():
                 if key not in definitions:
                     raise BrokerError('invalid_change', 400)
-                if value is None:
+                new = self.property_value(context, definitions[key], value, access=access) if value is not None else None
+                if definitions[key]['type'] == 'relation':
+                    # Who changes a relation does not see what is in the trash or closed to them: those stay.
+                    unseen = [each for each in props.get(key, []) if each not in (new or []) and self.find(context, 'record', each) is None]
+                    new = (new or []) + unseen if new is not None or unseen else None
+                if new is None:
                     props.pop(key, None)
                 else:
-                    props[key] = self.property_value(context, definitions[key], value, access=access)
+                    props[key] = new
             if len(encode(props)) > 16000:
                 raise BrokerError('invalid_change', 400)
             if 'appearance' in body:

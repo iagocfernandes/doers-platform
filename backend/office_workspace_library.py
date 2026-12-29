@@ -264,9 +264,11 @@ class OfficeWorkspaceLibrary:
     def trash(self, context):
         """What was thrown away, once each: what went along is only counted."""
         rows = self.db.execute('''SELECT gone.*,(SELECT count(*) FROM office_workspace_trash along WHERE along.root_id=gone.id AND along.id<>gone.id
-                AND along.organization=gone.organization AND along.agent=gone.agent AND along.kind='page') AS pages
+                AND along.organization=gone.organization AND along.agent=gone.agent AND along.kind='page'
+                AND EXISTS (SELECT 1 FROM (SELECT along.id) page LEFT JOIN office_workspace_access acl ON acl.kind='page' AND acl.id=page.id
+                    WHERE ''' + VISIBLE + ''')) AS pages
             FROM office_workspace_trash gone WHERE gone.organization=? AND gone.agent=? AND gone.id=gone.root_id
-            ORDER BY gone.deleted DESC,gone.id''', context[:2]).fetchall()
+            ORDER BY gone.deleted DESC,gone.id''', (context[2], *context[:2])).fetchall()
         found = []
         for row in rows:
             access = self.access.get(row['kind'], row['id'])
@@ -444,9 +446,12 @@ class OfficeWorkspaceLibrary:
     def audience(self, context, kind, item_id, owner=False):
         row, access = self.owned(context, kind, item_id), self.access.get(kind, item_id)
         limit = self.limit(context, kind, row)
+        # Only what this person sees is counted, and apart the pages of other people, which do not follow a closing.
+        inside = [each for each_kind, each in self.tree(kind, item_id)[1:] if each_kind == 'page' and self.pages.find(context, each) is not None]
+        others = sum(not self.may_change(context, 'page', each, owner) for each in inside)
         return {'access': access.value() if access is not None else None, 'limit': limit.value() if limit is not None else None,
                 'can_change': kind in ('page', 'database') and self.may_change(context, kind, item_id, owner),
-                'home': kind == 'page' and item_id == self.home_id(context), 'pages': sum(each == 'page' for each, _ in self.tree(kind, item_id)[1:])}
+                'home': kind == 'page' and item_id == self.home_id(context), 'pages': len(inside) - others, 'others': others}
 
     def share(self, context, body, owner=False):
         """Changes who sees an item. What is inside follows: whoever had the same keeps having the same, and nobody gains what was closed to them."""
@@ -461,33 +466,37 @@ class OfficeWorkspaceLibrary:
                     raise BrokerError('workspace_access_not_yours', 403)
                 if access is not None and context[2] not in access.editors:
                     raise BrokerError('workspace_access_conflict', 409)
-                if access is not None and kind == 'page' and item_id == self.home_id(context):
+                if access is not None and self.home_id(context) in {each for _, each in self.tree(kind, item_id)}:
                     raise BrokerError('workspace_home_shared', 409)
                 try:
                     require_compatible(access, self.limit(context, kind, row), edit=True)
                 except BrokerError:
                     raise BrokerError('workspace_access_above', 409) from None
                 self.access.change(kind, item_id, access)
-                apart = self.settle(item_id, before, access) if kind == 'page' else self.settle_base(item_id, before, access)
+                apart = self.settle(context, item_id, before, access, owner) if kind == 'page' else self.settle_base(context, item_id, before, access, owner)
                 self.audit(context, kind, item_id, 'share')
         return {'item': self.named(kind, self.owned(context, kind, item_id)), 'apart': apart} | self.audience(context, kind, item_id, owner)
 
-    def settle(self, parent_id, before, access):
+    def settle(self, context, parent_id, before, access, owner):
         """The pages under an item whose audience changed, also the ones in the trash. Returns how many left, with who still has them."""
         apart = 0
         for child in self.db.execute('SELECT id FROM office_workspace_pages WHERE parent_id=?', (parent_id,)).fetchall():
             own = self.access.get('page', child['id'])
             follows = access if own == before else own.within(access) if own is not None else access
-            if follows is None and access is not None:
-                # It belongs only to people who are no longer here: it goes on being theirs, outside.
+            closes = access is not None and own != follows and (own is None or follows is None or own.within(follows) != own)
+            if closes and (follows is None or not self.may_change(context, 'page', child['id'], owner)):
+                # It belongs to people who are no longer here, or closing it is not up to this person: it goes on as it was, outside.
                 self.db.execute('UPDATE office_workspace_pages SET parent_id=NULL WHERE id=?', (child['id'],))
+                # In the trash with a page above, it is now there on its own: that page does not bring it back anymore.
+                self.db.execute('''UPDATE office_workspace_trash SET root_id=? WHERE root_id=(SELECT root_id FROM office_workspace_trash WHERE id=?)
+                    AND id IN (SELECT value FROM json_each(?))''', (child['id'], child['id'], json.dumps([each for _, each in self.tree('page', child['id'])])))
                 apart += 1
             elif follows != own:
                 self.access.change('page', child['id'], follows)
-                apart += self.settle(child['id'], own, follows)
+                apart += self.settle(context, child['id'], own, follows, owner)
         return apart
 
-    def settle_base(self, database_id, before, access):
+    def settle_base(self, context, database_id, before, access, owner):
         apart = 0
         for item in self.db.execute('SELECT id,kind FROM office_workspace_database_items WHERE database_id=?', (database_id,)).fetchall():
             own = self.access.get(item['kind'], item['id'])
@@ -498,7 +507,7 @@ class OfficeWorkspaceLibrary:
             if follows != own:
                 self.access.change(item['kind'], item['id'], follows)
                 if item['kind'] == 'record':
-                    apart += self.settle(item['id'], own, follows)
+                    apart += self.settle(context, item['id'], own, follows, owner)
         return apart
 
     # The search.

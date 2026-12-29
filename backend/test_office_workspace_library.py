@@ -298,6 +298,42 @@ class TrashTests(LibraryCase):
         self.assertEqual((config['group_by'], config['filters'], config['sort'], config['calendar_date_field']),
                          (None, [], [{'field': owner, 'direction': 'asc'}], 'created_at'))
 
+    def related(self):
+        target, column = self.base('Clientes'), str(uuid4())
+        base = self.base('Pedidos', [{'id': column, 'name': 'Cliente', 'type': 'relation', 'target_database_id': target['id']}])
+        people = [self.record(target, name) for name in ('Ana', 'Bia', 'Caio')]
+        order = self.record(base, 'Pedido', values={column: [each['id'] for each in people[:2]]})
+
+        def read():
+            return self.call('databases_record_get', database_id=base['id'], record_id=order['id'])['item']
+
+        def write(value):
+            self.call('databases_record_update', database_id=base['id'], record_id=order['id'],
+                      body={'values': {column: value}, 'expected_revision': read()['revision'], 'idempotency_key': str(uuid4())})
+        return target, column, order, [each['id'] for each in people], read, write
+
+    def test_changing_a_relation_keeps_what_the_person_does_not_see(self):
+        _target, column, _order, (ana, bia, caio), read, write = self.related()
+        self.library('trash', kind='record', id=bia)
+        self.assertEqual(read()['values'][column], [ana])
+        write([ana, caio])
+        write([caio])
+        self.library('restore', kind='record', id=bia)
+        self.assertEqual(read()['values'][column], [caio, bia])
+        self.library('trash', kind='record', id=bia)
+        write(None)
+        self.library('restore', kind='record', id=bia)
+        self.assertEqual(read()['values'][column], [bia])
+        write(None)
+        self.assertNotIn(column, read()['values'])
+
+    def test_a_record_comes_back_with_links_closed_meanwhile(self):
+        target, column, order, (ana, bia, _caio), read, _write = self.related()
+        self.library('trash', kind='record', id=order['id'])
+        self.library('share', kind='database', id=target['id'], access=self.only(self.actor))
+        self.library('restore', kind='record', id=order['id'])
+        self.assertEqual(read()['values'][column], [ana, bia])
+
     def test_a_target_in_the_trash_holds_neither_the_columns_nor_the_text(self):
         people = self.base('Pessoas')
         ana = self.record(people, 'Ana')
@@ -474,7 +510,7 @@ class AudienceTests(LibraryCase):
         self.library('share', kind='page', id=child['id'], access=self.only(self.actor))
         self.assertEqual(self.call('library_audience', kind='page', item_id=child['id'], owner=False), {
             'access': self.only(self.actor), 'limit': {'readers': sorted([self.actor, self.other_actor]), 'editors': sorted([self.actor, self.other_actor])},
-            'can_change': True, 'home': False, 'pages': 0})
+            'can_change': True, 'home': False, 'pages': 0, 'others': 0})
         self.error('workspace_access_conflict', self.library, 'share', kind='page', id=root['id'], access=self.only(self.other_actor))
         self.error('invalid_change', self.library, 'share', kind='record', id=root['id'], access=None)
 
@@ -486,6 +522,55 @@ class AudienceTests(LibraryCase):
         self.error('not_found', self.read, page)
         self.library('share', self.other_actor, kind='page', id=page['id'], access=None)
         self.assertTrue(self.read(page))
+
+    def test_closing_a_page_does_not_take_the_open_pages_of_others(self):
+        other = str(uuid4())
+        folder, theirs = self.page('Pasta'), self.page('De outra pessoa', actor=other)
+        mine, inside = self.page('Minha', folder), self.page('Dentro da outra', theirs, actor=other)
+        self.change(theirs, parent_id=folder['id'])
+        seen = self.call('library_audience', kind='page', item_id=folder['id'])
+        self.assertEqual((seen['pages'], seen['others']), (1, 2))
+        self.assertEqual(self.library('share', kind='page', id=folder['id'], access=self.only(self.actor))['apart'], 1)
+        self.assertEqual(sorted(self.titles(other)), ['De outra pessoa', 'Dentro da outra'])
+        self.assertIsNone(self.read(theirs, other)['parent_id'])
+        self.assertEqual(self.read(inside, other)['parent_id'], theirs['id'])
+        self.assertEqual(self.read(mine)['parent_id'], folder['id'])
+
+    def test_the_owner_of_the_company_closes_everything_inside(self):
+        folder = self.page('Pasta', actor=str(uuid4()))
+        self.page('Dentro', folder, actor=str(uuid4()))
+        self.assertEqual(self.call('library_share', body={'kind': 'page', 'id': folder['id'], 'access': self.only(self.actor)}, owner=True)['apart'], 0)
+        self.assertEqual(self.titles(str(uuid4())), [])
+
+    def test_closing_a_page_does_not_take_the_home_inside_it(self):
+        folder = self.page('Pasta')
+        home = self.page('Início', folder)
+        self.library('home', page_id=home['id'])
+        with self.assertRaises(Exception) as caught:
+            self.library('share', kind='page', id=folder['id'], access=self.only(self.actor))
+        self.assertEqual(caught.exception.code, 'workspace_home_shared')
+        self.assertEqual(self.call('pages_list')['home_id'], home['id'])
+
+    def test_what_leaves_a_page_in_the_trash_is_in_the_trash_on_its_own(self):
+        other = str(uuid4())
+        above = self.page('Acima', access=self.only(self.actor, other))
+        page = self.page('Página', above)
+        child = self.page('Só da outra', page, actor=other, access=self.only(other))
+        self.library('trash', kind='page', id=page['id'])
+        self.library('share', kind='page', id=above['id'], access=self.only(self.actor))
+        self.library('restore', kind='page', id=page['id'])
+        self.assertEqual([item['id'] for item in self.call('library_trash_list', other)['items']], [child['id']])
+        self.library('restore', other, kind='page', id=child['id'])
+        self.assertEqual(self.titles(other), ['Só da outra'])
+
+    def test_no_count_tells_of_a_page_closed_to_who_asks(self):
+        page = self.page('Página')
+        other = str(uuid4())
+        self.page('Fechada', page, access=self.only(other), actor=other)
+        seen = self.call('library_audience', kind='page', item_id=page['id'])
+        self.assertEqual((seen['pages'], seen['others']), (0, 0))
+        self.library('trash', kind='page', id=page['id'])
+        self.assertEqual(self.call('library_trash_list')['items'][0]['pages'], 0)
 
     def test_a_base_changes_with_its_views_and_records(self):
         base = self.base('Clientes', access=self.only(self.actor, self.other_actor))

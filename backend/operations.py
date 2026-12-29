@@ -202,7 +202,7 @@ class BrokerError(SourceError):
             'work_block_not_found': 'O bloco mudou ou não existe nesta página. Atualize a tarefa antes de editar.',
             'work_revision_conflict': 'Este trabalho mudou. Confira a versão atual antes de salvar.',
             'workspace_page_attachments_unsupported': 'O envio de arquivos está disponível nas páginas de tarefas.',
-            'workspace_home_shared': 'A home é de toda a empresa. Escolha uma página que todos possam ver.',
+            'workspace_home_shared': 'A home é de toda a empresa, e a página acima dela também precisa ser. Escolha outra home antes.',
             'workspace_home_required': 'Esta página é a home da empresa, ou está acima dela. Escolha outra home antes de mandar para a lixeira.',
             'workspace_restore_base': 'A base deste item também está na lixeira. Restaure a base primeiro.',
             'workspace_access_conflict': 'Nem todos que veem este item podem abrir o que ele mostra.',

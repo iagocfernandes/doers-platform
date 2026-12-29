@@ -186,6 +186,26 @@ await app.wait(300);
 assert.equal(writes.length, count);
 await shot('blocos-celular');
 
+// A copied image: in its own page it comes again; from another page only its words do, and the page goes on being saved.
+await page.setViewportSize({width: 1440, height: 900});
+const paste = id => page.evaluate(id => {
+  const {editor} = globalThis.document.querySelector('.tiptap'), data = new DataTransfer();
+  data.setData('text/html', `<figure data-workspace-image="${id}"><figcaption>legenda colada</figcaption></figure>`);
+  editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+  editor.view.dom.dispatchEvent(new ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true}));
+}, id);
+const own = (await document()).content.find(({type}) => type === 'workspaceImage').attrs.attachmentId;
+await paste('00000000-0000-4000-8000-000000000000');
+await workspace.getByText('Imagens e arquivos de outra página não vêm junto. Envie o arquivo aqui.').waitFor();
+assert.equal(JSON.stringify(await document()).includes('00000000-0000-4000-8000-000000000000'), false);
+assert.equal(await text.locator('p').filter({hasText: 'legenda colada'}).count(), 1);
+await app.wait(1200);
+await saved();
+await paste(own);
+await page.waitForFunction(() => globalThis.document.querySelectorAll('.tiptap .workspace-image').length === 2);
+await app.wait(1200);
+await saved();
+
 assert.deepEqual([errors, elsewhere, failed], [[], [], []]);
 await app.end();
 console.log('ok blocks');

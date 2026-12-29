@@ -28,6 +28,8 @@ Um texto tem uma cor só: do texto (`red`) ou do fundo (`red_background`). As co
 | Sumário | `workspaceToc` | Nada: a tela o monta com os títulos da página |
 | Colunas | `workspaceColumns` com 2 a 5 `workspaceColumn` | `width` de cada uma. Só no nível de cima da página: não há coluna dentro de coluna nem de lista |
 
+Arquivo e imagem pertencem à página: colados em outra, ficam só as palavras, com aviso.
+
 O agente cria os mesmos blocos com Markdown: `####` é título 4, três crases abrem código, `> [!note]` ou uma citação que começa com emoji é destaque, `[toc]` é sumário.
 
 ## Endereço de um link

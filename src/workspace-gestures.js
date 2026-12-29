@@ -1,4 +1,5 @@
 import {closeHistory} from '@tiptap/pm/history';
+import {Fragment, Slice} from '@tiptap/pm/model';
 import {NodeSelection, Plugin, TextSelection} from '@tiptap/pm/state';
 import {hues, linkFrom, storedDocument} from './page-formats.js';
 import {isSite, maxColumns, openEmoji, showWhole} from './workspace-blocks.js';
@@ -139,7 +140,7 @@ export function mountGestures(editor, container, ways) {
 
   function turnIntoPage(row) {
     const all = rows(), index = all.indexOf(row), text = wordsOf(row).textContent.trim();
-    const inside = writeRows(lifted(all.slice(index + 1, endOf(all, index)))), {nodes} = editor.schema;
+    const taken = all.slice(index, endOf(all, index)), inside = writeRows(lifted(taken.slice(1))), {nodes} = editor.schema;
     if ([row.node].some(hasFile)) return ways.say('Este bloco tem um arquivo, que ainda não pode ir para outra página.');
     // A title has room for 160 letters: what is longer also goes in the text, whole.
     if (text.length > 160) inside.unshift(nodes.paragraph.create(null, wordsOf(row).content));
@@ -148,8 +149,10 @@ export function mountGestures(editor, container, ways) {
       commit(lines => {
         const at = lines.findIndex(({id}) => id === row.id);
         if (at < 0) return null;
-        const link = nodes.workspacePageLink.create({pageId, blockId: crypto.randomUUID()});
-        return lines.toSpliced(at, endOf(lines, at) - at, {id: link.attrs.blockId, node: link, level: lines[at].level, list: null});
+        const link = nodes.workspacePageLink.create({pageId, blockId: crypto.randomUUID()}), end = endOf(lines, at);
+        // What was typed before the answer is not in the new page: the block stays, and the link goes below it.
+        const same = unchanged(taken, lines.slice(at, end));
+        return lines.toSpliced(same ? at : end, same ? end - at : 0, {id: link.attrs.blockId, node: link, level: lines[at].level, list: null});
       }, (tr, lines) => {
         const link = lines.find(({node}) => node.attrs.pageId === pageId);
         if (link) selectRow(tr, link);
@@ -158,6 +161,7 @@ export function mountGestures(editor, container, ways) {
   }
 
   const lifted = lines => lines.map(line => ({...line, level: line.level - lines[0].level, apart: null}));
+  const unchanged = (before, after) => before.length === after.length && before.every(({node, level}, index) => node.eq(after[index].node) && level === after[index].level);
   const stored = nodes => nodes.map(node => storedDocument(node.toJSON()));
   const hasFile = node => {
     let found = 'attachmentId' in node.attrs;
@@ -169,14 +173,22 @@ export function mountGestures(editor, container, ways) {
   function send(row, page) {
     if (hasFile(row.node)) return ways.say('Este bloco tem um arquivo, que ainda não pode ir para outra página.');
     const place = () => rows().findIndex(({id}) => id === row.id);
-    const all = rows(), taken = all.slice(place(), endOf(all, place())), blocks = stored(writeRows(lifted(taken)));
+    const here = () => rows().slice(place(), endOf(rows(), place())), transfer = {page_id: page.id};
+    let taken = [];
     const without = () => {
       const {tr} = editor.state;
       applyRows(tr, changes.remove(rows(), place()));
       return tr;
     };
-    void ways.transfer({page_id: page.id, blocks}, () => place() < 0 ? null : storedDocument(without().doc.toJSON())).then(done => {
+    void ways.transfer(transfer, () => {
+      // The words of now: some may have come while the pages were saved.
+      if (place() < 0) return null;
+      taken = here();
+      transfer.blocks = stored(writeRows(lifted(taken)));
+      return storedDocument(without().doc.toJSON());
+    }).then(done => {
       if (!done || dead || place() < 0) return;
+      if (!unchanged(taken, here())) return ways.say('O bloco foi para ' + page.label + ', mas mudou no caminho. O texto novo continua aqui.');
       const above = rows()[place() - 1]?.id ?? null;
       // It is in the other page now: an ordinary undo would leave it in both.
       view.dispatch(without().setMeta('addToHistory', false));
@@ -191,7 +203,7 @@ export function mountGestures(editor, container, ways) {
           const {tr} = editor.state;
           return applyRows(tr, lines()) ? tr : null;
         };
-        void ways.transfer({page_id: page.id, block_ids: blocks.map(block => block.attrs.blockId)}, () => {
+        void ways.transfer({page_id: page.id, block_ids: transfer.blocks.map(block => block.attrs.blockId)}, () => {
           const tr = restored();
           return tr && storedDocument(tr.doc.toJSON());
         }).then(undone => {
@@ -537,7 +549,27 @@ export function mountGestures(editor, container, ways) {
     return true;
   }
 
+  // A file belongs to its page. What this page has, also what was just cut from it, can be pasted; what comes from another one cannot.
+  const files = new Set();
+  const learn = () => editor.state.doc.descendants(({attrs}) => {if (attrs.attachmentId) files.add(attrs.attachmentId);});
+  const ownFiles = fragment => {
+    const kept = [];
+    fragment.forEach(node => {
+      const away = node.attrs.attachmentId && !files.has(node.attrs.attachmentId);
+      kept.push(away ? editor.schema.nodes.paragraph.create(null, node.inlineContent ? node.content : null) : node.isText ? node : node.copy(ownFiles(node.content)));
+    });
+    return Fragment.from(kept);
+  };
+  learn();
+  editor.on('update', learn);
+
   const plugin = new Plugin({props: {
+    transformPasted(slice) {
+      const content = ownFiles(slice.content);
+      if (content.eq(slice.content)) return slice;
+      ways.say('Imagens e arquivos de outra página não vêm junto. Envie o arquivo aqui.');
+      return new Slice(content, slice.openStart, slice.openEnd);
+    },
     handleKeyDown: (_view, event) => press(event),
     handleTextInput: (_view, _from, _to, text) => typed(text),
     handleDrop(_view, event) {

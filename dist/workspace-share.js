@@ -26,7 +26,7 @@ export function openShare(opener, {menus, el, button, request, people, actorId, 
   const everybody = () => members.map(person => person.id);
 
   function wanted() {
-    if (choice === 'all') return null;
+    if (choice === 'all') return now.limit || null;
     if (choice === 'me') return {readers: [actorId], editors: [actorId]};
     const readers = [...chosen].filter(([, can]) => can).map(([who]) => who);
     return {readers, editors: readers.filter(who => chosen.get(who) === 'edit')};
@@ -42,7 +42,9 @@ export function openShare(opener, {menus, el, button, request, people, actorId, 
     if (come.length) said.push(`${names(come)} ${come.length > 1 ? 'passam' : 'passa'} a ver.`);
     if (go.length) said.push(`${names(go)} ${go.length > 1 ? 'deixam' : 'deixa'} de ver.`);
     if (!said.length) said.push('Muda quem pode editar.');
-    if (now.pages) said.push(now.pages === 1 ? 'A página dentro acompanha.' : `As ${now.pages} páginas dentro acompanham.`);
+    const pages = now.pages + (go.length ? 0 : now.others || 0);
+    if (pages) said.push(pages === 1 ? 'A página dentro acompanha.' : `As ${pages} páginas dentro acompanham.`);
+    if (go.length && now.others) said.push(now.others === 1 ? 'Uma página de outra pessoa sai daqui e continua com ela.' : `${now.others} páginas de outras pessoas saem daqui e continuam com elas.`);
     return said.join(' ').replace(/^./, letter => letter.toUpperCase());
   }
 
@@ -144,7 +146,7 @@ export function openShare(opener, {menus, el, button, request, people, actorId, 
 
   function begin() {
     const {access} = now;
-    choice = !access ? 'all' : access.readers.length === 1 && access.readers[0] === actorId ? 'me' : 'some';
+    choice = !access || now.limit && same(access.readers, now.limit.readers) && same(access.editors, now.limit.editors) ? 'all' : access.readers.length === 1 && access.readers[0] === actorId ? 'me' : 'some';
     chosen = new Map(everybody().map(who => [who, access?.editors.includes(who) ? 'edit' : access?.readers.includes(who) ? 'read' : !access && who === actorId ? 'edit' : '']));
   }
 
