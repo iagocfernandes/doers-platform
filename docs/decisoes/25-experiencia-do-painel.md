@@ -8,6 +8,30 @@
 2. **Uma conversa é só de quem a criou.** Em 27/12/2026 o titular trocou o convite para dentro da conversa por canais da equipe com tópicos ([decisão 26](26-conversas-e-canais.md)). A conversa privada segue a [decisão 24](24-agente-da-empresa.md).
 3. **O padrão é o de um bom aplicativo da Apple.** O [guia de interface](../specs/guia-de-interface.md) transforma isso em critérios que dá para conferir.
 
+## Nomes do menu
+
+Em 29/12/2026 o titular decidiu usar nomes em inglês nas áreas do painel. Só os nomes mudam: botões, avisos e textos das telas continuam em português, e os endereços são os mesmos.
+
+| Antes | Agora |
+| --- | --- |
+| Hoje | Home |
+| Conversas | Chat |
+| Espaço de trabalho | Work |
+| Agentes | Agents |
+| Escritório | Office |
+| Visão geral | Overview |
+| Rotinas | Routines |
+| Processos | Skills |
+| Conhecimento | Knowledge |
+| Integrações | Integrations |
+| Canais do agente, como o WhatsApp | Messaging |
+| Canais da equipe, dentro do Chat | Channels |
+
+- Work, Agents, Office e Skills foram escolhidos pelo titular. Os demais são recomendação, apresentada a ele sem objeção.
+- "Processo" vira "skill" também nas frases, porque é o nome que o Hermes usa.
+- Home fica com o ícone da casa. Office ganha o de um prédio.
+- Os registros anteriores a esta data mantêm os nomes antigos. A ferramenta do agente continua se chamando `doers_espaco_de_trabalho`, e as instruções ao agente citam os dois nomes. As mensagens do plugin ainda dizem "Integrações" até a próxima atualização dele.
+
 ## Ordem das entregas
 
 | Entrega | O que a pessoa ganha | Estado |

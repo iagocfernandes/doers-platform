@@ -14,7 +14,7 @@ export function openWorkMenu({form,button,find,onFile,onPick,onClose=()=>{}}){
  const choices=()=>[...menu.querySelectorAll('[data-pick-item],[data-pick-kind],[data-pick-file]')];
  function first(){
   kind='';turn++;menu.setAttribute('role','menu');
-  menu.innerHTML=`<button type="button" role="menuitem" data-pick-file>${CLIP}<span>Enviar arquivo</span></button><p>Do Espaço de trabalho</p>${Object.entries(ASK).map(([key,[name]])=>`<button type="button" role="menuitem" data-pick-kind="${key}">${workGlyph(key)}<span>${name}</span></button>`).join('')}<small>Um link colado na mensagem também vira cartão.</small>`;
+  menu.innerHTML=`<button type="button" role="menuitem" data-pick-file>${CLIP}<span>Enviar arquivo</span></button><p>Do Work</p>${Object.entries(ASK).map(([key,[name]])=>`<button type="button" role="menuitem" data-pick-kind="${key}">${workGlyph(key)}<span>${name}</span></button>`).join('')}<small>Um link colado na mensagem também vira cartão.</small>`;
  }
  function search(wanted){
   kind=wanted;const [name,label]=ASK[kind];menu.setAttribute('role','dialog');

@@ -4,7 +4,7 @@ import {mountAgentAvatarPreview} from './agent-avatar-preview.js';
 import {mountAgentSetupGuide} from './agent-setup-guide.js';
 import {profileAllowsField} from './agent-context.js';
 
-const TABS = [['identity', 'Identidade'], ['appearance', 'Aparência'], ['integrations', 'Integrações']];
+const TABS = [['identity', 'Identidade'], ['appearance', 'Aparência'], ['integrations', 'Integrations']];
 const IDENTITY_LIMITS = {name: 120, role: 180, soul: 12000};
 const APPEARANCE_LABELS = {
   gender: {classic: 'Masculino', feminine: 'Feminino'},
@@ -187,7 +187,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     return container;
   }
   const root = el('section', {class: 'ae-editor', 'aria-label': 'Configuração dos agentes'});
-  const heading = el('header', {class: 'ae-page-heading'}, el('div', {}, el('p', {class: 'ae-eyebrow'}, 'SEU ESCRITÓRIO'), el('h1', {}, 'Agentes'), el('p', {class: 'ae-subtitle'}, 'Defina quem faz parte da equipe e como cada agente trabalha.')), button('Voltar ao escritório', () => onNavigate('office'), {class: 'ae-button ae-back'}));
+  const heading = el('header', {class: 'ae-page-heading'}, el('div', {}, el('p', {class: 'ae-eyebrow'}, 'SEU ESCRITÓRIO'), el('h1', {}, 'Agents'), el('p', {class: 'ae-subtitle'}, 'Defina quem faz parte da equipe e como cada agente trabalha.')), button('Voltar ao Office', () => onNavigate('office'), {class: 'ae-button ae-back'}));
   const layout = el('div', {class: 'ae-layout'}), sidebar = el('aside', {class: 'ae-sidebar', 'aria-label': 'Agentes da equipe'}), list = el('div', {class: 'ae-profile-list'}), main = el('div', {class: 'ae-main'});
   const guideHost = el('aside', {class: 'ae-guide-host', hidden: true, 'aria-label': 'Criar agente com Steve'});
   const search = el('input', {type: 'search', class: 'ae-search', placeholder: 'Buscar agente', 'aria-label': 'Buscar agente', autocomplete: 'off', oninput: event => {query = event.target.value; renderList();}});
@@ -303,7 +303,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     const areas = typeof onOpenArea === 'function' ? el('nav', {class: 'ae-agent-areas', 'aria-label': 'Configurações deste agente'}) : null;
     const converse = typeof onConverse === 'function' && !isNew ? button('Conversar', () => {if (!busy && !loading && canConverse()) onConverse(selected);}, {class: 'ae-button ae-button-primary', 'data-ae': 'converse'}) : null;
     const profileActions = converse ? el('div', {class: 'ae-editor-chat', hidden: true}, converse) : null;
-    if (areas) for (const [area, label] of [['intelligence', 'IA e modelo'], ['routines', 'Rotinas'], ['processes', 'Processos'], ['knowledge', 'Conhecimento']]) areas.append(button(label, () => {if (!busy && selected !== NEW) onOpenArea(area, selected);}, {class: 'ae-button ae-area-button', 'data-open-area': area, disabled: busy || isNew, 'aria-label': `${label} de ${fields.name || 'novo agente'}`}));
+    if (areas) for (const [area, label] of [['intelligence', 'IA e modelo'], ['routines', 'Routines'], ['processes', 'Skills'], ['knowledge', 'Knowledge']]) areas.append(button(label, () => {if (!busy && selected !== NEW) onOpenArea(area, selected);}, {class: 'ae-button ae-area-button', 'data-open-area': area, disabled: busy || isNew, 'aria-label': `${label} de ${fields.name || 'novo agente'}`}));
     const tabs = el('div', {class: 'ae-tabs', role: 'tablist', 'aria-label': 'Configurações do agente'});
     for (const [id, label] of TABS) tabs.append(button(label, () => changeTab(id), {class: 'ae-tab', id: `ae-tab-${id}`, role: 'tab', 'aria-selected': tab === id ? 'true' : 'false', tabindex: tab === id ? '0' : '-1', 'aria-controls': 'ae-tab-panel', 'data-tab': id}));
     tabs.addEventListener('keydown', event => {
@@ -542,7 +542,7 @@ export function mountAgentEditor(host, {onAction, onNavigate = () => {}, onSaved
     if (verification) panel.append(el('p', {class: 'ae-help'}, `${verification.builtin_policy === 'verified' ? 'Política de ferramentas internas verificada.' : 'Política de ferramentas internas com verificação pendente.'} ${verification.mcp_connections === 'not_verified' ? 'As conexões externas ainda não foram verificadas.' : ''}`));
     const catalog = ownCatalog();
     if (!catalog.length && !draft.fields.integrations.length) {
-      panel.append(el('p', {class: 'ae-note'}, 'Conecte uma conta na página Integrações deste agente.'));
+      panel.append(el('p', {class: 'ae-note'}, 'Conecte uma conta na página Integrations deste agente.'));
       return;
     }
     panel.append(el('p', {class: 'ae-integration-label'}, 'Conexões deste agente'));

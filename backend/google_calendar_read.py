@@ -28,9 +28,9 @@ TOOLKIT = 'googlecalendar'
 ENDPOINT = 'https://www.googleapis.com/calendar/v3/calendars/primary/events'
 MAX_EVENTS = 30
 ERRORS = {
-    'calendar_not_connected': 'Conecte o Google Agenda em Integrações neste espaço.',
+    'calendar_not_connected': 'Conecte o Google Agenda em Integrations neste espaço.',
     'calendar_access_denied': 'A conta do Google Agenda precisa estar autorizada para sua identidade neste canal.',
-    'calendar_authorization_required': 'O Google recusou a leitura. Confira a autorização para ler eventos em Integrações.',
+    'calendar_authorization_required': 'O Google recusou a leitura. Confira a autorização para ler eventos em Integrations.',
     'invalid_change': 'Informe uma data válida ou um período de até 31 dias.',
 }
 

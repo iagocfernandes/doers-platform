@@ -15,7 +15,7 @@ const conversationUUID = value => typeof value === 'string' && /^[\da-f]{8}-[\da
 const working = new Set(['pending', 'queued', 'running', 'working', 'in_progress', 'starting', 'submitted', 'waiting_approval', 'waiting_for_approval', 'awaiting_approval', 'stopping']);
 const busy = conversation => working.has(conversation?.status) || list(conversation?.runs).some(run => working.has(run.status) || run.approval);
 const pages = ['overview', 'routines', 'processes', 'memory', 'intelligence', 'team', 'integrations', 'connections', 'office', 'work'];
-const labels = {name:'Nome', role:'Função', department:'Departamento', soul:'Instruções do agente', skin:'Pele', hair:'Cabelo', shirt:'Camisa', pants:'Calça', hairstyle:'Penteado', accessory:'Acessório', outfit:'Roupa', headwear:'Chapéu', beard:'Barba', gender:'Gênero do avatar', makeup:'Maquiagem', jewelry:'Joias', sleeves:'Mangas', arm_accessory:'Braços', bottom:'Parte de baixo', footwear:'Calçado', shoe_color:'Cor do calçado', overview:'Visão geral', routines:'Rotinas', processes:'Processos', memory:'Memória', intelligence:'Provedor de IA', team:'Personalização', integrations:'Integrações', connections:'Conexões', office:'Escritório', work:'Espaço de trabalho'};
+const labels = {name:'Nome', role:'Função', department:'Departamento', soul:'Instruções do agente', skin:'Pele', hair:'Cabelo', shirt:'Camisa', pants:'Calça', hairstyle:'Penteado', accessory:'Acessório', outfit:'Roupa', headwear:'Chapéu', beard:'Barba', gender:'Gênero do avatar', makeup:'Maquiagem', jewelry:'Joias', sleeves:'Mangas', arm_accessory:'Braços', bottom:'Parte de baixo', footwear:'Calçado', shoe_color:'Cor do calçado', overview:'Overview', routines:'Routines', processes:'Skills', memory:'Memória', intelligence:'Provedor de IA', team:'Personalização', integrations:'Integrations', connections:'Conexões', office:'Office', work:'Work'};
 const choices = {short:'Curto', long:'Longo', bald:'Sem cabelo', curly:'Cacheado', bob:'Chanel', ponytail:'Rabo de cavalo', mohawk:'Moicano', none:'Nenhum', glasses:'Óculos', sunglasses:'Óculos escuros', headphones:'Fones', casual:'Casual', suit:'Terno', hoodie:'Moletom', polo:'Polo', jacket:'Jaqueta', vest:'Colete', overalls:'Macacão', cap:'Boné', beanie:'Gorro', stubble:'Por fazer', full:'Cheia',
   classic:'Masculino', feminine:'Feminino', masculine:'Masculino', neutral:'Masculino',
   dress:'Vestido', blazer:'Blazer', cardigan:'Cardigã', skirt:'Saia', scrubs:'Uniforme',
@@ -310,7 +310,7 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
   }
   function workFeedback() {
     const runs = list(conversation?.runs), states = [conversation?.status,...runs.map(run => run.status)];
-    if (runs.some(run => run.approval) || states.some(value => ['waiting_approval','waiting_for_approval','awaiting_approval'].includes(value))) return 'Steve aguarda uma aprovação no Escritório.';
+    if (runs.some(run => run.approval) || states.some(value => ['waiting_approval','waiting_for_approval','awaiting_approval'].includes(value))) return 'Steve aguarda uma aprovação no Office.';
     if (states.includes('stopping')) return 'A interrupção de Steve está em andamento…';
     if (busy(conversation)) return 'Steve está preparando a resposta…';
     const uncertain = runs.find(run => run.error_code === 'native_session_unverified');

@@ -129,7 +129,7 @@ try {
 
     await page.goto(base + '/dist/index.html#organization');
     await page.getByRole('heading', {name: 'Foto da organização'}).waitFor();
-    await page.getByRole('navigation', {name: 'Configurações da organização'}).getByRole('link', {name: 'Integrações'}).click();
+    await page.getByRole('navigation', {name: 'Configurações da organização'}).getByRole('link', {name: 'Integrations'}).click();
     await page.getByRole('heading', {name: 'Assistentes externos'}).waitFor();
     await page.getByRole('heading', {name: 'Google Agenda'}).waitFor();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);

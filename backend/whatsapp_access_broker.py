@@ -924,7 +924,7 @@ class AccessController:
                 'pending_command': 'Já há uma solicitação em andamento. Aguarde e verifique o status da conta pelo apelido.',
                 'integration_unsupported': f'{name} precisa de uma configuração de autenticação para contas adicionais.',
                 'integration_limit': 'O limite de contas adicionais foi atingido.',
-                'integration_setup_required': 'O catálogo do Composio precisa ser configurado no painel de Integrações.',
+                'integration_setup_required': 'O catálogo do Composio precisa ser configurado no painel de Integrations.',
                 'policy_access_denied': 'Os comandos de contas adicionais estão disponíveis no WhatsApp privado do operador autorizado.',
             }.get(exc.code, 'A Composio ainda não confirmou a solicitação. Peça o status da conta em instantes.')
         return self.additional_oauth_reply(action, toolkit, alias, result,
@@ -1005,9 +1005,9 @@ class AccessController:
             return {
                 'pending_command': 'Já há uma solicitação em andamento. Aguarde e peça para eu verificar a conexão.',
                 'integration_revocation_unsupported': 'O serviço recusou a desconexão desta conta. O acesso anterior ainda precisa ser removido.',
-                'integration_unsupported': f'{name} precisa de uma configuração de autenticação no painel de Integrações.',
+                'integration_unsupported': f'{name} precisa de uma configuração de autenticação no painel de Integrations.',
                 'integration_connection_owned': 'Quem iniciou essa conexão pode renovar ou desconectar pelo próprio chat.',
-                'integration_setup_required': 'A conexão do Steve com o catálogo do Composio precisa ser configurada no painel de Integrações.',
+                'integration_setup_required': 'A conexão do Steve com o catálogo do Composio precisa ser configurada no painel de Integrations.',
             }.get(exc.code, 'Não consegui confirmar a solicitação com a Composio. Peça para eu verificar a conexão em instantes.')
         state = result.get('state')
         returned_toolkit = result.get('toolkit')
@@ -1034,7 +1034,7 @@ class AccessController:
                 return (f'Abra o link da Composio e autorize sua conta de {name}. '
                         'Depois volte aqui e diga “Já autorizei”.\n\n' + url)
         if state == 'unsupported':
-            return f'{name} precisa de uma configuração de autenticação no painel de Integrações.'
+            return f'{name} precisa de uma configuração de autenticação no painel de Integrations.'
         if state == 'connecting':
             return f'A autorização de {name} ainda está pendente. Depois de concluir, diga “Já autorizei {name}”.'
         if state in ('disconnected', 'expired'):
@@ -1658,7 +1658,7 @@ class AccessController:
                                   'use Lembretes no ClickUp. Se preferir registrar como tarefa, peça para eu criá-la.')
                 elif any(context.get(key) for key in ('clickup_task_requested', 'clickup_task_needs_title',
                                                        'clickup_reminder_requested', 'clickup_task_update_requested')):
-                    answer = 'O acesso ao ClickUp está indisponível agora. Confira a conexão em Integrações no Doers.'
+                    answer = 'O acesso ao ClickUp está indisponível agora. Confira a conexão em Integrations no Doers.'
             if (answer is None and group and context['gustavo_defaults']
                     and context['role'] in ('admin', 'operator', 'member')
                     and group_reminder_requested(item.get('addressed_request', message))):

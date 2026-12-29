@@ -4,7 +4,7 @@ import {WORK_NAME,WORK_STATUS,dueText,refOf,splitRef,statusMark,workHash} from '
 
 const PAGE='.wb-body [contenteditable="true"],.wb-body :is(input,textarea,select),dialog,[role="dialog"],[role="menu"],details[open]';
 const BACK='<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m14 5-7 7 7 7"/></svg>';
-const OPEN='Abrir no Espaço de trabalho';
+const OPEN='Abrir no Work';
 
 /** A task, a page or a database open beside the conversation, where files also open. Pages and databases are the real ones:
  *  the same editor, the same saving and the same care when two people change them. `scope()` gives what they need to talk to the server. */
@@ -146,7 +146,7 @@ export function createWorkBeside(host,{ask,cards,scope,renderText,canEdit=()=>fa
   }
   pane.setAttribute('aria-label',WORK_NAME[kind]);pane.dataset.kind=kind;
   box.classList.add('has-file-document');box.classList.toggle('is-file-focused',wide);
-  const title=kind==='database'&&card&&!off?card.title:WORK_NAME[kind],detail=off||!card?'Espaço de trabalho':kind==='task'?card.project||'Espaço de trabalho':kind==='page'?card.path?.join(' / ')||'Espaço de trabalho':'Base de dados, '+(card.total===1?'1 registro':card.total+' registros');
+  const title=kind==='database'&&card&&!off?card.title:WORK_NAME[kind],detail=off||!card?'Work':kind==='task'?card.project||'Work':kind==='page'?card.path?.join(' / ')||'Work':'Base de dados, '+(card.total===1?'1 registro':card.total+' registros');
   put('.oa-file-head',`${from?`<button type="button" class="cv-icon wb-back ${from.always?'':'ch-back'}" data-work-beside="back" aria-label="${from.label}" title="${from.label}">${from.icon}</button>`:''}<div><h2>${esc(title)}</h2><p>${esc(detail)}</p></div>${off?'':`<a class="cv-icon" data-work-beside="full" href="${workHash(kind,id)}" aria-label="${OPEN}" title="${OPEN}">${icon('external')}</a>`}<button type="button" class="cv-icon oa-file-expand" data-work-beside="focus" aria-pressed="${wide}" aria-label="${expandLabel(wide,stage?.name)}" title="${expandLabel(wide,stage?.name)}">${expandIcon(wide)}</button><button type="button" class="cv-icon${stage?' ch-close':''}" data-work-beside="close" aria-label="Fechar" title="Fechar">${icon('close')}</button>`);
   if(kind==='task'){
    put('.wb-body',taskMarkup());footer();

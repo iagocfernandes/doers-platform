@@ -89,7 +89,7 @@ try{
  await page.locator('[data-pa="close"]').click();
  assert.equal(await page.locator('[name="work-prompt"]').inputValue(),'Definir três prioridades de marketing para os próximos sete dias.');
  await page.locator('.ol-drawer-header [data-ol="close"]').click();await page.locator('.pa-launcher').click();
- await page.waitForFunction(()=>document.querySelector('.pa-context')?.textContent.includes('Escritório'));
+ await page.waitForFunction(()=>document.querySelector('.pa-context')?.textContent.includes('Office'));
  assert.equal(await page.locator('[data-pa="apply"]').isDisabled(),true,'closing a conversation invalidates its prior proposal context');
  assert.equal(writes.length,4);assert.equal(chatWrites.filter(x=>x.kind==='meeting').length,0,'orientation never starts a meeting');assert.deepEqual(errors,[]);
  if(process.env.DOERS_SCREENSHOT_PATH)await page.screenshot({path:process.env.DOERS_SCREENSHOT_PATH,fullPage:true});

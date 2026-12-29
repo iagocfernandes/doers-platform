@@ -144,7 +144,7 @@ test('process activation markup respects capability, protection and read-only ac
  const base={id:'a'.repeat(24),enabled:true,capabilities:{toggle:true}};
  const dom=new JSDOM(`<main>${ui.processToggleMarkup(base)}</main>`);const button=dom.window.document.querySelector('[data-process-activation]');
  assert.equal(button.dataset.enabled,'false');assert.match(button.textContent,/Desativar/);dom.window.close();
- assert.match(ui.processToggleMarkup({...base,enabled:false}),/Ativar processo/);
+ assert.match(ui.processToggleMarkup({...base,enabled:false}),/Ativar skill/);
  assert.match(ui.processToggleMarkup(base,{pending:true}),/disabled/);
  assert.equal(ui.processToggleMarkup(base,{readOnly:true}),'');
  const locked=ui.processToggleMarkup({...base,capabilities:{toggle:false},control_reason:'Este processo é essencial'});

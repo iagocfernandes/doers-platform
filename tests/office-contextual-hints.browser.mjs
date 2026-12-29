@@ -9,7 +9,7 @@ try{
  const page=await browser.newPage({viewport:{width:1470,height:900},reducedMotion:'reduce'}),errors=[];page.on('pageerror',error=>errors.push(error.message));await page.goto(base+'/tests/office-wayfinding-fixture.html');await page.waitForFunction(()=>document.querySelector('.ol-stage')?.dataset.renderer==='3d');await page.locator('[data-ol=inside]').click();const targets=await points(page);assert.equal(await page.locator('.ol3d-resource').count(),4);await resting(page);await page.screenshot({path:out+'/office-rest.png'});
  for(const [id,point]of Object.entries(targets)){
   await page.mouse.move(point.x,point.y);const hint=page.locator(`[data-office-landmark=${id}]`);await page.waitForFunction(id=>document.querySelector(`[data-office-landmark=${id}]`).classList.contains('is-active'),id);assert.equal(await page.locator('.ol3d-resource.is-active').count(),1);assert.equal(await hint.evaluate(el=>getComputedStyle(el).opacity),'1');await page.screenshot({path:out+'/hover-'+id+'.png'});
-  await hint.click();if(['team','chat'].includes(id)){const drawer=page.locator('.ol-drawer:not([hidden])');await drawer.waitFor();assert.equal(await drawer.locator('h2').innerText(),{team:'Equipe',chat:'Conversas'}[id]);await drawer.locator('button[data-ol=close][aria-label]').click();}
+  await hint.click();if(['team','chat'].includes(id)){const drawer=page.locator('.ol-drawer:not([hidden])');await drawer.waitFor();assert.equal(await drawer.locator('h2').innerText(),{team:'Equipe',chat:'Chat'}[id]);await drawer.locator('button[data-ol=close][aria-label]').click();}
   await resting(page);
  }
  assert.deepEqual(await page.evaluate(()=>__fixture.events.map(event=>event.resource)),['work','processes']);

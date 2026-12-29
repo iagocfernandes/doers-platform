@@ -11,7 +11,7 @@ from backend.operations import BrokerError, OperationClient
 
 
 TOOLSET_PREFIX = 'doers_connected_read_'
-UNAVAILABLE = 'Esta consulta não está disponível nesta conversa. Confira a conexão em Integrações.'
+UNAVAILABLE = 'Esta consulta não está disponível nesta conversa. Confira a conexão em Integrations.'
 
 
 def descriptors():
@@ -91,8 +91,8 @@ def _execute(name, arguments, *, session_id=None, task_id=None):
     except BrokerError as exc:
         result = {'error': {
             'invalid_change': 'Confira os parâmetros da consulta.',
-            'integration_authorization_required': 'Confira as permissões de leitura da conta em Integrações.',
-            'calendar_authorization_required': 'Confira a autorização de leitura do Google Agenda em Integrações.',
+            'integration_authorization_required': 'Confira as permissões de leitura da conta em Integrations.',
+            'calendar_authorization_required': 'Confira a autorização de leitura do Google Agenda em Integrations.',
             REVOKED: 'Quem fez este pedido não tem mais acesso para usar esta ferramenta.',
             ACCESS_UNAVAILABLE: 'Não foi possível confirmar o acesso de quem fez este pedido. Tente novamente.',
             'integration_upstream_unavailable': 'O serviço conectado não respondeu à consulta. Tente novamente.',

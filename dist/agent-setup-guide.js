@@ -86,7 +86,7 @@ export function mountAgentSetupGuide(host, {request, steve = {}, onApply = () =>
   }
   function workFeedback() {
     const runs = array(conversation?.runs), states = [conversation?.status, ...runs.map(run => run.status)];
-    if (runs.some(run => run.approval) || states.some(status => ['waiting_approval', 'waiting_for_approval', 'awaiting_approval'].includes(status))) return 'Steve aguarda uma aprovação no Escritório.';
+    if (runs.some(run => run.approval) || states.some(status => ['waiting_approval', 'waiting_for_approval', 'awaiting_approval'].includes(status))) return 'Steve aguarda uma aprovação no Office.';
     if (states.includes('stopping')) return 'A interrupção de Steve está em andamento…';
     if (busy(conversation)) return 'Steve está preparando a resposta…';
     if (conversation?.status === 'failed') return 'Steve não conseguiu concluir a resposta. Você pode enviar uma nova mensagem.';

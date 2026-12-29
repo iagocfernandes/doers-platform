@@ -47,7 +47,7 @@ export function mountOrganizationPeople(root,{organization,request,confirm,failu
    <section class="card live-people"><h3>Com acesso</h3><ul>${inside.map(row).join('')}</ul></section>
    ${inviteSection()}
    ${outside.length?`<section class="card live-people"><h3>Sem acesso</h3><ul>${outside.map(row).join('')}</ul>
-    <p class="live-note">Agentes, regras, aprendizados e tarefas continuam na empresa. Para quem saiu, confira à parte: o número no WhatsApp dos agentes, as rotinas que a pessoa criou, as contas conectadas em Integrações e as senhas que a pessoa conhecia.</p></section>`:''}`;
+    <p class="live-note">Agentes, regras, aprendizados e tarefas continuam na empresa. Para quem saiu, confira à parte: o número no WhatsApp dos agentes, as rotinas que a pessoa criou, as contas conectadas em Integrations e as senhas que a pessoa conhecia.</p></section>`:''}`;
  }
  const QUESTIONS={
   remove:p=>({title:`Tirar o acesso de ${p.name}?`,message:'A pessoa deixa de usar o painel na hora, inclusive em abas já abertas. Uma resposta já em andamento pode terminar. O que ela pediu e ainda não começou só é barrado se a conferência de acesso estiver ligada neste servidor. Agentes, regras, aprendizados e tarefas continuam na empresa.',confirmLabel:'Tirar acesso'}),

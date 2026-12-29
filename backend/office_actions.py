@@ -69,7 +69,7 @@ INSTRUCTIONS = ('Esta é uma conversa privada no Office da Doers. Responda somen
 # Hermes' own refusal names a command and its desktop app, which the company's people do not use.
 OFFICIAL_RULES_INSTRUCTIONS = (
     'Uma Skill travada pode ser uma regra oficial da empresa: siga e não altere nem contorne. Se pedirem para mudá-la, diga que só o dono '
-    'da empresa muda, no painel, em Conhecimento, aba Regras oficiais, onde a equipe também pode sugerir um novo texto. '
+    'da empresa muda, no painel, em Knowledge, aba Regras oficiais, onde a equipe também pode sugerir um novo texto. '
     'Não mande desbloquear nem cite comandos ou outro aplicativo.')
 AGENT_SETUP_INSTRUCTIONS = (
     'Você é Steve e esta conversa serve somente para preparar o rascunho de um novo agente Doers. '
@@ -893,7 +893,7 @@ class OfficeActions:
         message = bounded_text(raw_message) if raw_message.strip() else ''
         if not message and not ids:
             raise BrokerError('invalid_change', 400)
-        title = bounded_text(body.get('title', without_links(message)[:80] or ('Item do Espaço de trabalho' if message else 'Arquivo enviado')), 120)
+        title = bounded_text(body.get('title', without_links(message)[:80] or ('Item do Work' if message else 'Arquivo enviado')), 120)
         key, digest, existing = self._replay(context, body)
         if existing:
             return self.snapshot(context) | {'conversation_id': existing['conversation']}

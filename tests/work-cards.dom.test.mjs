@@ -94,7 +94,7 @@ test('a Google file alone in its line is a card that opens there, and nothing el
 });
 test('what a person wrote stays as typed around the cards',()=>{
  const html=personText(`Olha <isto>:\n${link('task',TASK)}\ne **aquilo** em ${link('page',PAGE)}.`);
- assert.ok(html.startsWith('<p>Olha &lt;isto&gt;:</p><div class="wc-slot"'));assert.match(html,/<p>e \*\*aquilo\*\* em <a [^>]*data-work-ref="page:[^>]*>Página do Espaço de trabalho<\/a>\.<\/p>$/);
+ assert.ok(html.startsWith('<p>Olha &lt;isto&gt;:</p><div class="wc-slot"'));assert.match(html,/<p>e \*\*aquilo\*\* em <a [^>]*data-work-ref="page:[^>]*>Página do Work<\/a>\.<\/p>$/);
 });
 test('the due date in words, and a card never carries markup of the item',()=>{
  const now=new Date('2026-12-28T15:00:00Z');
@@ -246,7 +246,7 @@ test('an item goes with the guidance given while the agent works, alone or with 
 test('losing the access takes the names inside sentences too, but not the ones the author wrote',async()=>{
  const ui=await open('Oi',{answer:`Veja ${link('page',PAGE)} e [o plano](${link('page',CHILD)}).`}),names=()=>ui.all('.oa-message:not(.from-user) .wc-link').map(item=>item.textContent);
  assert.deepEqual(names(),['Projetos','o plano']);ui.work.failing={action:'work_cards',status:403};await later(ui);
- assert.deepEqual(names(),['Página do Espaço de trabalho','o plano']);ui.close();
+ assert.deepEqual(names(),['Página do Work','o plano']);ui.close();
 });
 test('a refresh asked during a reading is not forgotten',async()=>{
  const host=document.createElement('div');document.body.append(host);host.innerHTML=cardLine(link('task',TASK));

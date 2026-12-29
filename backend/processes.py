@@ -135,12 +135,12 @@ def process_payload(home, controllable=False, index=None, *, scope=None):
                                   'platform_restrictions': restrictions, 'sections': sections,
                                   'capabilities': {'toggle': toggle, 'edit': False},
                                   'control_reason': None if toggle else
-                                  'Este processo é essencial para o agente e permanece ativo.' if protected else
-                                  'A configuração de processos deste perfil não pôde ser lida com segurança.' if controllable else
-                                  'A alteração de processos requer uma configuração do Hermes com controle seguro de concorrência.'})
+                                  'Esta skill é essencial para o agente e permanece ativa.' if protected else
+                                  'A configuração de skills deste perfil não pôde ser lida com segurança.' if controllable else
+                                  'A alteração de skills requer uma configuração do Hermes com controle seguro de concorrência.'})
             except (OSError, ValueError, TypeError, UnicodeError, yaml.YAMLError):
                 omitted += 1
     return {'source': 'hermes-server', 'observed_at': datetime.now(timezone.utc).isoformat(),
-            'coverage': 'profile-skills', 'coverage_label': 'Processos instalados neste perfil; fontes externas não incluídas.',
+            'coverage': 'profile-skills', 'coverage_label': 'Skills instaladas neste perfil; fontes externas não incluídas.',
             'processes': processes, 'omitted': omitted, 'revision': revision, 'applies_to': 'future_sessions',
             'capabilities': {'toggle': bool(controllable and known), 'edit': False}}
