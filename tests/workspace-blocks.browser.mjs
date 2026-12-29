@@ -96,6 +96,7 @@ await workspace.getByRole('link', {name: /exemplo\.test/}).waitFor();
 // Image: chosen, with a caption and another width.
 await type('/imagem');
 await workspace.locator('.ws-menu').waitFor();
+await page.waitForFunction(() => document.querySelector('.ws-menu [aria-selected=true], .ws-menu .is-active')?.textContent.includes('Imagem'));
 const [chooser] = await Promise.all([page.waitForEvent('filechooser'), press('Enter')]);
 await chooser.setFiles({name: 'ponto.png', mimeType: 'image/png', buffer: point});
 const image = text.locator('.workspace-image');
