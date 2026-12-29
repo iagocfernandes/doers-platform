@@ -6,7 +6,8 @@ import { appendLinkedViewTab, linkedViewLocation, maxViewTabs, removeLinkedViewT
 import { workspaceTimeline } from '../dist/workspace-timeline.js';
 import {viewLayoutGlyph} from './workspace-sections.js';
 
-const structural = ['paragraph','heading','bulletList','orderedList','listItem','taskList','taskItem','blockquote','horizontalRule','table','tableRow','tableCell','tableHeader','fileAttachment','linkedWorkView','workspacePageLink','workspaceToggle','workspaceViewTabs'];
+const structural = ['paragraph','heading','bulletList','orderedList','listItem','taskList','taskItem','blockquote','horizontalRule','table','tableRow','tableCell','tableHeader','fileAttachment','linkedWorkView','workspacePageLink','workspaceToggle','workspaceViewTabs',
+  'workspaceColumns','workspaceColumn','workspaceCallout','codeBlock','workspaceImage','workspaceBookmark','workspaceToc'];
 const uuid = () => crypto.randomUUID();
 export function identifyBlocks(value) {
   const seen = new Set();

@@ -14,8 +14,9 @@
 .workspace-pages .workspace-pages__editor .tiptap h1:not(.task-linked-view *, .workspace-view-tabs *) {padding: 32px 8px 8px;font-size: 30px;line-height: 39px}
 .workspace-pages .workspace-pages__editor .tiptap h2:not(.task-linked-view *, .workspace-view-tabs *) {padding: 28px 8px 8px;font-size: 24px;line-height: 31.2px}
 .workspace-pages .workspace-pages__editor .tiptap h3:not(.task-linked-view *, .workspace-view-tabs *) {padding: 24px 8px 8px;font-size: 20px;line-height: 26px}
-.workspace-pages .workspace-pages__editor .tiptap > :is(h1, h2, h3):first-child {padding-top: 8px}
-.workspace-pages .workspace-pages__editor :is(.tiptap, .workspace-toggle__content) > p {margin: 0;padding: 8px}
+.workspace-pages .workspace-pages__editor .tiptap h4:not(.task-linked-view *, .workspace-view-tabs *) {padding: 20px 8px 8px;font-size: 16px;line-height: 24px}
+.workspace-pages .workspace-pages__editor :is(.tiptap, .workspace-column__content) > :is(h1, h2, h3, h4):first-child {padding-top: 8px}
+.workspace-pages .workspace-pages__editor :is(.tiptap, .workspace-toggle__content, .workspace-column__content) > p {margin: 0;padding: 8px}
 
 /* Linked views wear the colors of the page. */
 .workspace-pages__editor .task-linked-view {border-color: var(--ws-edge);line-height: 1.65}
@@ -174,6 +175,82 @@
 .workspace-pages.is-full-database-page .workspace-pages__editor .tiptap > :is(.task-linked-view, .workspace-view-tabs) {margin-inline: 0}
 .workspace-pages .workspace-pages__editor .tiptap > .task-page-file {margin: 6px 8px;border-color: var(--ws-line)}
 
+/* Columns. The space between them has, at the left, the edge that changes their widths and, at the right, the handle of the blocks. */
+.workspace-pages__editor .workspace-columns {display: flex;align-items: stretch;gap: 46px;margin: 0}
+.workspace-pages__editor .workspace-column {position: relative;flex: 1 1 0;min-width: 0}
+.workspace-pages__editor .workspace-column__edge {position: absolute;z-index: 2;top: 0;bottom: 0;left: -54px;width: 12px;cursor: col-resize;touch-action: none}
+.workspace-pages__editor .workspace-column__edge::after {content: "";position: absolute;inset: 0 4px;border-radius: 2px;background: var(--ws-line);opacity: 0;transition: opacity .15s}
+.workspace-pages__editor .workspace-column__edge:is(:hover, .is-moving)::after {opacity: 1}
+.workspace-pages__editor .workspace-column__edge:focus-visible {outline: 2px solid var(--ws-blue);outline-offset: -2px;border-radius: 4px}
+.workspace-pages__editor .workspace-column:first-child > .workspace-column__edge,
+.workspace-pages__editor .ProseMirror[contenteditable="false"] .workspace-column__edge {display: none}
+.workspace-pages .ws-drop.is-side {width: 4px}
+
+/* Callout */
+.workspace-pages__editor .workspace-callout {display: flex;gap: 0;box-sizing: border-box;margin: 4px 8px;padding: 10px 6px 10px 12px;border-radius: 10px;line-height: 24px}
+.workspace-pages__editor .workspace-callout:not([data-color$="_background"]) {box-shadow: inset 0 0 0 1px var(--ws-line)}
+.workspace-pages .workspace-pages__editor .workspace-callout__icon {flex: 0 0 24px;width: 24px;height: 24px;min-height: 0;margin: 2px 0;padding: 0;border: 0;border-radius: 4px;background: none;color: inherit;font-size: 18px;line-height: 24px;text-align: center}
+.workspace-pages .workspace-pages__editor .workspace-callout__icon:not(:disabled):hover {background: var(--ws-hover)}
+.workspace-pages .workspace-pages__editor .workspace-callout__icon:disabled {opacity: 1;cursor: default}
+.workspace-pages .workspace-pages__editor .workspace-callout__icon[hidden] {display: none}
+.workspace-pages__editor .workspace-callout__content {flex: 1;min-width: 0}
+.workspace-pages .workspace-pages__editor .workspace-callout__content > p {margin: 0;padding: 2px 8px}
+
+/* Code */
+.workspace-pages__editor .workspace-code {position: relative;margin: 4px 8px;border-radius: 10px;background: var(--ws-side)}
+.workspace-pages .workspace-pages__editor .workspace-code pre {margin: 0;padding: 34px 22px 26px;overflow-x: auto;border: 0;border-radius: 0;background: none;color: var(--ws-ink);tab-size: 2;white-space: pre}
+.workspace-pages .workspace-pages__editor .tiptap .workspace-code pre > code:not(.task-linked-view *, .workspace-view-tabs *) {display: block;min-width: max-content;min-height: 20px;padding: 0;border-radius: 0;background: none;color: inherit;font: 13.6px/20.4px SFMono-Regular, Menlo, Consolas, monospace}
+.workspace-pages__editor .workspace-code__tools {position: absolute;z-index: 1;top: 6px;right: 8px;left: 14px;display: flex;justify-content: space-between;opacity: 0;transition: opacity .1s}
+.workspace-pages__editor .workspace-code:is(:hover, :focus-within, .ProseMirror-selectednode) .workspace-code__tools {opacity: 1}
+.workspace-pages .workspace-pages__editor .workspace-code__tools button {width: auto;height: 24px;min-height: 0;padding: 0 8px;border: 0;border-radius: 6px;background: none;color: var(--ws-ink-2);font-size: 12px;line-height: 24px}
+.workspace-pages .workspace-pages__editor .workspace-code__tools button:not(:disabled):is(:hover, [aria-expanded="true"]) {background: var(--ws-hover);color: var(--ws-ink)}
+
+/* Image */
+.workspace-pages__editor .workspace-image {display: grid;grid-template-columns: var(--ws-width, fit-content(100%));justify-content: center;margin: 4px 8px}
+.workspace-pages__editor .workspace-image__frame {position: relative;min-width: 60px}
+.workspace-pages__editor .workspace-image__frame img {display: block;width: 100%;height: auto;margin: 0;border-radius: 4px}
+.workspace-pages__editor .workspace-image__frame img[hidden] {display: none}
+.workspace-pages .workspace-pages__editor .workspace-image__frame > p {display: grid;place-items: center;gap: 8px;box-sizing: border-box;width: 100%;min-width: 240px;min-height: 120px;margin: 0;padding: 16px;border-radius: 8px;background: var(--ws-side);color: var(--ws-ink-2);font-size: 14px;text-align: center}
+.workspace-pages__editor .workspace-image__edge {position: absolute;top: 0;bottom: 0;width: 16px;cursor: ew-resize;touch-action: none}
+.workspace-pages__editor .workspace-image__edge.is-left {left: 0}
+.workspace-pages__editor .workspace-image__edge.is-right {right: 0}
+.workspace-pages__editor .workspace-image__edge::after {content: "";position: absolute;top: 50%;left: 5px;width: 6px;height: 48px;max-height: 50%;border: 1px solid #ffffffe6;box-sizing: border-box;border-radius: 20px;background: #0f0f0f99;opacity: 0;transform: translateY(-50%);transition: opacity .15s}
+.workspace-pages__editor .workspace-image__frame:hover .workspace-image__edge::after {opacity: 1}
+.workspace-pages__editor .ProseMirror[contenteditable="false"] .workspace-image__edge {display: none}
+.workspace-pages__editor .ProseMirror[contenteditable="false"] .workspace-image img {cursor: zoom-in}
+.workspace-pages__editor .workspace-image figcaption {width: 0;min-width: 100%;box-sizing: border-box;min-height: 20px;padding: 6px 2px;color: var(--ws-ink-2);font-size: 14px;line-height: 20px}
+.workspace-pages__editor .workspace-image:not(.has-caption) figcaption {height: 0;min-height: 0;padding: 0;overflow: hidden}
+.workspace-pages__editor .ProseMirror-focused .workspace-image:not(.has-caption):is(.is-writing, .ProseMirror-selectednode) figcaption {height: auto;min-height: 20px;padding: 6px 2px}
+.workspace-pages__editor .workspace-image:not(.has-caption) figcaption::before {content: "Escreva uma legenda";float: left;height: 0;color: var(--ws-ink-3);pointer-events: none}
+.ws-lightbox {width: 100vw;max-width: none;height: 100vh;max-height: none;box-sizing: border-box;margin: 0;padding: 40px;border: 0;background: #000000d9}
+.ws-lightbox[open] {display: grid;place-items: center}
+.ws-lightbox::backdrop {background: none}
+.ws-lightbox img {max-width: 100%;max-height: calc(100vh - 80px);object-fit: contain}
+.ws-lightbox button {position: absolute;top: 12px;right: 12px;display: grid;place-items: center;width: 36px;height: 36px;border: 0;border-radius: 50%;background: #ffffff26;color: #fff}
+
+/* Bookmark of a site and table of contents */
+.workspace-pages__editor .workspace-bookmark {margin: 4px 8px}
+.workspace-pages .workspace-pages__editor .tiptap .workspace-bookmark > a {display: block;cursor: pointer;box-sizing: border-box;padding: 12px 14px;overflow: hidden;border: 1px solid var(--ws-line);border-radius: 10px;color: var(--ws-ink);text-decoration: none;opacity: 1;transition: background .02s}
+.workspace-pages .workspace-pages__editor .tiptap .workspace-bookmark > a:hover {background: var(--ws-hover)}
+.workspace-pages__editor .workspace-bookmark :is(strong, span) {display: block;overflow: hidden;text-overflow: ellipsis;white-space: nowrap}
+.workspace-pages__editor .workspace-bookmark strong {font-size: 14px;font-weight: 400;line-height: 20px}
+.workspace-pages__editor .workspace-bookmark span {margin-top: 4px;color: var(--ws-ink-2);font-size: 12px;line-height: 16px}
+.workspace-pages__editor .workspace-toc {margin: 4px 8px}
+.workspace-pages .workspace-pages__editor .workspace-toc button {display: block;width: 100%;min-height: 30px;margin: 0;padding: 3px 2px 3px calc(2px + 24px * var(--ws-depth, 0));overflow: hidden;border: 0;border-radius: 4px;background: none;color: var(--ws-ink-2);font-size: 14px;font-weight: 400;line-height: 24px;text-align: left;text-decoration: underline;text-decoration-color: var(--ws-line);text-overflow: ellipsis;text-underline-offset: 3px;white-space: nowrap}
+.workspace-pages .workspace-pages__editor .workspace-toc button:hover {background: var(--ws-hover)}
+.workspace-pages .workspace-pages__editor .workspace-toc p {margin: 0;padding: 3px 2px;color: var(--ws-ink-3);font-size: 14px}
+.workspace-pages__editor .tiptap [data-block-id] {scroll-margin-top: 56px}
+.workspace-pages.is-beside:not(.workspace-peek *) .workspace-columns {flex-direction: column;gap: 0}
+.workspace-pages.is-beside:not(.workspace-peek *) .workspace-column__edge {display: none}
+@media (max-width: 760px) {
+  .workspace-pages__editor .workspace-columns {flex-direction: column;gap: 0}
+  .workspace-pages__editor .workspace-column__edge {display: none}
+  .workspace-pages__editor .workspace-code__tools {opacity: 1}
+}
+
+.workspace-pages .workspace-pages__editor .tiptap :is(.workspace-callout, .workspace-code, .workspace-image, .workspace-bookmark, .workspace-toc) {margin: 4px 8px}
+.workspace-pages .workspace-pages__editor .tiptap .workspace-callout[data-color] {border-radius: 10px}
+
 /* Words and blocks with a color, and links */
 .workspace-pages [data-color="gray"] {color: var(--ws-text-gray)}
 .workspace-pages [data-color="gray_background"] {--ws-band: var(--ws-back-gray);background: var(--ws-back-gray)}
@@ -194,7 +271,7 @@
 .workspace-pages [data-color="red"] {color: var(--ws-text-red)}
 .workspace-pages [data-color="red_background"] {--ws-band: var(--ws-back-red);background: var(--ws-back-red)}
 .workspace-pages .workspace-pages__editor .tiptap > [data-color$="_background"] {border-radius: 4px}
-.workspace-pages .workspace-pages__editor .tiptap a:not(.workspace-page-link, .task-linked-view *) {
+.workspace-pages .workspace-pages__editor .tiptap a:not(.workspace-page-link, .workspace-bookmark > a, .task-linked-view *) {
   color: inherit;
   text-decoration: underline;
   text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
@@ -258,10 +335,10 @@
 }
 
 /* The room above a title is not part of its band. */
-.workspace-pages .workspace-pages__editor .tiptap > :is(h1, h2, h3):not(:first-child) {--ws-above: 24px}
+.workspace-pages .workspace-pages__editor .tiptap > :is(h1, h2, h3, h4):not(:first-child) {--ws-above: 24px}
 .workspace-pages .workspace-pages__editor .tiptap > h2:not(:first-child) {--ws-above: 20px}
 .workspace-pages .workspace-pages__editor .tiptap > h3:not(:first-child) {--ws-above: 16px}
-.workspace-pages .workspace-pages__editor .tiptap > :is(h1, h2, h3)[data-color$="_background"] {
+.workspace-pages .workspace-pages__editor .tiptap > :is(h1, h2, h3, h4)[data-color$="_background"] {
   background: linear-gradient(var(--ws-band), var(--ws-band)) bottom / 100% calc(100% - var(--ws-above, 0px)) no-repeat;
 }
 

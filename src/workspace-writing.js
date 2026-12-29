@@ -19,7 +19,7 @@ export function mountWriting(editor, container, {doc, win, view, ways, keys, cur
 
   function slashAt() {
     const {selection} = editor.state, row = current(), words = row && !picked() && wordsOf(row);
-    if (!selection.empty || !words || selection.$from.parent !== words || editor.isActive('code')) return null;
+    if (!selection.empty || !words || selection.$from.parent !== words || editor.isActive('code') || editor.isActive('codeBlock')) return null;
     const before = words.textBetween(0, selection.from - startOf(row), '', '\ufffc');
     const found = /(?:^|\s)\/([^/\s][^/]{0,30})?$/.exec(before);
     return found && {row: row.id, from: selection.from - (found[1] || '').length - 1, to: selection.from, query: found[1] || ''};
@@ -133,7 +133,7 @@ export function mountWriting(editor, container, {doc, win, view, ways, keys, cur
 
   function updateBar() {
     const {selection} = editor.state, {from, to} = selection;
-    const wanted = editor.isEditable && selection instanceof TextSelection && !selection.empty && !pressing && !put && !slash
+    const wanted = editor.isEditable && !editor.isActive('codeBlock') && selection instanceof TextSelection && !selection.empty && !pressing && !put && !slash
       && editor.state.doc.textBetween(from, to, ' ').trim() && (holding || view.hasFocus() || bar.contains(doc.activeElement));
     if (!wanted) {
       if (!bar.hidden) {

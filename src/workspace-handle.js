@@ -1,10 +1,10 @@
 import {icon} from '../dist/ui.js';
-import {endOf, holds, startOf, wordsOf} from './workspace-rows.js';
+import {changes, columnOf, endOf, holds, startOf, wordsOf} from './workspace-rows.js';
 
 const step = 26, farEnough = 4;
 
 /** The "+" and the handle beside the line under the mouse, and dragging a block by it: to another place, another level or another page. */
-export function mountHandle(editor, container, {doc, win, view, ways, rows, find, domOf, isClosed, isShown, current, change, send, offers, openMenu, pick}) {
+export function mountHandle(editor, container, {doc, win, view, ways, rows, find, domOf, isClosed, isShown, current, change, limits, send, offers, openMenu, pick}) {
   const el = className => {
     const node = doc.createElement('div');
     node.className = className;
@@ -49,10 +49,25 @@ export function mountHandle(editor, container, {doc, win, view, ways, rows, find
     gutter.style.left = box.left - (parseFloat(style.marginLeft) || 0) - base.left - 42 + 'px';
   }
 
+  /** The column under the mouse. The space at its left, where its controls are, is of it too. */
+  function columnAt(x, y) {
+    for (const group of view.dom.querySelectorAll(':scope > .workspace-columns')) {
+      const box = group.getBoundingClientRect();
+      if (y < box.top || y > box.bottom) continue;
+      const columns = [...group.children].filter(child => child.matches('.workspace-column'));
+      return columns.find(child => {
+        const {left, right, top, bottom} = child.getBoundingClientRect();
+        return x >= left - 46 && x <= right && y >= top && y <= bottom;
+      }) || (x > box.right ? columns.at(-1) : x < box.left ? columns[0] : null);
+    }
+    return null;
+  }
+
   /** The line at this height, whatever is the side of the page the mouse is on. */
-  function rowNear(y) {
-    const base = view.dom.getBoundingClientRect(), all = rows();
+  function rowNear(x, y) {
+    const all = rows(), column = columnAt(x, y), base = (column || view.dom).getBoundingClientRect();
     let node = doc.elementFromPoint(base.right - 12, y);
+    if (column && !column.contains(node)) return null;
     if (!node || !view.dom.contains(node)) return null;
     for (; node !== view.dom; node = node.parentElement) {
       const {blockId} = node.dataset, row = blockId && all.find(({id}) => id === blockId);
@@ -69,7 +84,7 @@ export function mountHandle(editor, container, {doc, win, view, ways, rows, find
     const {x, y, inside} = mouse, base = container.getBoundingClientRect();
     if (!inside || x < base.left - 64 || x > base.right + 64 || y < base.top - 4 || y > base.bottom) return show(false);
     if (gutter.contains(mouse.target)) return;
-    const row = rowNear(y);
+    const row = rowNear(x, y);
     if (row) place(row);
     show(Boolean(row || over && find(over)));
   }
@@ -139,19 +154,49 @@ export function mountHandle(editor, container, {doc, win, view, ways, rows, find
       line.hidden = true;
       return;
     }
-    const all = rows(), shown = all.filter(row => !drag.own.has(row.id) && isShown(row)), bands = shown.map(band);
-    if (!shown.length) return;
+    const all = rows(), box = container.getBoundingClientRect(), side = sideAt(x, y, all);
+    if (side) {
+      drag.to = {beside: side.id};
+      line.hidden = false;
+      line.classList.add('is-side');
+      Object.assign(line.style, {top: side.box.top - box.top + 'px', left: side.box.right - box.left + 6 + 'px', width: '4px', height: side.box.height + 'px'});
+      return;
+    }
+    line.classList.remove('is-side');
+    line.style.height = '';
+    // Inside a column only its lines count. From outside, the columns are one thing, to go above or below.
+    const column = columnAt(x, y), frame = column && all.find(({id}) => id === column.dataset.blockId), first = frame ? all.indexOf(frame) : -1;
+    const region = frame ? all.slice(first + 1, endOf(all, first)) : all.filter((row, i) => !row.level || columnOf(all, i) < 0 && !row.frame);
+    const shown = region.filter(row => !drag.own.has(row.id) && (row.frame || isShown(row))), bands = shown.map(band);
+    if (!shown.length) return void (line.hidden = true);
     const found = bands.findIndex(({top, bottom}) => y < (top + bottom) / 2), at = found < 0 ? shown.length : found;
     const above = shown[at - 1], below = shown[at], closed = above && isClosed(above);
-    const most = above ? above.level + (holds(above.node) && !closed ? 1 : 0) : 0, least = below ? Math.min(below.level, most) : 0;
-    const base = view.dom.getBoundingClientRect(), box = container.getBoundingClientRect();
-    const level = Math.max(least, Math.min(most, Math.floor((x - base.left - 8) / step)));
+    const most = above ? above.level + (holds(above.node) && !closed ? 1 : 0) : 0, floor = frame ? 2 : 0;
+    const least = Math.max(floor, below ? Math.min(below.level, most) : 0), base = (column || view.dom).getBoundingClientRect();
+    const level = Math.max(least, Math.min(Math.max(most, floor), floor + Math.floor((x - base.left - 8) / step)));
     // Below a closed list means below all that it keeps.
-    drag.to = {after: !above ? null : closed ? all[endOf(all, all.indexOf(above)) - 1].id : above.id, level};
+    drag.to = {after: !above ? frame?.id ?? null : closed || above.frame ? all[endOf(all, all.indexOf(above)) - 1].id : above.id, level};
     line.hidden = false;
     line.style.top = (above ? bands[at - 1].bottom : bands[at].top) - box.top - 2 + 'px';
-    line.style.left = base.left - box.left + 8 + level * step + 'px';
-    line.style.width = base.width - 16 - level * step + 'px';
+    line.style.left = base.left - box.left + 8 + (level - floor) * step + 'px';
+    line.style.width = base.width - 16 - (level - floor) * step + 'px';
+  }
+
+  /** The right edge of a block of the page, or of a column, where one more column fits. */
+  function sideAt(x, y, all) {
+    const page = view.dom.getBoundingClientRect(), index = all.findIndex(({id}) => id === drag.id), column = columnAt(x, y);
+    if (narrow?.matches) return null;
+    const node = column || [...view.dom.children].find(child => {
+      const box = child.getBoundingClientRect();
+      return y >= box.top && y <= box.bottom;
+    });
+    const box = node?.getBoundingClientRect();
+    if (!box || x < box.right - 28 || !column && x > page.right + 64) return null;
+    let id = node.dataset.blockId;
+    if (column) id = all[all.findIndex(row => row.id === id) + 1]?.id;
+    // A list is not a line: its item is.
+    else if (!all.some(row => row.id === id)) id = rowNear(x, y)?.id;
+    return id && changes.beside(all, index, id, limits) ? {id, box} : null;
   }
 
   function stop() {
@@ -161,6 +206,8 @@ export function mountHandle(editor, container, {doc, win, view, ways, rows, find
     win.clearInterval(ended.timer);
     ended.ghost?.remove();
     line.hidden = true;
+    line.classList.remove('is-side');
+    line.style.height = '';
     page()?.classList.remove('is-dragging-block');
     for (const node of page()?.querySelectorAll('.is-drop-target') || []) node.classList.remove('is-drop-target');
     if (grip.hasPointerCapture?.(ended.pointer)) grip.releasePointerCapture(ended.pointer);
@@ -185,6 +232,7 @@ export function mountHandle(editor, container, {doc, win, view, ways, rows, find
     win.setTimeout(() => {dropped = false;});
     if (!on || !row) return;
     if (other) send(row, other);
+    else if (to?.beside) change('beside', row, to.beside, limits);
     else if (to) change('move', row, to);
     view.focus();
   });

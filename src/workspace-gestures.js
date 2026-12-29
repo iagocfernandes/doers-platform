@@ -1,7 +1,8 @@
 import {closeHistory} from '@tiptap/pm/history';
 import {NodeSelection, Plugin, TextSelection} from '@tiptap/pm/state';
-import {hues, storedDocument} from './page-formats.js';
-import {applyRows, changes, endOf, kindOf, readRows, rowAt, selectRow, startOf, turned, wordsOf, writeRows} from './workspace-rows.js';
+import {hues, linkFrom, storedDocument} from './page-formats.js';
+import {isSite, maxColumns, openEmoji, showWhole} from './workspace-blocks.js';
+import {applyRows, changes, columnOf, endOf, isFrame, kindOf, readRows, rowAt, selectRow, startOf, turned, wordsOf, writeRows} from './workspace-rows.js';
 import {mountHandle} from './workspace-handle.js';
 import {mountWriting} from './workspace-writing.js';
 
@@ -11,14 +12,17 @@ export const kinds = [
   {kind: 'h1', label: 'Título 1', glyph: 'typeH1', hint: '#', also: 'h1 heading'},
   {kind: 'h2', label: 'Título 2', glyph: 'typeH2', hint: '##', also: 'h2 heading'},
   {kind: 'h3', label: 'Título 3', glyph: 'typeH3', hint: '###', also: 'h3 heading'},
+  {kind: 'h4', label: 'Título 4', glyph: 'typeH4', hint: '####', also: 'h4 heading'},
   {kind: 'task', label: 'Lista de tarefas', glyph: 'typeTask', hint: '[]', also: 'todo checkbox'},
   {kind: 'bullet', label: 'Lista com marcadores', glyph: 'typeBullet', hint: '-', also: 'bullet'},
   {kind: 'ordered', label: 'Lista numerada', glyph: 'typeOrdered', hint: '1.', also: 'numeros'},
   {kind: 'toggle', label: 'Lista recolhível', glyph: 'typeToggle', hint: '>', also: 'toggle'},
   {kind: 'quote', label: 'Citação', glyph: 'typeQuote', hint: '"', also: 'quote'},
+  {kind: 'callout', label: 'Destaque', glyph: 'callout', also: 'callout aviso caixa'},
+  {kind: 'code', label: 'Código', glyph: 'codeMark', hint: '```', also: 'code programa'},
 ];
-export const listed = ['text', 'h1', 'h2', 'h3', 'bullet', 'ordered', 'task', 'toggle', 'quote'].map(kind => kinds.find(item => item.kind === kind));
-const marks = {'#': 'h1', '##': 'h2', '###': 'h3', '-': 'bullet', '*': 'bullet', '+': 'bullet', '1.': 'ordered', '[]': 'task', '[ ]': 'task', '>': 'toggle', '"': 'quote', '“': 'quote'};
+export const listed = ['text', 'h1', 'h2', 'h3', 'h4', 'bullet', 'ordered', 'task', 'toggle', 'quote', 'callout', 'code'].map(kind => kinds.find(item => item.kind === kind));
+const marks = {'#': 'h1', '##': 'h2', '###': 'h3', '####': 'h4', '```': 'code', '-': 'bullet', '*': 'bullet', '+': 'bullet', '1.': 'ordered', '[]': 'task', '[ ]': 'task', '>': 'toggle', '"': 'quote', '“': 'quote'};
 const hueNames = {gray: 'cinza', brown: 'marrom', orange: 'laranja', yellow: 'amarelo', green: 'verde', blue: 'azul', purple: 'roxo', pink: 'rosa', red: 'vermelho'};
 
 /** The items of the two groups of colors. One color at a time: of the words or behind them. */
@@ -55,7 +59,7 @@ export function mountGestures(editor, container, ways) {
     return dom?.nodeType === 1 ? dom : null;
   };
   const isClosed = row => row.node.type.name === 'workspaceToggle' && domOf(row)?.dataset.open === 'false';
-  const isShown = row => Boolean(domOf(row)?.getClientRects().length);
+  const isShown = row => !isFrame(row.node) && Boolean(domOf(row)?.getClientRects().length);
   const picked = () => {
     const {selection} = editor.state;
     return selection instanceof NodeSelection ? rows().find(row => row.pos === selection.from) : null;
@@ -107,7 +111,7 @@ export function mountGestures(editor, container, ways) {
   function remove(row) {
     const all = rows(), index = all.indexOf(row), above = all.slice(0, index).findLast(isShown);
     return commit(lines => changes.remove(lines, index), (tr, lines) => {
-      const to = lines.find(({id}) => id === above?.id) || lines[0];
+      const to = lines.find(({id}) => id === above?.id) || lines.find(({frame}) => !frame);
       if (to) selectRow(tr, to, Infinity);
     });
   }
@@ -156,8 +160,8 @@ export function mountGestures(editor, container, ways) {
   const lifted = lines => lines.map(line => ({...line, level: line.level - lines[0].level, apart: null}));
   const stored = nodes => nodes.map(node => storedDocument(node.toJSON()));
   const hasFile = node => {
-    let found = node.type.name === 'fileAttachment';
-    node.descendants(child => {found ||= child.type.name === 'fileAttachment';});
+    let found = 'attachmentId' in node.attrs;
+    node.descendants(child => {found ||= 'attachmentId' in child.attrs;});
     return found;
   };
 
@@ -208,7 +212,7 @@ export function mountGestures(editor, container, ways) {
       const blank = kindOf(row) === 'text' && !row.node.content.size, end = blank ? index : endOf(all, index);
       const placed = made.map(item => ({...item, level: row.level})), next = all[blank ? index + 1 : end];
       // There is always a line to go on writing after something that is not text.
-      if (!wordsOf(made.at(-1)) && !(next?.level === row.level && kindOf(next) === 'text' && !next.node.content.size)) {
+      if ((!wordsOf(made.at(-1)) || !kindOf(made.at(-1))) && !(next?.level === row.level && kindOf(next) === 'text' && !next.node.content.size)) {
         placed.push({...placed[0], id: null, node: editor.schema.nodes.paragraph.create({blockId: crypto.randomUUID()})});
       }
       return all.toSpliced(end, blank ? 1 : 0, ...placed);
@@ -268,18 +272,35 @@ export function mountGestures(editor, container, ways) {
       const line = type => tableRow.create(null, [0, 1, 2].map(() => type.createAndFill()));
       return [whole.create({blockId: crypto.randomUUID()}, [line(tableHeader), line(tableCell), line(tableCell)])];
     };
-    const {createPage, createPageFrom, insertView, attachFile} = ways;
-    const [quote] = listed.slice(-1), fromBase = createPageFrom && ways.hasBases?.();
+    const split = count => () => {
+      const {workspaceColumns, workspaceColumn, paragraph} = editor.schema.nodes, id = () => ({blockId: crypto.randomUUID()});
+      return [workspaceColumns.create(id(), Array.from({length: count}, () => workspaceColumn.create(id(), paragraph.create(id()))))];
+    };
+    const site = done => ways.menu.open(() => rectOf(find(target) || current()), {
+      label: 'Marcador de site', find: 'Cole o endereço do site…', width: 320, items: [{heading: 'O endereço começa com https://'}], restore: () => view.focus(),
+      onQuery(query) {
+        const url = linkFrom(query, doc);
+        return isSite(url) ? [{label: 'Criar marcador', detail: url, glyph: 'link', run: () => done('workspaceBookmark', {url})}] : [{heading: 'O endereço começa com https://'}];
+      },
+    });
+    const {createPage, createPageFrom, insertView, attachFile, attachImage} = ways;
+    const more = listed.slice(-3), fromBase = createPageFrom && ways.hasBases?.();
     return [
-      {heading: 'Blocos básicos'}, ...listed.slice(0, -1).map(kindItem),
+      {heading: 'Blocos básicos'}, ...listed.slice(0, -3).map(kindItem),
       ...(createPage ? [{label: 'Página', glyph: 'document', also: 'subpagina page', run: ask(done => createPage(pageId => done('workspacePageLink', {pageId})))}] : []),
-      kindItem(quote),
+      kindItem(more[0]), kindItem(more[1]),
       {label: 'Tabela simples', glyph: 'table', also: 'table', run: add(table)},
       {label: 'Divisor', glyph: 'typeRule', hint: '---', also: 'linha', run: add(() => [node('horizontalRule')], {cursor: 1})},
       ...(insertView || fromBase ? [{heading: 'Bases de dados'}] : []),
       ...(insertView ? [{label: 'Visualização vinculada', glyph: 'board', also: 'tabela quadro lista calendario galeria', run: ask(done => insertView((viewId, config) => done('linkedWorkView', {viewId, config})))}] : []),
       ...(fromBase ? [{label: 'Página de uma base', glyph: 'folder', run: ask(done => createPageFrom(pageId => done('workspacePageLink', {pageId})))}] : []),
-      ...(attachFile ? [{heading: 'Mídia'}, {label: 'Arquivo', glyph: 'fileIn', also: 'pdf imagem png jpg anexo', run: ask(done => attachFile(attachmentId => done('fileAttachment', {attachmentId})))}] : []),
+      ...(attachFile ? [{heading: 'Mídia'}] : []),
+      ...(attachImage ? [{label: 'Imagem', glyph: 'image', also: 'foto png jpg', run: ask(done => attachImage(attachmentId => done('workspaceImage', {attachmentId})))}] : []),
+      ...(attachFile ? [{label: 'Arquivo', glyph: 'fileIn', also: 'pdf json anexo', run: ask(done => attachFile(attachmentId => done('fileAttachment', {attachmentId})))}] : []),
+      {label: 'Marcador de site', glyph: 'bookmark', also: 'bookmark endereco link web', run: ask(site)},
+      {heading: 'Mais blocos'}, kindItem(more[2]),
+      {label: 'Sumário', glyph: 'summary', also: 'indice toc titulos', run: add(() => [node('workspaceToc')], {cursor: 1})},
+      ...(find(target)?.level ? [] : [2, 3, 4, 5].map(count => ({label: count + ' colunas', glyph: 'columns', also: 'columns lado', run: add(split(count), {cursor: 2})}))),
     ];
   }
 
@@ -300,6 +321,44 @@ export function mountGestures(editor, container, ways) {
       item('Remover linha', 'close', 'deleteRow'), item('Remover coluna', 'close', 'deleteColumn'), {line: true}];
   }
 
+  /** What only some blocks have in their menu. */
+  function ownItems(row) {
+    const {name} = row.node.type, {attrs} = row.node;
+    const set = values => () => {
+      const now = find(row.id);
+      if (now) view.dispatch(closeHistory(editor.state.tr.setNodeMarkup(now.pos, null, {...now.node.attrs, ...values})));
+      view.focus();
+    };
+    if (name === 'table') return tableItems(row);
+    if (name === 'workspaceCallout') return [{label: 'Ícone', glyph: 'smile', run: () => openEmoji(ways.menu, () => rectOf(find(row.id) || current()), attrs.emoji, emoji => set({emoji})(), () => view.focus())}, {line: true}];
+    if (name === 'workspaceImage') return [
+      {label: 'Ver imagem inteira', glyph: 'image', run: () => showWhole(domOf(row)?.querySelector('img'))},
+      {label: 'Escrever legenda', glyph: 'edit', run: () => write(find(row.id))},
+      {label: 'Largura', glyph: 'columns', sub: () => [[null, 'Da página'], [75, 'Três quartos'], [50, 'Metade'], [25, 'Um quarto']]
+        .map(([width, label]) => ({label, checked: width === (attrs.width ?? null), run: set({width})}))}, {line: true},
+    ];
+    if (name === 'workspaceBookmark') return [
+      {label: 'Abrir site', glyph: 'external', run: () => win.open(attrs.url, '_blank', 'noopener')},
+      {label: 'Mudar o título', glyph: 'edit', run: () => ways.menu.open(() => rectOf(find(row.id) || current()), {
+        label: 'Título do marcador', find: attrs.title || 'Título do marcador', width: 320, items: [{heading: 'Escreva o novo título'}], restore: () => view.focus(),
+        onQuery: query => query.trim() ? [{label: 'Usar “' + query.trim().slice(0, 300) + '”', glyph: 'check', run: set({title: query.trim().slice(0, 300)})}] : [{heading: 'Escreva o novo título'}],
+      })}, {line: true},
+    ];
+    return [];
+  }
+
+  /** Columns by the menu: beside the block above, to the column beside. */
+  function columnItems(row) {
+    const all = rows(), index = all.indexOf(row), step = by => changes.across(all, index, by) && {
+      label: by < 0 ? 'Levar à coluna da esquerda' : 'Levar à coluna da direita', glyph: 'move', run: () => change('across', find(row.id), by),
+    };
+    if (columnOf(all, index) >= 0) return [step(-1), step(1)].filter(Boolean);
+    const above = row.level ? null : all.slice(0, index).findLast(({level, frame}) => !level || frame && level === 1);
+    const target = above?.frame ? all[all.indexOf(above) + 1] : above;
+    return target && changes.beside(all, index, target.id, limits) ? [{label: 'Pôr ao lado do de cima', glyph: 'columns', run: () => change('beside', find(row.id), target.id, limits)}] : [];
+  }
+  const limits = {most: maxColumns, schema: editor.schema};
+
   function openMenu(row, anchor) {
     if (!row || !editor.isEditable) return;
     const id = row.id, act = run => () => {
@@ -307,7 +366,7 @@ export function mountGestures(editor, container, ways) {
       if (now) run(now);
       view.focus();
     };
-    const extra = row.node.type.name === 'table' ? tableItems(row) : [], canSend = Boolean(ways.targets?.().length);
+    const extra = ownItems(row), canSend = Boolean(ways.targets?.().length);
     pick(row);
     ways.menu.open(anchor, {
       label: 'Ações do bloco', find: 'Buscar ações…', foot: ways.edited ? [ways.edited()] : [], restore: () => view.focus(),
@@ -322,6 +381,7 @@ export function mountGestures(editor, container, ways) {
           sub: () => ways.targets().map(page => ({...page, run: act(now => send(now, page))}))}] : []),
         {label: 'Mover para cima', glyph: 'arrowUp', hint: keys('mod', 'shift', '↑'), run: act(now => change('up', now))},
         {label: 'Mover para baixo', glyph: 'arrowDown', hint: keys('mod', 'shift', '↓'), run: act(now => change('down', now))},
+        ...columnItems(row),
         ...(win.matchMedia?.('(pointer: coarse)').matches ? [{label: 'Desfazer', glyph: 'refresh', run: undo}] : []),
         {label: 'Excluir', glyph: 'trash', hint: mac ? '⌫' : 'Del', danger: true, run: act(remove)},
       ],
@@ -394,6 +454,8 @@ export function mountGestures(editor, container, ways) {
       if (!writing.hideBar()) pick(row);
       return true;
     }
+    // In a code, Tab and Enter are of the code.
+    if (key === 'Tab' && !held && kindOf(row) === 'code') return false;
     if (key === 'Tab' && (held || wordsOf(row))) {
       if (!event.shiftKey) {
         const all = rows(), above = all.slice(0, all.indexOf(row)).findLast(({level}) => level <= row.level);
@@ -405,6 +467,12 @@ export function mountGestures(editor, container, ways) {
     if (held) return pressPicked(event, held);
     if (!selection.empty || !wordsOf(row)) return false;
     const kind = kindOf(row), start = selection.from === startOf(row);
+    if (key === 'Backspace' && start && row.node.type.name === 'workspaceImage') return pick(row) || true;
+    if (key === 'Enter' && row.node.type.name === 'workspaceImage') return create('text', row.id) || true;
+    if (key === 'Backspace' && start && kind === 'text') {
+      const all = rows(), index = all.indexOf(row);
+      if (row.level === 2 && all[index - 1]?.frame) return row.node.content.size ? true : remove(row) || true;
+    }
     if (key === 'Backspace' && start && kind && kind !== 'text') return change('turn', row, 'text');
     if (key === 'Enter' && !event.shiftKey && kind === 'toggle') {
       if (!wordsOf(row).content.size) return change('turn', row, 'text');
@@ -433,6 +501,7 @@ export function mountGestures(editor, container, ways) {
     else if (key === 'Enter') {
       if (wordsOf(row)) write(row);
       else if (row.node.type.name === 'workspacePageLink') domOf(row).click();
+      else if (row.node.type.name === 'workspaceBookmark') win.open(row.node.attrs.url, '_blank', 'noopener');
       else if (row.node.type.name === 'table') editor.commands.setTextSelection(row.pos + 4);
     } else return key.length === 1 || key === 'ArrowLeft' || key === 'ArrowRight';
     return true;
@@ -441,19 +510,46 @@ export function mountGestures(editor, container, ways) {
   function typed(text) {
     if (picked()) return true;
     const {selection} = editor.state, row = current(), words = row && wordsOf(row);
-    if (text !== ' ' || !selection.empty || !words || selection.$from.parent !== words) return false;
-    const before = words.textBetween(0, selection.from - startOf(row), '', '\ufffc'), kind = marks[before];
-    if (!kind || kind === kindOf(row) || editor.isActive('code')) return false;
+    if (!' `'.includes(text) || !text || !selection.empty || !words || selection.$from.parent !== words) return false;
+    // The third ` is enough for a code.
+    const before = words.textBetween(0, selection.from - startOf(row), '', '\ufffc'), kind = marks[text === ' ' ? before : before === '``' ? '```' : ''];
+    if (!kind || !kindOf(row) || kindOf(row) === 'code' || kind === kindOf(row) || editor.isActive('code')) return false;
     return commit(all => {
       const index = all.findIndex(({id}) => id === row.id);
       return changes.turn(all, index, kind);
     }, (tr, all) => {selectRow(tr, all.find(({id}) => id === row.id), 0);}, editor.state.tr.delete(startOf(row), selection.from));
   }
 
+  const imagesIn = data => ways.attachImage ? [...data?.files || []].filter(file => /^image\/(png|jpeg)$/.test(file.type)) : [];
+  function placeImages(images, row) {
+    if (!editor.isEditable || !row) return false;
+    void (async () => {
+      let after = row.id;
+      for (const file of images) {
+        await ways.attachImage(attachmentId => {
+          if (dead || !editor.isEditable) return;
+          const node = editor.schema.nodes.workspaceImage.create({attachmentId, blockId: crypto.randomUUID()});
+          insert(find(after) ? after : rows().at(-1).id, [node], {cursor: 1});
+          after = node.attrs.blockId;
+        }, file);
+      }
+    })();
+    return true;
+  }
+
   const plugin = new Plugin({props: {
     handleKeyDown: (_view, event) => press(event),
     handleTextInput: (_view, _from, _to, text) => typed(text),
-    handlePaste(_view, _event, slice) {
+    handleDrop(_view, event) {
+      const images = imagesIn(event.dataTransfer);
+      if (!images.length) return false;
+      const at = view.posAtCoords({left: event.clientX, top: event.clientY});
+      return placeImages(images, at && rowAt(rows(), at.pos) || current());
+    },
+    handlePaste(_view, event, slice) {
+      const images = imagesIn(event.clipboardData);
+      // A copy from a text editor also brings a picture of the words: the words win.
+      if (images.length && !event.clipboardData.getData('text/plain')) return placeImages(images, current());
       const row = picked();
       if (!row) return false;
       const end = row.pos + row.node.nodeSize;
@@ -474,7 +570,7 @@ export function mountGestures(editor, container, ways) {
   }});
   editor.registerPlugin(plugin, (own, others) => [own, ...others]);
 
-  const tools = {doc, win, view, ways, keys, rows, find, domOf, isClosed, isShown, current, picked, pick, change, send, offers, turnItems, openMenu, colorItems};
+  const tools = {doc, win, view, ways, keys, rows, find, domOf, isClosed, isShown, current, picked, pick, change, limits, send, offers, turnItems, openMenu, colorItems};
   const writing = mountWriting(editor, container, tools);
   const handle = mountHandle(editor, container, tools);
   return {

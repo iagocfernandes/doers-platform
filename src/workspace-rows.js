@@ -9,8 +9,10 @@ const lists = {bulletList: 'listItem', orderedList: 'listItem', taskList: 'taskI
 const deepest = 12;
 
 /** A line that can have others inside. Its first paragraph is what is written on it. */
-export const holds = node => ['listItem', 'taskItem', 'workspaceToggle'].includes(node.type.name)
+export const holds = node => ['listItem', 'taskItem', 'workspaceToggle', 'workspaceCallout'].includes(node.type.name)
   || node.type.name === 'blockquote' && node.firstChild?.type.name === 'paragraph';
+/** Columns are lines too, without words: they are at the first two levels, and nobody picks or moves them, only what they keep. */
+export const isFrame = node => ['workspaceColumns', 'workspaceColumn'].includes(node.type.name);
 export const wordsOf = ({node}) => holds(node) ? node.firstChild : node.isTextblock ? node : null;
 export const startOf = row => row.pos + (holds(row.node) ? 2 : 1);
 
@@ -19,7 +21,7 @@ export function kindOf({node, list}) {
   if (name === 'paragraph') return 'text';
   if (name === 'heading') return 'h' + node.attrs.level;
   if (name === 'listItem') return list.type.name === 'orderedList' ? 'ordered' : 'bullet';
-  return {taskItem: 'task', workspaceToggle: 'toggle'}[name] || (name === 'blockquote' && holds(node) ? 'quote' : '');
+  return {taskItem: 'task', workspaceToggle: 'toggle', workspaceCallout: 'callout', codeBlock: 'code'}[name] || (name === 'blockquote' && holds(node) ? 'quote' : '');
 }
 
 export function readRows(doc) {
@@ -28,6 +30,10 @@ export function readRows(doc) {
     const row = {id: node.attrs.blockId, node, pos, level, list};
     rows.push(row);
     if (holds(node)) visit(node, pos + 1, level + 1, 1);
+    if (isFrame(node)) {
+      row.frame = true;
+      visit(node, pos + 1, level + 1, 0);
+    }
     return row;
   };
   function visit(parent, start, level, from) {
@@ -49,6 +55,22 @@ export function readRows(doc) {
   return rows;
 }
 
+/** A column that lost all it had is gone, and one column alone is only the page. */
+function frameOf(node, inside) {
+  if (node.type.name === 'workspaceColumn') return inside.length ? [node.copy(Fragment.from(inside))] : [];
+  if (inside.length < 2) return inside.flatMap(column => column.content.content);
+  const same = inside.length === node.childCount;
+  return [node.copy(Fragment.from(same ? inside : inside.map(column => column.type.create({...column.attrs, width: null}, column.content))))];
+}
+
+/** The column that a line is directly or further inside of, or -1. */
+export function columnOf(rows, index) {
+  if (index < 0 || rows[index].level < 2) return -1;
+  let top = index;
+  while (top > 0 && rows[top].level) top--;
+  return rows[top].frame ? rows.findLastIndex((row, i) => i < index && row.frame && row.level === 1) : -1;
+}
+
 /** The blocks that these lines make. */
 export function writeRows(rows) {
   let next = 0;
@@ -65,6 +87,12 @@ export function writeRows(rows) {
     };
     while (next < rows.length && rows[next].level >= level) {
       const row = rows[next++], inside = rows[next]?.level > level ? read(level + 1) : [];
+      if (row.frame) {
+        shut();
+        found.push(...frameOf(row.node, inside));
+        last = row;
+        continue;
+      }
       const node = holds(row.node) ? row.node.copy(Fragment.from([row.node.firstChild, ...inside])) : row.node;
       if (!row.list) {
         shut();
@@ -90,9 +118,12 @@ const depthOf = node => {
 
 /** Puts the lines in the document of `tr`. False when the page would become deeper than it can be saved. */
 export function applyRows(tr, rows) {
-  let level = -1, above = null;
+  let level = -1, above = null, within = false;
   const fitted = rows.map(row => {
-    level = Math.min(row.level, above ? level + holds(above.node) : 0);
+    level = Math.min(row.level, above ? level + (holds(above.node) || isFrame(above.node)) : 0);
+    // Between two columns there is no place for a line: it goes out of them.
+    if (within && level === 1 && !row.frame) level = 0;
+    if (!level) within = Boolean(row.frame);
     return above = level === row.level ? row : {...row, level};
   });
   const {schema} = tr.doc.type;
@@ -135,14 +166,27 @@ export function copyOf(node) {
 
 /** The line as another kind of block: same words, same name, same color. */
 export function turned(row, kind) {
-  const words = wordsOf(row), {nodes} = row.node.type.schema;
+  const {schema} = row.node.type, {nodes} = schema, was = kindOf(row);
+  let words = wordsOf(row);
+  // A line break is a letter in a code, and a node everywhere else.
+  if (kind === 'code' && was !== 'code') {
+    const plain = words.textBetween(0, words.content.size, '', node => node.type.name === 'hardBreak' ? '\n' : ' ');
+    words = nodes.codeBlock.create(null, plain ? schema.text(plain) : null);
+  } else if (was === 'code' && kind !== 'code') {
+    const parts = words.textContent.split('\n').flatMap((part, i) => [...(i ? [nodes.hardBreak.create()] : []), ...(part ? [schema.text(part)] : [])]);
+    words = nodes.paragraph.create(null, parts);
+  }
   const {blockId} = row.node.attrs, attrs = {blockId, color: row.node.attrs.color ?? words.attrs.color ?? null};
+  // The gray of a callout is of the callout, not of the words.
+  if (was === 'callout' && attrs.color === 'gray_background') attrs.color = null;
+  if (kind === 'code') return {...row, list: null, node: nodes.codeBlock.create({blockId}, words.content)};
   if (kind === 'text') return {...row, list: null, node: nodes.paragraph.create(attrs, words.content)};
   if (/^h\d$/.test(kind)) return {...row, list: null, node: nodes.heading.create({...attrs, level: Number(kind[1])}, words.content)};
   const [type, list] = {
     bullet: ['listItem', 'bulletList'], ordered: ['listItem', 'orderedList'], task: ['taskItem', 'taskList'],
-    toggle: ['workspaceToggle'], quote: ['blockquote'],
+    toggle: ['workspaceToggle'], quote: ['blockquote'], callout: ['workspaceCallout'],
   }[kind];
+  if (type === 'workspaceCallout') Object.assign(attrs, {emoji: '💡', color: attrs.color || 'gray_background'});
   const inner = nodes.paragraph.create({blockId: holds(row.node) ? words.attrs.blockId : crypto.randomUUID()}, words.content);
   return {...row, apart: null, list: list ? {type: nodes[list], attrs: {blockId: crypto.randomUUID()}} : null, node: nodes[type].create(attrs, inner)};
 }
@@ -159,6 +203,45 @@ export const changes = {
     }));
   },
 
+  /** Puts the line beside another one of the page, in columns made for both, or in a new column after the one of `target`. */
+  beside(rows, index, target, {most, schema}) {
+    const at = rows.findIndex(({id}) => id === target), {workspaceColumns, workspaceColumn} = schema.nodes;
+    const end = endOf(rows, index), taken = rows.slice(index, end);
+    if (at < 0 || at >= index && at < end) return null;
+    const frame = (type, level) => {
+      const node = type.create({blockId: crypto.randomUUID()});
+      return {id: node.attrs.blockId, node, level, list: null, frame: true};
+    };
+    const own = [frame(workspaceColumn, 1), ...taken.map(row => ({...row, level: row.level - taken[0].level + 2, apart: null}))];
+    const column = columnOf(rows, at);
+    if (column < 0) {
+      let top = at;
+      while (rows[top].level) top--;
+      const last = endOf(rows, top);
+      if (rows[top].frame || index > top && index < last) return null;
+      const first = rows.slice(top, last).map(row => ({...row, level: row.level + 2}));
+      const next = rows.toSpliced(top, last - top, frame(workspaceColumns, 0), frame(workspaceColumn, 1), ...first, ...own);
+      return next.filter(row => !taken.includes(row));
+    }
+    let top = column;
+    while (rows[top].level) top--;
+    const last = endOf(rows, column), whole = rows.slice(top, endOf(rows, top));
+    // A column that only has what is leaving is not counted: it goes away.
+    const staying = whole.filter((row, i) => row.frame && row.level === 1 && whole.slice(i + 1, endOf(whole, i)).some(inner => !taken.includes(inner)));
+    if (staying.length >= most) return null;
+    return rows.toSpliced(last, 0, ...own).filter(row => !taken.includes(row));
+  },
+
+  /** To the end of the column beside, at the left (-1) or at the right (1). */
+  across(rows, index, by) {
+    const column = columnOf(rows, index);
+    if (column < 0) return null;
+    let next = column + by;
+    while (rows[next]?.level > 1) next += by;
+    if (rows[next]?.level !== 1 || !rows[next].frame) return null;
+    return changes.move(rows, index, {after: rows[endOf(rows, next) - 1].id, level: 2});
+  },
+
   /** `after` is the line above the new place, or null for the beginning. */
   move(rows, index, {after, level}) {
     const end = endOf(rows, index), taken = rows.slice(index, end), rest = rows.toSpliced(index, end - index);
@@ -173,12 +256,21 @@ export const changes = {
     let above = index - 1;
     while (above >= 0 && rows[above].level > level) above--;
     if (above < 0) return null;
+    if (rows[above].level < level && rows[above].frame) {
+      // The first of a column goes out, to above all of them.
+      const top = rows.findLastIndex((row, i) => i < index && !row.level);
+      return changes.move(rows, index, {after: rows[top - 1]?.id ?? null, level: 0});
+    }
     return changes.move(rows, index, {after: rows[above - 1]?.id ?? null, level: rows[above].level});
   },
 
   down(rows, index) {
     const end = endOf(rows, index), {level} = rows[index];
     if (rows[end]?.level === level) return changes.move(rows, index, {after: rows[endOf(rows, end) - 1].id, level});
+    if (level === 2 && columnOf(rows, index) >= 0) {
+      const top = rows.findLastIndex((row, i) => i < index && !row.level), last = rows[endOf(rows, top) - 1];
+      return changes.move(rows, index, {after: last.id === rows[end - 1].id ? rows[index - 1].id : last.id, level: 0});
+    }
     // The last one inside its parent leaves it, and goes right below it.
     return level ? changes.move(rows, index, {after: rows[index - 1].id, level: level - 1}) : null;
   },
@@ -191,7 +283,7 @@ export const changes = {
 
   outdent(rows, index) {
     const {level, node} = rows[index], end = endOf(rows, index);
-    if (!level) return null;
+    if (!level || level === 2 && columnOf(rows, index) >= 0) return null;
     let stop = end;
     while (rows[stop]?.level >= level) stop++;
     const taken = rows.slice(index, end).map(row => ({...row, level: row.level - 1, apart: null})), after = rows.slice(end, stop);
