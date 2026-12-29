@@ -255,7 +255,7 @@ O produto será vendido, e "indistinguível" é justamente o que pode gerar ques
 | Criar uma página de teste vazia no Notion dele para medir o que falta? | Sim. Uma página, apagada no fim |
 | Consultar advogado sobre a semelhança? | Sim, antes de vender. Não trava a etapa 1 |
 
-O nome da área ("Espaço de trabalho" ou "Trabalho") segue em aberto e não depende deste plano.
+A área vai se chamar **Work** no menu, por decisão do titular em 29/12/2026. A troca do nome é feita em outro trabalho; este documento ainda diz "Espaço de trabalho" porque é o nome atual na tela.
 
 ## O protótipo
 
