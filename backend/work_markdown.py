@@ -5,6 +5,8 @@ What is not a mark stays as written, so nothing the agent wrote disappears; only
 """
 import re
 
+from backend.work_document import safe_link
+
 MAX_LISTS = 4  # Deeper lists would pass the depth a page accepts.
 MAX_CELLS = 20
 FENCE = re.compile(r' *(`{3,}|~{3,}) *[\w+#.-]*$')
@@ -21,8 +23,24 @@ TOKEN = re.compile(r'\\(?P<plain>[\\`*_~\[\]()#|>+.!-])|(?P<ticks>`{2,3})(?P<inn
 MARKS = {'***': ('bold', 'italic'), '**': ('bold',), '*': ('italic',), '_': ('italic',), '~~': ('strike',)}
 
 
+def mark_of(kind):
+    return {'type': kind} if isinstance(kind, str) else {'type': kind[0], 'attrs': {'href': kind[1]}}
+
+
+def without_links(node):
+    """The same blocks with each address written beside its words: a page has room for more text than links."""
+    found = {**node, **({'content': [without_links(child) for child in node['content']]} if 'content' in node else {})}
+    link = next((mark for mark in node.get('marks', ()) if mark['type'] == 'link'), None)
+    if link:
+        href, marks = link['attrs']['href'], [mark for mark in node['marks'] if mark is not link]
+        found['text'] = node['text'] if node['text'] == href else f"{node['text']} ({href})"
+        found.pop('marks')
+        found |= {'marks': marks} if marks else {}
+    return found
+
+
 def inline(value):
-    """Text nodes of one line. A page has no mark for links, so the address stays readable beside its words."""
+    """Text nodes of one line. An address that a page does not accept as a link stays readable beside its words."""
     pieces, marks, position = [], [], 0  # (text, own marks), and (piece, mark, may open, may close)
     while match := TOKEN.search(value, position):
         if match.start() > position:
@@ -33,11 +51,14 @@ def inline(value):
         elif code := match['code'] or match['inner']:
             pieces.append((code, ('code',)))
         elif match['url'] is not None:
-            pieces.append((match['label'] if match['label'] == match['url'] else f"{match['label']} ({match['url']})", ()))
+            if safe_link(match['url']):
+                pieces.append((match['label'], (('link', match['url']),)))
+            else:
+                pieces.append((match['label'] if match['label'] == match['url'] else f"{match['label']} ({match['url']})", ()))
         elif match['address'] is not None:
             address = match['address'].rstrip('*_~.,;:!?)"\'')
             position = match.start() + len(address)
-            pieces.append((address, ()))
+            pieces.append((address, (('link', address),) if safe_link(address) else ()))
         else:
             before, after = value[match.start() - 1:match.start()], value[position:position + 1]
             if match['mark'] in MARKS:
@@ -67,7 +88,7 @@ def inline(value):
                 found[-1][0].append(text)
             else:
                 found.append(([text], kinds))
-    return [{'type': 'text', 'text': ''.join(texts)} | ({'marks': [{'type': kind} for kind in kinds]} if kinds else {}) for texts, kinds in found]
+    return [{'type': 'text', 'text': ''.join(texts)} | ({'marks': [mark_of(kind) for kind in kinds]} if kinds else {}) for texts, kinds in found]
 
 
 def paragraph(lines, kind='paragraph', **attrs):

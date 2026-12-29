@@ -151,7 +151,8 @@ class OfficeWorkspacePages:
         else:
             identifier(page_id)
             expected = body.get('expected_revision')
-            if (set(body) - (CHANGE_FIELDS | {'expected_revision', 'idempotency_key'}) or not CHANGE_FIELDS & set(body)
+            if (set(body) - (CHANGE_FIELDS | {'expected_revision', 'idempotency_key', 'transfer'}) or not CHANGE_FIELDS & set(body)
+                    or 'transfer' in body and body.get('document') is None
                     or type(expected) is not int or expected < 1):
                 raise BrokerError('invalid_change', 400)
 
@@ -166,6 +167,8 @@ class OfficeWorkspacePages:
                 saved_id = replay['page_id']
             else:
                 saved_id = self.save(context, body, page_id)
+                if 'transfer' in body:
+                    self.transfer(context, saved_id, body['transfer'])
                 self.db.execute('INSERT INTO office_workspace_page_requests VALUES(?,?,?)', (key, digest, saved_id))
             result = self.get(context, saved_id)
             self.db.execute('COMMIT')
@@ -173,6 +176,30 @@ class OfficeWorkspacePages:
             self.db.execute('ROLLBACK')
             raise
         return result
+
+    def transfer(self, context, page_id, value):
+        """The other half of blocks that change pages, in the same transaction: the document of this page is already without them
+        (or with them back). `blocks` go to the end of the other page; `block_ids` leave it."""
+        if not isinstance(value, dict) or set(value) not in ({'page_id', 'blocks'}, {'page_id', 'block_ids'}):
+            raise BrokerError('invalid_change', 400)
+        moved = value.get('blocks', value.get('block_ids'))
+        if not isinstance(moved, list) or not 1 <= len(moved) <= 1000 or identifier(value['page_id']) == page_id:
+            raise BrokerError('invalid_change', 400)
+        other = self.owned(context, value['page_id'])
+        document = json.loads(other['document'])
+        content = document['content']
+        if 'blocks' in value:
+            last = content[-1]
+            # The empty line that closes a page stays the last one.
+            blank = last['type'] == 'paragraph' and not last.get('content')
+            content[len(content) - blank:len(content) - blank] = moved
+        else:
+            wanted = {identifier(block_id) for block_id in moved}
+            document['content'] = [block for block in content if block.get('attrs', {}).get('blockId') not in wanted]
+            if len(content) - len(document['content']) != len(wanted):
+                raise BrokerError('work_block_not_found', 409)
+            document['content'] = document['content'] or [{'type': 'paragraph'}]
+        self.save(context, {'document': document, 'expected_revision': other['revision']}, other['id'])
 
     def save(self, context, body, page_id):
         existing = self.owned(context, page_id) if page_id is not None else None

@@ -2,102 +2,160 @@ import {icon} from './ui.js';
 
 const plain = text => String(text || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
-/** The floating menu of the workspace. One at a time, above everything, whole by keyboard, and a sheet from below on a phone.
- *  Items: {label, glyph | mark, detail, danger, checked, run}, {heading}, {line} or {grid: [{label, text | cover, run}], columns}. */
+/** The floating menus of the workspace. One at a time, above everything, whole by keyboard, and a sheet from below on a phone.
+ *  Items: {label, glyph | mark, detail, hint, danger, checked, also, run | sub}, {heading}, {line} or {grid: [{label, text | cover, run}], columns}.
+ *  `sub` gives the items of the next menu, `hint` is the shortcut at the right and `also` has other words that find the item. */
 export function createWorkspaceMenu(host) {
   const doc = host.ownerDocument, win = doc.defaultView;
-  let menu = null;
+  // The first is the menu; the ones after it came out of an item of the one before.
+  let panels = [], hover = 0;
   const el = (tag, className = '', text = '') => {
     const node = doc.createElement(tag);
     node.className = className;
     node.textContent = text;
     return node;
   };
+  const top = () => panels.at(-1);
+
+  /** Closes the menus from this one on. */
+  function drop(from) {
+    win.clearTimeout(hover);
+    for (const panel of panels.splice(from)) {
+      panel.root.remove();
+      panel.source?.setAttribute('aria-expanded', 'false');
+      if (panel.inline) for (const name of ['aria-controls', 'aria-activedescendant']) panel.holder.removeAttribute(name);
+    }
+  }
 
   function close(restoreFocus = true) {
-    if (!menu) return;
-    const {root, opener, returnTo} = menu;
-    const held = root.contains(doc.activeElement) || doc.activeElement === doc.body;
-    menu = null;
+    if (!panels.length) return;
+    const [{opener, returnTo, restore, inline, onClose}] = panels;
+    const held = panels.some(({root}) => root.contains(doc.activeElement)) || doc.activeElement === doc.body;
+    drop(0);
     doc.removeEventListener('pointerdown', outside, true);
     doc.removeEventListener('keydown', escape, true);
-    win.removeEventListener('scroll', place, true);
-    win.removeEventListener('resize', place);
-    root.remove();
+    win.removeEventListener('scroll', follow, true);
+    win.removeEventListener('resize', follow);
     opener?.setAttribute('aria-expanded', 'false');
-    if (restoreFocus && held) (opener?.isConnected ? opener : returnTo?.())?.focus({preventScroll: true});
+    if (restoreFocus && held && !inline) {
+      if (restore) restore();
+      else (opener?.isConnected ? opener : returnTo?.())?.focus({preventScroll: true});
+    }
+    onClose?.();
+  }
+
+  function back() {
+    if (panels.length < 2) return close();
+    const {source} = top();
+    drop(panels.length - 1);
+    (top().input || source).focus({preventScroll: true});
   }
 
   function outside(event) {
-    if (!menu.root.contains(event.target) && !menu.opener?.contains(event.target)) close(false);
+    if (!panels.some(({root}) => root.contains(event.target)) && !panels[0].opener?.contains(event.target)) close(false);
   }
 
   function escape(event) {
     if (event.key !== 'Escape' || event.isComposing) return;
     event.preventDefault();
     event.stopPropagation();
-    close();
+    if (panels[0].inline) panels[0].onEscape?.();
+    back();
   }
 
-  function place(event) {
-    if (!menu || event?.target?.nodeType && menu.root.contains(event.target)) return;
-    const {root, opener, align} = menu;
-    if (opener?.isConnected) menu.rect = opener.getBoundingClientRect();
-    const {rect} = menu, width = root.offsetWidth, gap = 8;
+  function follow(event) {
+    if (event?.target?.nodeType && panels.some(({root}) => root.contains(event.target))) return;
+    if (panels.length > 1) drop(1);
+    place(panels[0]);
+  }
+
+  function place(panel) {
+    const {root, opener, source, align, rectNow} = panel, gap = 8;
+    if (rectNow) panel.rect = rectNow();
+    else if (opener?.isConnected) panel.rect = opener.getBoundingClientRect();
+    const rect = source ? source.getBoundingClientRect() : panel.rect, width = root.offsetWidth;
     root.style.maxHeight = '';
-    const left = align === 'end' ? rect.right - width : rect.left;
-    root.style.left = Math.max(gap, Math.min(left, win.innerWidth - width - gap)) + 'px';
-    const below = win.innerHeight - gap - (rect.bottom + 4), height = root.offsetHeight;
+    const height = root.offsetHeight;
+    if (source) {
+      const right = rect.right - 2;
+      root.style.left = Math.max(gap, right + width > win.innerWidth - gap ? rect.left - width + 2 : right) + 'px';
+      root.style.top = Math.max(gap, Math.min(rect.top - 5, win.innerHeight - height - gap)) + 'px';
+      return;
+    }
+    root.style.left = Math.max(gap, Math.min(align === 'end' ? rect.right - width : rect.left, win.innerWidth - width - gap)) + 'px';
+    const below = win.innerHeight - gap - (rect.bottom + 4);
     if (height <= below || below > 240) {
       root.style.maxHeight = Math.min(height, below) + 'px';
       root.style.top = rect.bottom + 4 + 'px';
     } else root.style.top = Math.max(gap, rect.top - height - 4) + 'px';
   }
 
-  function mark(index, focus = true) {
-    const {acts, input} = menu;
-    menu.index = index;
+  function mark(panel, index, focus = true) {
+    const {acts, holder} = panel;
+    panel.index = index;
     acts.forEach(({node}, i) => {
       node.classList.toggle('is-active', i === index);
-      if (input) node.setAttribute('aria-selected', String(i === index));
+      if (holder) node.setAttribute('aria-selected', String(i === index));
       else node.tabIndex = i === index ? 0 : -1;
     });
     const active = acts[index]?.node;
-    if (input) {
-      if (active) input.setAttribute('aria-activedescendant', active.id);
-      else input.removeAttribute('aria-activedescendant');
-      active?.scrollIntoView?.({block: 'nearest'});
+    if (holder) {
+      if (active) holder.setAttribute('aria-activedescendant', active.id);
+      else holder.removeAttribute('aria-activedescendant');
+      if (focus) active?.scrollIntoView?.({block: 'nearest'});
     } else if (focus) active?.focus({preventScroll: false});
   }
 
-  function run(index) {
-    const act = menu?.acts[index];
+  function run(panel, index, focus = true) {
+    const act = panel.acts[index], depth = panels.indexOf(panel) + 1;
     if (!act) return;
-    close();
-    act.item.run();
+    if (!act.item.sub) {
+      close();
+      act.item.run();
+      return;
+    }
+    if (panels[depth]?.source !== act.node) {
+      drop(depth);
+      act.node.setAttribute('aria-expanded', 'true');
+      show({label: act.item.label, items: act.item.sub(), width: act.item.width || 220, source: act.node});
+    }
+    if (focus) mark(top(), Math.max(0, top().acts.findIndex(({item}) => item.checked)));
   }
 
-  function draw() {
-    const {list, input, items} = menu, query = plain(input?.value);
-    menu.acts = [];
+  function draw(panel) {
+    const {list, holder, items, id} = panel, query = plain(panel.query);
+    panel.acts = [];
     list.replaceChildren();
     const act = (item, node) => {
-      const index = menu.acts.push({item, node}) - 1;
+      const index = panel.acts.push({item, node}) - 1;
       node.type = 'button';
-      node.id = menu.id + '-' + index;
+      node.id = id + '-' + index;
       node.tabIndex = -1;
-      node.setAttribute('role', input ? 'option' : 'menuitem');
-      node.addEventListener('pointermove', () => {if (menu && menu.index !== index) mark(index, false);});
-      node.addEventListener('click', () => run(index));
+      node.setAttribute('role', holder ? 'option' : 'menuitem');
+      // The words stay selected and the cursor stays in the text while the menu is used.
+      node.addEventListener('mousedown', event => event.preventDefault());
+      node.addEventListener('pointermove', event => {
+        if (event.pointerType === 'touch' || !panels.includes(panel) || panel.index === index && panel.pointed) return;
+        panel.pointed = true;
+        mark(panel, index, false);
+        win.clearTimeout(hover);
+        hover = win.setTimeout(() => {
+          if (!panels.includes(panel)) return;
+          if (item.sub) run(panel, index, false);
+          else drop(panels.indexOf(panel) + 1);
+        }, 90);
+      });
+      node.addEventListener('click', () => run(panel, index, false));
       return node;
     };
-    // What starts with the words comes first, then what has them in the name, then in the path.
+    // What starts with the words comes first, then what has them in the name, then in the path. What is one menu ahead is found too.
     const rank = item => [plain(item.label).startsWith(query), plain(item.label).includes(query),
-      plain([item.label, item.detail].join(' ')).includes(query)].indexOf(true);
-    const shown = query ? items.filter(item => rank(item) >= 0).sort((a, b) => rank(a) - rank(b)) : items;
+      plain([item.label, item.detail, item.also].join(' ')).includes(query)].indexOf(true);
+    const pool = !query ? items : items.flatMap(item => !item.label ? [] : [item,
+      ...(item.sub ? item.sub().filter(inner => inner.label && !inner.sub).map(inner => ({...inner, detail: inner.detail || item.label})) : [])]);
+    const shown = query ? pool.filter(item => rank(item) >= 0).sort((a, b) => rank(a) - rank(b)) : items;
     for (const item of shown) {
       if (item.line || item.heading) {
-        if (query) continue;
         const part = el('div', item.line ? 'ws-menu__line' : 'ws-menu__heading', item.heading);
         part.setAttribute('role', item.line ? 'separator' : 'presentation');
         list.append(part);
@@ -117,71 +175,80 @@ export function createWorkspaceMenu(host) {
       } else {
         const node = act(item, el('button', 'ws-menu__item'));
         node.classList.toggle('is-danger', Boolean(item.danger));
-        if (item.mark) node.append(item.mark);
-        else if (item.glyph) node.insertAdjacentHTML('beforeend', icon(item.glyph));
+        if (item.mark) {
+          item.mark.setAttribute('aria-hidden', 'true');
+          node.append(item.mark);
+        } else if (item.glyph) node.insertAdjacentHTML('beforeend', icon(item.glyph));
         node.append(el('span', 'ws-menu__label', item.label));
         if (item.detail) node.append(el('small', '', item.detail));
         if (item.checked) node.insertAdjacentHTML('beforeend', icon('check'));
+        if (item.hint) {
+          const hint = el('kbd', '', item.hint);
+          hint.setAttribute('aria-hidden', 'true');
+          node.append(hint);
+        }
+        if (item.sub) {
+          node.insertAdjacentHTML('beforeend', icon('chevron', 'ws-menu__more'));
+          node.setAttribute('aria-haspopup', 'menu');
+          node.setAttribute('aria-expanded', 'false');
+        }
         list.append(node);
       }
     }
-    if (!menu.acts.length) {
+    if (!panel.acts.length) {
       const none = el('p', 'ws-menu__heading', 'Nenhum resultado');
       none.setAttribute('role', 'presentation');
       list.append(none);
     }
   }
 
-  function keys(event) {
-    if (event.isComposing) return;
-    const {acts, index, input} = menu, count = acts.length;
+  /** True when the key was for the menu. */
+  function press(panel, event) {
+    const {acts, index, holder, input} = panel, count = acts.length;
     const columns = Number(acts[index]?.node.dataset.columns) || 1;
-    const step = {ArrowDown: columns, ArrowUp: -columns, ...(!input && {ArrowRight: 1, ArrowLeft: -1})}[event.key];
-    if (step && count) {
-      event.preventDefault();
+    const step = {ArrowDown: columns, ArrowUp: -columns, ...(!holder && columns > 1 && {ArrowRight: 1, ArrowLeft: -1})}[event.key];
+    const ends = {Home: 0, End: count - 1}[event.key];
+    if (step) {
+      if (!count) return true;
       let next = index + step;
       // Leaving a grid by its last line reaches the first item after it.
       if (columns > 1 && step > 0 && !acts[next]?.node.dataset.columns) next = acts.findIndex(({node}) => !node.dataset.columns);
-      mark(Math.max(0, (next + count) % count));
-    } else if (!input && ['Home', 'End'].includes(event.key)) {
-      event.preventDefault();
-      mark(event.key === 'Home' ? 0 : count - 1);
-    } else if (event.key === 'Enter' && input) {
-      event.preventDefault();
-      run(index);
-    } else if (event.key === 'Tab') {
-      event.preventDefault();
-      close();
-    }
-    event.stopPropagation();
+      mark(panel, Math.max(0, (next + count) % count));
+    } else if (!input && ends !== undefined) mark(panel, ends);
+    else if (event.key === 'ArrowRight' && acts[index]?.item.sub && (!input || input.selectionStart === input.value.length)) run(panel, index);
+    else if (event.key === 'ArrowLeft' && panels.length > 1) back();
+    else if (event.key === 'Enter' && holder) run(panel, index);
+    else if (event.key === 'Tab') {
+      if (panel.inline) run(panel, index);
+      else close();
+    } else return false;
+    return true;
   }
 
-  /** `anchor` is the control that opened it, or a rectangle. Asking again from the same control closes it. */
-  function open(anchor, {label, items, find = '', foot = [], width = 265, align = 'start', returnTo = null}) {
-    const opener = anchor?.nodeType === 1 ? anchor : null, same = opener && menu?.opener === opener;
-    close(same);
-    if (same) return;
+  function show({label, items, find = '', foot = [], width = 265, source = null, inline = false, ...rest}) {
     const root = el('div', 'ws-menu'), id = 'ws-menu-' + crypto.randomUUID();
     root.setAttribute('popover', 'manual');
-    root.setAttribute('role', find ? 'dialog' : 'menu');
+    root.setAttribute('role', find ? 'dialog' : inline ? 'presentation' : 'menu');
     root.setAttribute('aria-label', label);
     root.style.width = width + 'px';
     const list = el('div', 'ws-menu__list');
     list.id = id;
-    let input = null;
+    const panel = {root, list, items, id, source, inline, acts: [], index: 0, query: '', input: null, holder: inline || null, ...rest};
     if (find) {
-      input = el('input');
+      const input = panel.input = panel.holder = el('input');
       input.type = 'text';
       input.placeholder = find;
       input.setAttribute('role', 'combobox');
       input.setAttribute('aria-label', find);
-      input.setAttribute('aria-controls', id);
       input.setAttribute('aria-expanded', 'true');
       input.setAttribute('aria-autocomplete', 'list');
-      input.addEventListener('input', () => {draw(); mark(0); place();});
+      input.addEventListener('input', () => filter(panel, input.value));
+      root.append(input);
+    }
+    if (panel.holder) {
+      panel.holder.setAttribute('aria-controls', id);
       list.setAttribute('role', 'listbox');
       list.setAttribute('aria-label', label);
-      root.append(input);
     }
     root.append(list);
     if (foot.length) {
@@ -189,22 +256,53 @@ export function createWorkspaceMenu(host) {
       last.append(...foot.map(text => el('span', '', text)));
       root.append(last);
     }
-    menu = {root, list, input, items, id, opener, returnTo, align, acts: [], index: 0, rect: opener ? null : anchor};
+    root.addEventListener('keydown', event => {
+      if (event.isComposing) return;
+      if (press(panel, event)) event.preventDefault();
+      event.stopPropagation();
+    });
+    panels.push(panel);
     host.append(root);
     root.showPopover?.();
-    opener?.setAttribute('aria-expanded', 'true');
-    root.addEventListener('keydown', keys);
-    draw();
-    place();
-    mark(0, false);
-    if (!input) menu.acts[0]?.node.focus({preventScroll: true});
-    // On a touch screen the keyboard only comes up when the person asks for it.
-    else if (!win.matchMedia?.('(pointer: coarse)').matches) input.focus({preventScroll: true});
-    doc.addEventListener('pointerdown', outside, true);
-    doc.addEventListener('keydown', escape, true);
-    win.addEventListener('scroll', place, true);
-    win.addEventListener('resize', place);
+    draw(panel);
+    place(panel);
+    mark(panel, 0, false);
+    return panel;
   }
 
-  return {open, close, get isOpen() {return Boolean(menu);}};
+  function filter(panel, query) {
+    if (panels.length > 1) drop(1);
+    panel.query = query;
+    if (panel.onQuery) panel.items = panel.onQuery(query);
+    draw(panel);
+    mark(panel, 0);
+    place(panel);
+  }
+
+  /** `anchor` is the control that opened it, a rectangle, or a function that gives one, for what can move. Asking again from the same control closes it.
+   *  With `inline`, the text that has the cursor: it keeps the focus and sends the keys (`key`) and the words (`filter`). */
+  function open(anchor, options) {
+    const opener = anchor?.nodeType === 1 ? anchor : null, same = opener && panels[0]?.opener === opener;
+    close(same);
+    if (same) return;
+    const rectNow = typeof anchor === 'function' ? anchor : null;
+    const panel = show({align: 'start', ...options, opener, rectNow, rect: opener || rectNow ? null : anchor});
+    opener?.setAttribute('aria-expanded', 'true');
+    const {input, inline} = panel;
+    if (!input && !inline) panel.acts[0]?.node.focus({preventScroll: true});
+    // On a touch screen the keyboard only comes up when the person asks for it.
+    else if (input && !win.matchMedia?.('(pointer: coarse)').matches) input.focus({preventScroll: true});
+    doc.addEventListener('pointerdown', outside, true);
+    doc.addEventListener('keydown', escape, true);
+    win.addEventListener('scroll', follow, true);
+    win.addEventListener('resize', follow);
+  }
+
+  return {
+    open, close,
+    key: event => panels[0]?.inline ? press(top(), event) : false,
+    filter: query => panels[0] && filter(panels[0], query),
+    get isOpen() {return panels.length > 0;},
+    get count() {return panels[0]?.acts.length || 0;},
+  };
 }

@@ -18,7 +18,7 @@ from backend.office_workspace_access import VISIBLE
 from backend.office_workspace_databases import VISIBLE_ITEMS
 from backend.operations import BrokerError
 from backend.work_document import document, plain_text
-from backend.work_markdown import from_markdown
+from backend.work_markdown import from_markdown, without_links
 
 OPERATION = 'workspace_tool'
 KINDS = {'pagina': 'page', 'base': 'database', 'tarefa': 'task'}
@@ -82,10 +82,12 @@ def words(value, name, limit, required=True):
 
 def body_of(value, name='texto'):
     found = from_markdown(words(value, name, 32000, required=False))
-    try:
-        return document(found)
-    except BrokerError:
-        raise Refused(f'O "{name}" é grande demais para uma página. Divida em páginas menores, umas dentro da outra.') from None
+    for blocks in (lambda: found, lambda: without_links(found)):
+        try:
+            return document(blocks())
+        except BrokerError:
+            continue
+    raise Refused(f'O "{name}" é grande demais para uma página. Divida em páginas menores, umas dentro da outra.')
 
 
 def card(kind, item_id, title):

@@ -146,33 +146,6 @@
   }
 }
 
-.task-page-editor.is-block-first .task-block-gutter {
-  top: 8px;
-}
-.task-page-editor.is-block-first.is-empty .task-block-gutter {
-  top: 8px !important;
-  opacity: 1;
-}
-.task-page-editor.is-block-first.is-empty .task-block-gutter button:last-child {
-  display: none;
-}
-.task-page-editor.is-block-first .task-block-gutter button {
-  color: var(--wk-muted, #787774);
-}
-.task-page-editor.is-block-first .task-block-gutter button:focus-visible {
-  outline: 2px solid var(--wk-focus, #2383e2);
-  outline-offset: 2px;
-}
-@media (pointer: coarse) {
-  .task-page-editor.is-block-first .task-block-gutter {
-    left: -31px;
-  }
-  .task-page-editor.is-block-first .task-block-gutter button {
-    width: 28px !important;
-    height: 28px !important;
-  }
-}
-
 .workspace-page-link:has(.workspace-page-icon:not([hidden]))::before {display: none}
 .workspace-page-link .workspace-page-icon {
   width: 15px;

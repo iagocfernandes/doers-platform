@@ -53,6 +53,23 @@ const paths = {
  smile:'<circle cx="12" cy="12" r="9"/><path d="M8.5 14a4 4 0 0 0 7 0M9 9.5h.01M15 9.5h.01"/>',
  image:'<rect x="4" y="5" width="16" height="14" rx="2"/><path d="m4 16 5-5 4 4 3-3 4 4"/>',
  move:'<path d="M4 12h14m-5-5 5 5-5 5"/>',
+ typeText:'<path d="M5 6V4.5h14V6M12 4.5v15M9.5 19.5h5"/>',
+ typeH1:'<path d="M4 6v12M12 6v12M4 12h8M16.5 10l3-2v10"/>',
+ typeH2:'<path d="M3 6v12M11 6v12M3 12h8M15 10.2a2.6 2.6 0 0 1 5.2.2c0 2.6-5.2 4.2-5.2 7.6h5.6"/>',
+ typeH3:'<path d="M3 6v12M11 6v12M3 12h8M15.2 9a2.5 2.5 0 1 1 2.3 4 2.6 2.6 0 1 1-2.7 3.6"/>',
+ typeTask:'<rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 12 3 3 5-6"/>',
+ typeBullet:'<path d="M10 7h11M10 17h11"/><circle cx="4.5" cy="7" r="1.6" fill="currentColor"/><circle cx="4.5" cy="17" r="1.6" fill="currentColor"/>',
+ typeOrdered:'<path d="M11 7h10M11 17h10M3.5 5.5 5 4.5v5M3.3 15.6a1.5 1.5 0 0 1 3 .1c0 1.4-3 2.2-3 3.8h3.2"/>',
+ typeToggle:'<path d="m4 5 4 3-4 3ZM12 8h9M12 16h9"/>',
+ typeQuote:'<path d="M5 5v14M10 8h10M10 12h10M10 16h6"/>',
+ typeRule:'<path d="M3 12h18M8 6h8M8 18h8"/>',
+ fileIn:'<path d="m20 11-8.2 8.2a5 5 0 0 1-7-7L13 4a3.4 3.4 0 0 1 4.8 4.8L9.600 17a1.700 1.700 0 0 1-2.400-2.400L14.500 7.300"/>',
+ turnInto:'<path d="M4 9h13l-3.500-3.500M20 15H7l3.500 3.500"/>',
+ paint:'<path d="M12 3s6 6.400 6 11a6 6 0 0 1-12 0c0-4.600 6-11 6-11Z"/>',
+ clearFormat:'<path d="M6 5h12M12 5l-2.500 14M4 20 20 4"/>',
+ codeMark:'<path d="m8 7-5 5 5 5m8-10 5 5-5 5"/>',
+ arrowUp:'<path d="M12 19V5m-6 6 6-6 6 6"/>',
+ arrowDown:'<path d="M12 5v14m-6-6 6 6 6-6"/>',
  volume:'<path d="M3 9h4l5-4v14l-5-4H3V9Zm13-2a7 7 0 0 1 0 10m3-13a11 11 0 0 1 0 16"/>'
 };
 export const icon = (name, cls='') => `<svg class="icon ${cls}" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name]||paths.document}</svg>`;

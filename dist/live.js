@@ -74,7 +74,8 @@ const fmt=value=>{if(!value)return 'Não informado';const d=new Date(value);retu
 const organizationTab=()=>location.hash==='#organization/integrations'?'integrations':location.hash==='#organization/people'?'people':'general';
 // Operação Gustavo uses ClickUp for its work view.
 const usesExternalWorkspace=()=>isSaas()&&organizations.some(org=>org.id===organizationId&&org.slug==="operacao-gustavo");
-const workspaceLocation=()=>/^#work\/pages(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?$/.exec(location.hash);
+// '#work/pages/<page>/<block>' opens the page at one of its blocks.
+const workspaceLocation=()=>/^#work\/pages(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?)?$/.exec(location.hash);
 // A task or a database has an address of its own, so that a link in a conversation opens it.
 const workItemLocation=()=>/^#work\/(tasks|databases)\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.exec(location.hash);
 // '#conversations' is the list; '#conversations/<id>' and '#conversations/new' open one.
@@ -1548,7 +1549,8 @@ async function renderWorkArea(){
   if(item?.[1]==='databases'){if(workDatabase!==item[2]){workDatabase=item[2];workView.showWorkspace(true,null,{databaseId:item[2]});}return;}
   workDatabase='';
   if(item){history.replaceState(null,'','#work');workView.showWorkspace(false,null);void workView.openItem(item[2]);return;}
-  workView.showWorkspace(Boolean(workspace),workspace?.[1]||null);
+  if(workspace?.[2])history.replaceState(null,'','#work/pages/'+workspace[1]);
+  workView.showWorkspace(Boolean(workspace),workspace?.[1]||null,{blockId:workspace?.[2]||null});
  };
  if(workKey===key&&workView){if(workTransfer){content.replaceChildren(workTransfer);workTransfer=null;workView.setEmbedded(false);workView.setVisible(true);(content.querySelector('.wk-dialog [name=title],.wk-dialog [data-action=close]')||content.querySelector('.wk-toolbar [data-action=new]'))?.focus({preventScroll:true});}syncLocation();return;}
  if(workKey===key)return;

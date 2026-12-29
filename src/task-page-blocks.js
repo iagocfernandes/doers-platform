@@ -523,7 +523,7 @@ export function linkedWorkViewNode(host, getSource) {
 }
 
 // A small block UI over the same document model used by the agents.
-export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=null,openWorkspacePage=null,openLinkedView=null,openFormatting=null,blockFirst=false}={}) {
+export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=null}={}) {
   const doc=container.ownerDocument,gutter=doc.createElement('div'),plus=doc.createElement('button'),handle=doc.createElement('button'),menu=doc.createElement('div');
   gutter.className='task-block-gutter';plus.type=handle.type='button';plus.textContent='+';plus.setAttribute('aria-label','Adicionar bloco');handle.textContent='⠿';handle.setAttribute('aria-label','Ações do bloco');handle.style.touchAction='none';gutter.append(plus,handle);menu.className='task-block-menu';menu.hidden=true;menu.setAttribute('role','listbox');menu.setAttribute('aria-label','Tipos de bloco');container.append(gutter,menu);
   menu.id = 'task-block-menu-' + uuid();
@@ -533,7 +533,7 @@ export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=nu
     button.setAttribute('aria-expanded', 'false');
   }
   let activeId=null,mode='',slash=null,options=[],index=0,dead=false,suppressed='',pointer=null,dragged=false;
-  let menuAnchor, opener, insertionBlock;
+  let opener;
   const plain=text=>String(text||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
   const nodes=()=>{const rows=[];editor.state.doc.forEach((node,pos)=>rows.push({node,pos,id:node.attrs.blockId}));return rows;};
   const selected=()=>nodes().find(n=>n.id===activeId);
@@ -546,14 +546,12 @@ export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=nu
     menu.hidden = true;
     opener?.setAttribute('aria-expanded', 'false');
     opener = null;
-    insertionBlock = null;
     mode = '';
     slash = null;
     editor.view.dom.removeAttribute('aria-activedescendant');
     editor.view.dom.removeAttribute('aria-controls');
   };
   function place(anchor) {
-    menuAnchor = anchor;
     const bounds = container.getBoundingClientRect();
     menu.style.top = Math.max(0, anchor.bottom - bounds.top + 3) + 'px';
     menu.style.left = Math.max(0, Math.min(anchor.left - bounds.left, Math.max(0, bounds.width - 280))) + 'px';
@@ -597,10 +595,7 @@ export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=nu
     insertOption('Divisor',chain=>chain.setHorizontalRule().run()),
     insertOption('Tabela simples',chain=>chain.insertTable({rows:3,cols:3,withHeaderRow:true}).run()),
     ...(attachPDF?[{label:'PDF · anexar arquivo',apply:()=>attachPDF()}]:[]),
-    ...(openWorkspacePage ? [{label: 'Página', deferred: openWorkspacePage}] : []),
-    openLinkedView ? {label: 'Visualização vinculada', deferred: openLinkedView}
-      : {label:getViews()?.insertLabel||'Visualização vinculada de tarefas',submenu:true,apply:()=>viewOptions()},
-    ...(openFormatting ? [{label: 'Formatação', formatting: true}] : []),
+    {label:getViews()?.insertLabel||'Visualização vinculada de tarefas',submenu:true,apply:()=>viewOptions()},
   ];
   function viewOptions(){const source=getViews(),views=source?.list?.()||[];mode='views';options=views.map(view=>({label:view.label||view.name||'Visualização',apply:chain=>chain.insertContent([{type:'linkedWorkView',attrs:{blockId:uuid(),viewId:view.id}},{type:'paragraph'}]).run()}));if(!options.length)options=[{label:'Crie uma visualização no Espaço de trabalho primeiro',disabled:true}];index=0;menu.hidden=false;draw();}
   function openInsert(anchor,query=''){mode='insert';options=basics().filter(o=>plain(o.label).includes(plain(query)));index=0;menu.hidden=false;place(anchor);draw();}
@@ -611,22 +606,8 @@ export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=nu
     else editor.commands.insertContentAt(insertionPoint(target), {type: 'paragraph'});
   }
   function choose(i){const option=options[i];if(!option||option.disabled)return;const range=slash;
-    const target = insertionBlock && nodes().find(block => block.id === insertionBlock);
-    if (option.formatting) {
-      if (range) editor.commands.deleteRange(range);
-      close();
-      openFormatting(menuAnchor);
-      return;
-    }
-    if (option.deferred) {
-      if (range) suppressed = range.from + ':' + editor.state.doc.textBetween(range.from, range.to);
-      close();
-      option.deferred(range || (target ? {at: insertionPoint(target)} : null));
-      return;
-    }
     const isViews=mode==='views';if(range)editor.chain().focus().deleteRange({from:range.from,to:range.to}).run();slash=null;
     if(option.submenu){option.apply();return;}
-    if (target) prepareParagraph(target);
     close();const chain=editor.chain().focus();option.apply(chain);if(isViews)editor.commands.focus();
   }
   function changeBlock(action){const all=nodes(),target=all.find(n=>n.id===activeId),i=all.indexOf(target);if(!target)return;const tr=editor.state.tr;
@@ -637,13 +618,7 @@ export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=nu
   }
   function blockMenu(){const all=nodes(),i=all.findIndex(n=>n.id===activeId);mode='actions';options=[{label:'Mover para cima',disabled:i<=0,apply:()=>changeBlock('up')},{label:'Mover para baixo',disabled:i<0||i===all.length-1,apply:()=>changeBlock('down')},{label:'Duplicar bloco',apply:()=>changeBlock('duplicate')},{label:'Excluir bloco',apply:()=>changeBlock('delete')}];index=0;menu.hidden=false;place(handle.getBoundingClientRect());draw();}
   function locate(target){let el=target?.nodeType===1?target:target?.parentElement;while(el&&el.parentElement!==editor.view.dom)el=el.parentElement;return el?.parentElement===editor.view.dom?el:null;}
-  /** How far the first line is from the top of its block, so that the handle stays beside it whatever the spacing is. */
-  function firstLine(el,r){
-    const text=el.matches('ul,ol,blockquote')?el.querySelector('p')||el:el,style=doc.defaultView.getComputedStyle(text);
-    const inside=parseFloat(style.paddingTop)||0,line=parseFloat(style.lineHeight);
-    return inside?text.getBoundingClientRect().top-r.top+inside+(line?(line-gutter.offsetHeight)/2:0):0;
-  }
-  function showFor(el){const id=el?.getAttribute('data-block-id');if(!id)return;activeId=id;const bounds=container.getBoundingClientRect(),r=el.getBoundingClientRect();gutter.style.top=Math.max(0,r.top-bounds.top+firstLine(el,r))+'px';gutter.hidden=!editor.isEditable;}
+  function showFor(el){const id=el?.getAttribute('data-block-id');if(!id)return;activeId=id;const bounds=container.getBoundingClientRect(),r=el.getBoundingClientRect();gutter.style.top=Math.max(0,r.top-bounds.top)+'px';gutter.hidden=!editor.isEditable;}
   const hover=e=>{if(pointer)return;const el=locate(e.target);if(el)showFor(el);};
   function trackSlash(){if(dead||!editor.isEditable)return;const {$from,empty}=editor.state.selection,parent=$from.parent,match=empty&&parent.type.name==='paragraph'&&parent.textContent.match(/^\/([^\n/]*)$/);const key=match?$from.start()+':'+parent.textContent:'';
     if(match&&key!==suppressed){slash={from:$from.start(),to:$from.end()};openInsert(editor.view.coordsAtPos($from.pos),match[1]);}
@@ -697,8 +672,7 @@ export function mountBlockTools(editor,container,{getViews=()=>null,attachPDF=nu
     if (!editor.isEditable) return;
     const target = event.detail === 0 ? caretBlock() || selected() : selected() || caretBlock();
     close();
-    if (target && !blockFirst) prepareParagraph(target);
-    if (target && blockFirst) insertionBlock = target.id;
+    if (target) prepareParagraph(target);
     editor.view.focus();
     openInsert(plus.getBoundingClientRect());
     setOpener(plus);

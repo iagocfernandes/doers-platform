@@ -89,7 +89,8 @@ export function mountWorkspacePages(host, {
   let coverSlot, iconSlot, controlSlot, article;
   // The sidebar has three ways of being: the one the person left, a drawer on a phone, and out of the way of a full-page database.
   let sidebarClosed = false, drawerOpen = false, fullPageOpen = false, narrow = null, clock = 0, toastTimer = 0;
-  let creating = false, blankInside = false, titleToSelect = null;
+  let creating = false, titleToSelect = null, blockToShow = null;
+  const sending = new WeakSet();
   const blankKeys = new Map(), closedSections = new Set(), edited = new Map();
   let titleField, descriptionLine, editorSlot, statusLine, recovery, legacyLinks;
 
@@ -259,16 +260,22 @@ export function mountWorkspacePages(host, {
     mark.innerHTML = icon('document');
     return mark;
   }
-  function say(text) {
-    toast.textContent = text;
+  /** A short notice. With an action (`{label, run}`), it stays longer and has a button. */
+  function say(text, action = null) {
+    const hide = () => toast.classList.remove('is-visible');
+    toast.replaceChildren(el('span', '', text), ...(action ? [button(action.label, () => {
+      hide();
+      action.run();
+    })] : []));
+    toast.classList.toggle('has-action', Boolean(action));
     toast.classList.add('is-visible');
     win.clearTimeout(toastTimer);
-    toastTimer = win.setTimeout(() => toast.classList.remove('is-visible'), 2600);
+    toastTimer = win.setTimeout(hide, action ? 8000 : 2600);
   }
-  const addressOf = id => new URL('#work/pages/' + encodeURIComponent(id), doc.location.href).href;
-  async function copyAddress(id) {
+  const addressOf = (id, block) => new URL('#work/pages/' + [id, block].filter(Boolean).map(encodeURIComponent).join('/'), doc.location.href).href;
+  async function copyAddress(id, block = null) {
     try {
-      await win.navigator.clipboard.writeText(addressOf(id));
+      await win.navigator.clipboard.writeText(addressOf(id, block));
       say('Link copiado');
       return true;
     } catch {
@@ -410,8 +417,7 @@ export function mountWorkspacePages(host, {
   /** Inside the page that is open, the new one also enters the text, as when it is made with "/". */
   function createInside(id) {
     if (current?.form.id !== id || !editor?.openWorkspacePagePickerAtEnd) return void createBlank(id);
-    blankInside = true;
-    try {editor.openWorkspacePagePickerAtEnd();} finally {blankInside = false;}
+    editor.openWorkspacePagePickerAtEnd();
   }
 
   function renamePage(id) {
@@ -865,12 +871,92 @@ export function mountWorkspacePages(host, {
         pageListeners.add(listener);
         return () => pageListeners.delete(listener);
       },
-      open: id => {
-        if (visible && current === entry && uuid.test(id)) navigate(id, {announce: true, focus: true});
+      open: (id, block = null) => {
+        if (visible && current === entry && uuid.test(id)) navigate(id, {announce: true, focus: true, block});
       },
-      create: !canEdit(entry.form) || ancestors(entry.form.id).length > maxParentDepth ? undefined
-        : insert => blankInside ? void createBlank(entry.form.id, {insert}) : openCreatePage(entry.form.id, insert),
+      create: canHold(entry) ? insert => void createBlank(entry.form.id, {insert}) : undefined,
     };
+  }
+  const canHold = entry => canEdit(entry.form) && ancestors(entry.form.id).length <= maxParentDepth;
+
+  /** What the blocks of the page that is open need from the pages around it. */
+  function blockWays(entry) {
+    const {id, database_id: databaseId} = entry.form;
+    return {
+      menu: menus, say, edited: () => editedText(edited.get(id)), copyBlock: block => void copyAddress(id, block),
+      // Every page can have a link to it; blocks only go to a page this person can edit, and not out of a record.
+      targets: (forLink = false) => forLink || !databaseId ? ordered(records.values())
+        .filter(page => forLink || page.id !== id && canEdit(page))
+        .map(page => ({id: page.id, label: page.title, detail: placeOf(page), mark: pageMark(page)})) : [],
+      hasBases: () => databaseViews.length > 0,
+      createPageFrom: canHold(entry) ? insert => openCreatePage(id, insert) : null,
+      makePage: canHold(entry) ? (title, blocks) => makePage(entry, title, blocks) : null,
+      transfer: (transfer, documentNow) => transferBlocks(entry, transfer, documentNow),
+    };
+  }
+
+  async function makePage(entry, title, blocks) {
+    const body = {title: title || blankTitle, parent_id: entry.form.id, ...(blocks.length && {document: {type: 'doc', content: blocks}}),
+      idempotency_key: crypto.randomUUID()};
+    try {
+      const page = (await persistently(() => request(resource, {method: 'POST', body})))?.item;
+      if (!confirmedPage(page)) throw Error('A resposta não confirmou a criação.');
+      if (destroyed) return null;
+      mergeRecord(page);
+      expanded.add(entry.form.id);
+      refreshNavigation();
+      onChanged();
+      return page.id;
+    } catch (error) {
+      if (!destroyed) say(message(error, 'Não deu para criar a página. O bloco continua aqui.'));
+      return null;
+    }
+  }
+
+  /** The same request again when there was no answer. Its key makes the server do it only once. */
+  async function persistently(send) {
+    for (let turn = 1; ; turn++) {
+      try {
+        return await send();
+      } catch (error) {
+        if (destroyed || turn === 3 || error?.status && error.status < 500) throw error;
+        await new Promise(resolve => win.setTimeout(resolve, 600 * turn));
+      }
+    }
+  }
+
+  /** Blocks go to another page, or come back, in one change of the server: either both pages have it or none does.
+   *  True only when it is confirmed, and then the text here can follow. */
+  async function transferBlocks(entry, transfer, documentNow) {
+    if (destroyed || sending.has(entry) || !canEdit(entry.form)) return false;
+    const {id} = entry.form, other = autosave.get(transfer.page_id);
+    // What was typed goes first, here and there: the change is made over what is already kept.
+    for (const page of [entry, other]) {
+      for (let turn = 0; page && autosave.hasPending(page) && turn < 5; turn++) await save(page);
+      if (page && autosave.hasPending(page)) {
+        say('Espere a página terminar de salvar e tente de novo.');
+        return false;
+      }
+    }
+    if (destroyed || current !== entry) return false;
+    sending.add(entry);
+    try {
+      const document = documentNow();
+      if (!document) return false;
+      const body = {document, transfer, expected_revision: entry.form.revision, idempotency_key: crypto.randomUUID()};
+      const saved = (await persistently(() => request(pagePath(id), {method: 'PATCH', body})))?.item;
+      if (!confirmedPage(saved, id)) throw Error('A resposta não confirmou a mudança.');
+      if (destroyed) return false;
+      Object.assign(entry.form, {revision: saved.revision, _base: savedFields(saved), ...(current !== entry && {document})});
+      acceptSaved(saved);
+      return true;
+    } catch (error) {
+      if (!destroyed) say(error?.status === 409 ? 'Uma das páginas mudou. Confira e tente de novo.' : error?.status === 400 ? 'Este bloco não pode ir para essa página.'
+        : message(error, 'Não deu para mover o bloco. Ele continua onde estava.'));
+      return false;
+    } finally {
+      sending.delete(entry);
+    }
   }
 
   function mountEditor(entry, target) {
@@ -885,11 +971,13 @@ export function mountWorkspacePages(host, {
       editor = mountTaskEditor(target, {
         document: entry.form.document, readOnly: pageReadOnly, files: editorFiles,
         fileAttachments: Boolean(editorFiles), workspaceAttachments: true,
-        blockFirst: true, linkedViews: linkedSource(entry),
+        gestures: blockWays(entry), linkedViews: linkedSource(entry),
         workspacePages: pageLinks(entry),
         onChange: document => change(entry, {document}),
       });
       renderSubpages();
+      showBlock();
+      if (doc.activeElement?.dataset.next === 'text') target.querySelector('[role=textbox]')?.focus();
     }).catch(() => {
       if (destroyed || current !== entry || editorSlot !== target) return;
       const error = el('p', 'workspace-pages__message', 'Não foi possível abrir o editor.');
@@ -1040,6 +1128,11 @@ export function mountWorkspacePages(host, {
     return share;
   }
 
+  function showBlock() {
+    if (blockToShow && editor && !editor.showBlock(blockToShow)) say('Este bloco não está mais na página.');
+    blockToShow = null;
+  }
+
   function renderDocument(entry, focus) {
     shutdownEditor();
     menus.close(false);
@@ -1080,7 +1173,9 @@ export function mountWorkspacePages(host, {
         if (e.key !== 'Enter' || e.isComposing) return;
         e.preventDefault();
         const surface = editorSlot?.querySelector('[role=textbox]');
+        // The text may still be loading: it takes the cursor as soon as it is there.
         if (surface) surface.focus();
+        else titleField.dataset.next = 'text';
       });
       heading.append(titleField);
     }
@@ -1197,11 +1292,17 @@ export function mountWorkspacePages(host, {
     void loadPage(selected, false);
   }
 
-  function navigate(id, {announce = false, focus = false} = {}) {
+  function navigate(id, {announce = false, focus = false, block = null} = {}) {
     id = id || null;
     if (destroyed) return;
     closeDatabases();
-    if (selected === id) return;
+    if (selected !== id || block) blockToShow = block;
+    if (selected === id) {
+      if (editor) showBlock();
+      return;
+    }
+    // What a notice offers to undo is of the page being left.
+    if (toast.classList.contains('has-action')) toast.classList.remove('is-visible');
     lost = false;
     fullPageOpen = drawerOpen = false;
     shell?.classList.remove('is-full-database-page');
@@ -1613,7 +1714,7 @@ export function mountWorkspacePages(host, {
       actor: actor || (typeof storageScope === 'string' ? storageScope : ''),
       storage: {getItem: key => win.localStorage.getItem(key), setItem: (key, value) => win.localStorage.setItem(key, value)},
       request: (path, options) => request(resource + path, options), win, values: fields, makeBody: makeSaveBody,
-      persistEntry: entry => !entry.form.restricted, baseFromSaved: savedFields, onRebase: rebase, isDeferred: entry => entry === current && composing,
+      persistEntry: entry => !entry.form.restricted, baseFromSaved: savedFields, onRebase: rebase, isDeferred: entry => entry === current && composing || sending.has(entry),
       onSaved: (_entry, saved) => acceptSaved(saved), onConflict: () => {}, onStatus: describeSave, onAuth, onLost: loseDraft,
     });
 
@@ -1710,8 +1811,8 @@ export function mountWorkspacePages(host, {
       if (!visible && modal && !modal.busy) modal.close();
       if (!visible && current?.state === 'dirty' && !composing) void save(current);
     },
-    openPage(id) {
-      navigate(id);
+    openPage(id, block = null) {
+      navigate(id, {block});
     },
     openDatabase(id) {
       openDatabases(id);

@@ -1,0 +1,500 @@
+import {closeHistory} from '@tiptap/pm/history';
+import {NodeSelection, Plugin, TextSelection} from '@tiptap/pm/state';
+import {hues, storedDocument} from './page-formats.js';
+import {applyRows, changes, endOf, kindOf, readRows, rowAt, selectRow, startOf, turned, wordsOf, writeRows} from './workspace-rows.js';
+import {mountHandle} from './workspace-handle.js';
+import {mountWriting} from './workspace-writing.js';
+
+/** What a line can be, in the order of the shortcuts: ⌘⌥0 is the first. */
+export const kinds = [
+  {kind: 'text', label: 'Texto', glyph: 'typeText', also: 'paragrafo text'},
+  {kind: 'h1', label: 'Título 1', glyph: 'typeH1', hint: '#', also: 'h1 heading'},
+  {kind: 'h2', label: 'Título 2', glyph: 'typeH2', hint: '##', also: 'h2 heading'},
+  {kind: 'h3', label: 'Título 3', glyph: 'typeH3', hint: '###', also: 'h3 heading'},
+  {kind: 'task', label: 'Lista de tarefas', glyph: 'typeTask', hint: '[]', also: 'todo checkbox'},
+  {kind: 'bullet', label: 'Lista com marcadores', glyph: 'typeBullet', hint: '-', also: 'bullet'},
+  {kind: 'ordered', label: 'Lista numerada', glyph: 'typeOrdered', hint: '1.', also: 'numeros'},
+  {kind: 'toggle', label: 'Lista recolhível', glyph: 'typeToggle', hint: '>', also: 'toggle'},
+  {kind: 'quote', label: 'Citação', glyph: 'typeQuote', hint: '"', also: 'quote'},
+];
+export const listed = ['text', 'h1', 'h2', 'h3', 'bullet', 'ordered', 'task', 'toggle', 'quote'].map(kind => kinds.find(item => item.kind === kind));
+const marks = {'#': 'h1', '##': 'h2', '###': 'h3', '-': 'bullet', '*': 'bullet', '+': 'bullet', '1.': 'ordered', '[]': 'task', '[ ]': 'task', '>': 'toggle', '"': 'quote', '“': 'quote'};
+const hueNames = {gray: 'cinza', brown: 'marrom', orange: 'laranja', yellow: 'amarelo', green: 'verde', blue: 'azul', purple: 'roxo', pink: 'rosa', red: 'vermelho'};
+
+/** The items of the two groups of colors. One color at a time: of the words or behind them. */
+export function colorItems(doc, current, run) {
+  const item = (color, label, letter) => {
+    const mark = doc.createElement('b');
+    mark.className = 'ws-swatch';
+    mark.textContent = letter;
+    if (color) mark.dataset.color = color;
+    return {label, mark, checked: (current || null) === color && Boolean(color || letter), run: () => run(color)};
+  };
+  const capital = text => text[0].toUpperCase() + text.slice(1);
+  return [
+    {heading: 'Cor do texto'}, item(null, 'Texto padrão', 'A'), ...hues.map(hue => item(hue, capital(hueNames[hue]), 'A')),
+    {heading: 'Cor do fundo'}, item(null, 'Fundo padrão', ''), ...hues.map(hue => item(hue + '_background', 'Fundo ' + hueNames[hue], '')),
+  ];
+}
+
+/** Everything a person does with the blocks of a workspace page: the handle, the keys, the "/" and the bar over the words.
+ *  `ways` is what only the page around knows: the menus, the notices, the other pages and how to send blocks to them. */
+export function mountGestures(editor, container, ways) {
+  const doc = container.ownerDocument, win = doc.defaultView, {view} = editor;
+  const mac = /Mac|iP/.test(win.navigator.platform);
+  const keys = (...names) => names.map(name => mac ? {mod: '⌘', shift: '⇧', alt: '⌥'}[name] || name : {mod: 'Ctrl', shift: 'Shift', alt: 'Shift'}[name] || name).join(mac ? '' : '+');
+  let known = null, sent = null, dead = false;
+
+  const rows = () => {
+    if (known?.doc !== editor.state.doc) known = {doc: editor.state.doc, rows: readRows(editor.state.doc)};
+    return known.rows;
+  };
+  const find = id => rows().find(row => row.id === id);
+  const domOf = row => {
+    const dom = view.nodeDOM(row.pos);
+    return dom?.nodeType === 1 ? dom : null;
+  };
+  const isClosed = row => row.node.type.name === 'workspaceToggle' && domOf(row)?.dataset.open === 'false';
+  const isShown = row => Boolean(domOf(row)?.getClientRects().length);
+  const picked = () => {
+    const {selection} = editor.state;
+    return selection instanceof NodeSelection ? rows().find(row => row.pos === selection.from) : null;
+  };
+  const current = () => picked() || rowAt(rows(), editor.state.selection.from);
+  const pick = row => {
+    if (row) view.dispatch(selectRow(editor.state.tr, row));
+  };
+  const write = (row, offset = Infinity) => {
+    if (!row) return;
+    view.dispatch(selectRow(editor.state.tr, row, offset).scrollIntoView());
+    view.focus();
+  };
+  const setOpen = (row, open) => {
+    if (row && isClosed(row) === open) domOf(row).querySelector(':scope > button').click();
+  };
+
+  /** One gesture, one undo. `make` gets the lines and gives the new ones; `after` says where the cursor goes. */
+  function commit(make, after, tr = editor.state.tr) {
+    if (!editor.isEditable) return false;
+    const next = make(readRows(tr.doc));
+    if (!next && !tr.docChanged) return false;
+    if (next && !applyRows(tr, next)) {
+      ways.say('A página não aceita um bloco tão para dentro.');
+      return false;
+    }
+    after?.(tr, readRows(tr.doc));
+    if (tr.docChanged) view.dispatch(closeHistory(tr).scrollIntoView());
+    return tr.docChanged;
+  }
+
+  /** A change to one line, that keeps the cursor in its words or the line picked. */
+  function change(name, row, ...rest) {
+    if (!row) return false;
+    const {selection} = editor.state, inside = !picked() && wordsOf(row) && rowAt(rows(), selection.from)?.id === row.id;
+    const from = selection.from - startOf(row), to = selection.to - startOf(row);
+    return commit(all => {
+      const index = all.findIndex(({id}) => id === row.id);
+      return index < 0 ? null : changes[name](all, index, ...rest);
+    }, (tr, all) => {
+      const now = all.find(({id}) => id === row.id);
+      if (!now) return;
+      if (!inside) return selectRow(tr, now);
+      selectRow(tr, now, from);
+      if (to > from && to <= wordsOf(now).content.size) tr.setSelection(TextSelection.create(tr.doc, startOf(now) + from, startOf(now) + to));
+    });
+  }
+
+  function remove(row) {
+    const all = rows(), index = all.indexOf(row), above = all.slice(0, index).findLast(isShown);
+    return commit(lines => changes.remove(lines, index), (tr, lines) => {
+      const to = lines.find(({id}) => id === above?.id) || lines[0];
+      if (to) selectRow(tr, to, Infinity);
+    });
+  }
+
+  function duplicate(row) {
+    const all = rows(), index = all.indexOf(row), size = endOf(all, index) - index;
+    return commit(lines => changes.duplicate(lines, index), (tr, lines) => {selectRow(tr, lines[index + size], picked() ? null : Infinity);});
+  }
+
+  /** The kind for a line or for every line that has selected words. */
+  function turn(kind, row = null) {
+    const {from, to, empty} = editor.state.selection;
+    const chosen = row || picked() || empty ? [row || current()]
+      : rows().filter(item => wordsOf(item) && startOf(item) <= to && startOf(item) + wordsOf(item).content.size >= from);
+    if (chosen.length === 1) return change('turn', chosen[0], kind);
+    const {anchor, head} = editor.state.selection, first = rowAt(rows(), Math.min(anchor, head)), last = rowAt(rows(), Math.max(anchor, head));
+    return commit(all => {
+      for (const {id} of chosen) all = changes.turn(all, all.findIndex(item => item.id === id), kind) || all;
+      return all;
+    }, (tr, all) => {
+      const start = all.find(({id}) => id === first.id), end = all.find(({id}) => id === last.id);
+      if (start && end) tr.setSelection(TextSelection.create(tr.doc, startOf(start) + from - startOf(first), startOf(end) + to - startOf(last)));
+    });
+  }
+
+  function turnIntoPage(row) {
+    const all = rows(), index = all.indexOf(row), text = wordsOf(row).textContent.trim();
+    const inside = writeRows(lifted(all.slice(index + 1, endOf(all, index)))), {nodes} = editor.schema;
+    if ([row.node].some(hasFile)) return ways.say('Este bloco tem um arquivo, que ainda não pode ir para outra página.');
+    // A title has room for 160 letters: what is longer also goes in the text, whole.
+    if (text.length > 160) inside.unshift(nodes.paragraph.create(null, wordsOf(row).content));
+    void ways.makePage(text.slice(0, 160), stored(inside)).then(pageId => {
+      if (!pageId || dead || !editor.isEditable) return;
+      commit(lines => {
+        const at = lines.findIndex(({id}) => id === row.id);
+        if (at < 0) return null;
+        const link = nodes.workspacePageLink.create({pageId, blockId: crypto.randomUUID()});
+        return lines.toSpliced(at, endOf(lines, at) - at, {id: link.attrs.blockId, node: link, level: lines[at].level, list: null});
+      }, (tr, lines) => {
+        const link = lines.find(({node}) => node.attrs.pageId === pageId);
+        if (link) selectRow(tr, link);
+      });
+    });
+  }
+
+  const lifted = lines => lines.map(line => ({...line, level: line.level - lines[0].level, apart: null}));
+  const stored = nodes => nodes.map(node => storedDocument(node.toJSON()));
+  const hasFile = node => {
+    let found = node.type.name === 'fileAttachment';
+    node.descendants(child => {found ||= child.type.name === 'fileAttachment';});
+    return found;
+  };
+
+  /** To another page and back. The server changes both pages or neither, and only then the block leaves this one. */
+  function send(row, page) {
+    if (hasFile(row.node)) return ways.say('Este bloco tem um arquivo, que ainda não pode ir para outra página.');
+    const place = () => rows().findIndex(({id}) => id === row.id);
+    const all = rows(), taken = all.slice(place(), endOf(all, place())), blocks = stored(writeRows(lifted(taken)));
+    const without = () => {
+      const {tr} = editor.state;
+      applyRows(tr, changes.remove(rows(), place()));
+      return tr;
+    };
+    void ways.transfer({page_id: page.id, blocks}, () => place() < 0 ? null : storedDocument(without().doc.toJSON())).then(done => {
+      if (!done || dead || place() < 0) return;
+      const above = rows()[place() - 1]?.id ?? null;
+      // It is in the other page now: an ordinary undo would leave it in both.
+      view.dispatch(without().setMeta('addToHistory', false));
+      const back = () => {
+        if (dead || !editor.isEditable) return;
+        sent = null;
+        const lines = () => {
+          const at = above ? rows().findIndex(({id}) => id === above) + 1 : 0;
+          return rows().toSpliced(at || (above ? rows().length : 0), 0, ...taken);
+        };
+        const restored = () => {
+          const {tr} = editor.state;
+          return applyRows(tr, lines()) ? tr : null;
+        };
+        void ways.transfer({page_id: page.id, block_ids: blocks.map(block => block.attrs.blockId)}, () => {
+          const tr = restored();
+          return tr && storedDocument(tr.doc.toJSON());
+        }).then(undone => {
+          const tr = undone && !dead && restored();
+          if (tr) view.dispatch(tr.setMeta('addToHistory', false));
+        });
+      };
+      sent = {doc: editor.state.doc, back};
+      ways.say('Bloco movido para ' + page.label, {label: 'Desfazer', run: back});
+    });
+  }
+
+  /** New blocks where the person asked: in the place of an empty line, or below a line that has words. */
+  function insert(target, nodes, {tr = editor.state.tr, cursor = 0} = {}) {
+    const made = nodes.map(node => ({id: node.attrs.blockId, node, level: 0, list: null}));
+    return commit(all => {
+      const found = all.findIndex(({id}) => id === target), index = found < 0 ? all.length - 1 : found, row = all[index];
+      const blank = kindOf(row) === 'text' && !row.node.content.size, end = blank ? index : endOf(all, index);
+      const placed = made.map(item => ({...item, level: row.level})), next = all[blank ? index + 1 : end];
+      // There is always a line to go on writing after something that is not text.
+      if (!wordsOf(made.at(-1)) && !(next?.level === row.level && kindOf(next) === 'text' && !next.node.content.size)) {
+        placed.push({...placed[0], id: null, node: editor.schema.nodes.paragraph.create({blockId: crypto.randomUUID()})});
+      }
+      return all.toSpliced(end, blank ? 1 : 0, ...placed);
+    }, (now, all) => {
+      const at = all.findIndex(({id}) => id === made[0].id);
+      if (at < 0) return;
+      if (made[0].node.type.name === 'table') now.setSelection(TextSelection.near(now.doc.resolve(all[at].pos + 3)));
+      else if (all[at + cursor]) selectRow(now, all[at + cursor], Infinity);
+    }, tr);
+  }
+
+  function create(kind, target, tr = editor.state.tr) {
+    const all = readRows(tr.doc), row = all.find(({id}) => id === target) || all.at(-1);
+    const empty = editor.schema.nodes.paragraph.create({blockId: crypto.randomUUID()});
+    const made = turned({id: empty.attrs.blockId, node: empty, level: row.level, list: null}, kind);
+    return commit(lines => {
+      const index = lines.findIndex(({id}) => id === row.id);
+      return lines.toSpliced(endOf(lines, index), 0, made);
+    }, (lines, now) => {selectRow(lines, now.find(({id}) => id === made.id), 0);}, tr);
+  }
+
+  /** What the "/" and the "+" offer. `target` is the line, and `words` the "/…" that leaves the text. */
+  function offers(target, words = null) {
+    const cleared = () => words ? editor.state.tr.delete(...words()) : editor.state.tr;
+    const node = (name, ...rest) => editor.schema.nodes[name].createAndFill({blockId: crypto.randomUUID()}, ...rest);
+    const kindItem = ({kind, ...item}) => ({...item, run: () => {
+      const tr = cleared(), row = readRows(tr.doc).find(({id}) => id === target);
+      if (!words && (!row || !kindOf(row) || wordsOf(row).content.size)) create(kind, target, tr);
+      else {
+        commit(all => {
+          const index = all.findIndex(({id}) => id === target);
+          return index < 0 ? null : changes.turn(all, index, kind);
+        }, (lines, all) => {
+          const now = all.find(({id}) => id === target);
+          if (now && wordsOf(now)) selectRow(lines, now, words ? words()[0] - startOf(find(target)) : 0);
+        }, tr);
+      }
+      view.focus();
+    }});
+    const add = (make, options) => () => {
+      insert(target, make(), {...options, tr: cleared()});
+      view.focus();
+    };
+    // What asks something first takes the "/…" away now, and comes in when there is an answer.
+    const ask = start => () => {
+      const tr = cleared();
+      if (tr.docChanged) view.dispatch(tr);
+      start((name, attrs) => {
+        if (dead || !editor.isEditable) return false;
+        const done = insert(target, [editor.schema.nodes[name].create({...attrs, blockId: crypto.randomUUID()})], {cursor: 1});
+        view.focus();
+        return done;
+      });
+    };
+    const table = () => {
+      const {tableRow, tableHeader, tableCell, table: whole} = editor.schema.nodes;
+      const line = type => tableRow.create(null, [0, 1, 2].map(() => type.createAndFill()));
+      return [whole.create({blockId: crypto.randomUUID()}, [line(tableHeader), line(tableCell), line(tableCell)])];
+    };
+    const {createPage, createPageFrom, insertView, attachFile} = ways;
+    const [quote] = listed.slice(-1), fromBase = createPageFrom && ways.hasBases?.();
+    return [
+      {heading: 'Blocos básicos'}, ...listed.slice(0, -1).map(kindItem),
+      ...(createPage ? [{label: 'Página', glyph: 'document', also: 'subpagina page', run: ask(done => createPage(pageId => done('workspacePageLink', {pageId})))}] : []),
+      kindItem(quote),
+      {label: 'Tabela simples', glyph: 'table', also: 'table', run: add(table)},
+      {label: 'Divisor', glyph: 'typeRule', hint: '---', also: 'linha', run: add(() => [node('horizontalRule')], {cursor: 1})},
+      ...(insertView || fromBase ? [{heading: 'Bases de dados'}] : []),
+      ...(insertView ? [{label: 'Visualização vinculada', glyph: 'board', also: 'tabela quadro lista calendario galeria', run: ask(done => insertView((viewId, config) => done('linkedWorkView', {viewId, config})))}] : []),
+      ...(fromBase ? [{label: 'Página de uma base', glyph: 'folder', run: ask(done => createPageFrom(pageId => done('workspacePageLink', {pageId})))}] : []),
+      ...(attachFile ? [{heading: 'Mídia'}, {label: 'Arquivo', glyph: 'fileIn', also: 'pdf imagem png jpg anexo', run: ask(done => attachFile(attachmentId => done('fileAttachment', {attachmentId})))}] : []),
+    ];
+  }
+
+  function turnItems(row, page = true) {
+    const now = row && kindOf(row);
+    return [...listed.map(({kind, hint, ...item}) => ({...item, checked: kind === now, run: () => {
+      turn(kind, row);
+      view.focus();
+    }})), ...(page && ways.makePage && row ? [{label: 'Página', glyph: 'document', run: () => turnIntoPage(row)}] : [])];
+  }
+
+  function tableItems(row) {
+    // The cell that has the cursor, or the last one.
+    const {from} = editor.state.selection, inside = !picked() && rowAt(rows(), from)?.id === row.id;
+    const cell = inside ? from : row.pos + row.node.nodeSize - 4;
+    const item = (label, glyph, command) => ({label, glyph, run: () => {editor.chain().focus().setTextSelection(cell)[command]().run();}});
+    return [item('Adicionar linha abaixo', 'plus', 'addRowAfter'), item('Adicionar coluna à direita', 'plus', 'addColumnAfter'),
+      item('Remover linha', 'close', 'deleteRow'), item('Remover coluna', 'close', 'deleteColumn'), {line: true}];
+  }
+
+  function openMenu(row, anchor) {
+    if (!row || !editor.isEditable) return;
+    const id = row.id, act = run => () => {
+      const now = find(id);
+      if (now) run(now);
+      view.focus();
+    };
+    const extra = row.node.type.name === 'table' ? tableItems(row) : [], targets = ways.targets?.() || [];
+    pick(row);
+    ways.menu.open(anchor, {
+      label: 'Ações do bloco', find: 'Buscar ações…', foot: ways.edited ? [ways.edited()] : [], restore: () => view.focus(),
+      items: [
+        ...extra,
+        ...(kindOf(row) ? [{label: 'Transformar em', glyph: 'turnInto', sub: () => turnItems(find(id))}] : []),
+        ...('color' in row.node.attrs ? [{label: 'Cor', glyph: 'paint', sub: () => colorItems(doc, row.node.attrs.color, color => act(now => change('color', now, color))())}] : []),
+        ...(kindOf(row) ? [{line: true}] : []),
+        ...(ways.copyBlock ? [{label: 'Copiar link do bloco', glyph: 'link', run: () => ways.copyBlock(id)}] : []),
+        {label: 'Duplicar', glyph: 'copy', hint: keys('mod', 'D'), run: act(duplicate)},
+        ...(targets.length ? [{label: 'Mover para', glyph: 'move', hint: keys('mod', 'shift', 'P'), width: 280,
+          sub: () => targets.map(page => ({...page, run: act(now => send(now, page))}))}] : []),
+        {label: 'Mover para cima', glyph: 'arrowUp', hint: keys('mod', 'shift', '↑'), run: act(now => change('up', now))},
+        {label: 'Mover para baixo', glyph: 'arrowDown', hint: keys('mod', 'shift', '↓'), run: act(now => change('down', now))},
+        ...(win.matchMedia?.('(pointer: coarse)').matches ? [{label: 'Desfazer', glyph: 'refresh', run: undo}] : []),
+        {label: 'Excluir', glyph: 'trash', hint: mac ? '⌫' : 'Del', danger: true, run: act(remove)},
+      ],
+    });
+  }
+
+  function openTargets(row, rect) {
+    const targets = ways.targets?.() || [];
+    if (row && targets.length) ways.menu.open(rect, {label: 'Mover bloco para', find: 'Mover bloco para…', width: 320, restore: () => view.focus(),
+      items: targets.map(page => ({...page, run: () => {
+        send(find(row.id), page);
+        view.focus();
+      }}))});
+  }
+
+  function undo() {
+    if (sent?.doc === editor.state.doc) sent.back();
+    else editor.commands.undo();
+  }
+
+  const rectOf = row => {
+    const {left, right, top, bottom} = domOf(row).getBoundingClientRect();
+    return {left, right, top, bottom: Math.min(bottom, top + 40)};
+  };
+
+  function step(from, by) {
+    const shown = rows().filter(isShown), at = shown.findIndex(({id}) => id === from.id) + by;
+    if (!shown[at]) return;
+    pick(shown[at]);
+    domOf(shown[at]).scrollIntoView({block: 'nearest'});
+  }
+
+  function press(event) {
+    if (event.isComposing || !editor.isEditable) return false;
+    if (ways.menu.key(event)) return true;
+    const {selection} = editor.state, row = current(), held = picked(), {key} = event;
+    const mod = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+    if (!row) return false;
+    const digit = /^(?:Digit|Numpad)([0-8])$/.exec(event.code)?.[1];
+    if (digit && (mac ? mod && event.altKey : mod && event.shiftKey)) {
+      const order = ['text', 'h1', 'h2', 'h3', 'task', 'bullet', 'ordered', 'toggle', 'quote'];
+      return turn(order[digit]) || true;
+    }
+    if (mod && !event.altKey) {
+      if (event.shiftKey) {
+        if (key === 'ArrowUp' || key === 'ArrowDown') return change(key === 'ArrowUp' ? 'up' : 'down', row) || true;
+        if (key.toLowerCase() === 'p' && ways.targets) return openTargets(row, rectOf(row)) || true;
+        return false;
+      }
+      if (key.toLowerCase() === 'd') return duplicate(row) || true;
+      if (key.toLowerCase() === 'z' && sent?.doc === editor.state.doc) return sent.back() || true;
+      if (key === '/') {
+        if (!writing.focusBar()) openMenu(row, rectOf(row));
+        return true;
+      }
+      if (key.toLowerCase() === 'k' && !held && editor.state.doc.textBetween(selection.from, selection.to).trim()) return writing.openLink() || true;
+      if (key === 'Enter') {
+        const {name} = row.node.type;
+        if (name === 'taskItem') view.dispatch(editor.state.tr.setNodeMarkup(row.pos, null, {...row.node.attrs, checked: !row.node.attrs.checked}));
+        else if (name === 'workspaceToggle') setOpen(row, isClosed(row));
+        else return false;
+        return true;
+      }
+      return false;
+    }
+    if (event.altKey || event.ctrlKey || event.metaKey) return false;
+    if (key === 'Escape') {
+      if (held) return false;
+      event.stopPropagation();
+      if (!writing.hideBar()) pick(row);
+      return true;
+    }
+    if (key === 'Tab' && (held || wordsOf(row))) {
+      if (!event.shiftKey) {
+        const all = rows(), above = all.slice(0, all.indexOf(row)).findLast(({level}) => level <= row.level);
+        if (above?.level === row.level) setOpen(above, true);
+      }
+      // With the line picked and nowhere to step, Tab goes on to the next control, as in the rest of the panel.
+      return change(event.shiftKey ? 'outdent' : 'indent', row) || !held;
+    }
+    if (held) return pressPicked(event, held);
+    if (!selection.empty || !wordsOf(row)) return false;
+    const kind = kindOf(row), start = selection.from === startOf(row);
+    if (key === 'Backspace' && start && kind && kind !== 'text') return change('turn', row, 'text');
+    if (key === 'Enter' && !event.shiftKey && kind === 'toggle') {
+      if (!wordsOf(row).content.size) return change('turn', row, 'text');
+      if (isClosed(row)) return splitClosed(row, selection.from);
+    }
+    return false;
+  }
+
+  /** Enter in a closed list opens another one below, with the words after the cursor. */
+  function splitClosed(row, from) {
+    const words = wordsOf(row), offset = from - startOf(row), rest = words.content.cut(offset);
+    const next = turned({id: crypto.randomUUID(), level: row.level, list: null, node: editor.schema.nodes.paragraph.create(null, rest)}, 'toggle');
+    next.node = next.node.type.create({...next.node.attrs, blockId: next.id}, next.node.content);
+    return commit(all => {
+      const index = all.findIndex(({id}) => id === row.id), end = endOf(all, index);
+      const inner = row.node.firstChild.copy(words.content.cut(0, offset));
+      const kept = {...all[index], node: row.node.copy(row.node.content.replaceChild(0, inner))};
+      return [...all.slice(0, index), kept, ...all.slice(index + 1, end), next, ...all.slice(end)];
+    }, (tr, all) => {selectRow(tr, all.find(({id}) => id === next.id), 0);});
+  }
+
+  function pressPicked(event, row) {
+    const {key} = event;
+    if (key === 'ArrowUp' || key === 'ArrowDown') step(row, key === 'ArrowUp' ? -1 : 1);
+    else if (key === 'Backspace' || key === 'Delete') remove(row);
+    else if (key === 'Enter') {
+      if (wordsOf(row)) write(row);
+      else if (row.node.type.name === 'workspacePageLink') domOf(row).click();
+      else if (row.node.type.name === 'table') editor.commands.setTextSelection(row.pos + 4);
+    } else return key.length === 1 || key === 'ArrowLeft' || key === 'ArrowRight';
+    return true;
+  }
+
+  function typed(text) {
+    if (picked()) return true;
+    const {selection} = editor.state, row = current(), words = row && wordsOf(row);
+    if (text !== ' ' || !selection.empty || !words || selection.$from.parent !== words) return false;
+    const before = words.textBetween(0, selection.from - startOf(row), '', '\ufffc'), kind = marks[before];
+    if (!kind || kind === kindOf(row) || editor.isActive('code')) return false;
+    return commit(all => {
+      const index = all.findIndex(({id}) => id === row.id);
+      return changes.turn(all, index, kind);
+    }, (tr, all) => {selectRow(tr, all.find(({id}) => id === row.id), 0);}, editor.state.tr.delete(startOf(row), selection.from));
+  }
+
+  const plugin = new Plugin({props: {
+    handleKeyDown: (_view, event) => press(event),
+    handleTextInput: (_view, _from, _to, text) => typed(text),
+    handlePaste(_view, _event, slice) {
+      const row = picked();
+      if (!row) return false;
+      const end = row.pos + row.node.nodeSize;
+      view.dispatch(closeHistory(editor.state.tr.replaceRange(end, end, slice)).scrollIntoView());
+      return true;
+    },
+    handleDOMEvents: {cut(_view, event) {
+      const row = picked();
+      if (!row || !editor.isEditable || !event.clipboardData) return false;
+      const {dom, text} = view.serializeForClipboard(editor.state.selection.content());
+      event.preventDefault();
+      event.clipboardData.clearData();
+      event.clipboardData.setData('text/html', dom.innerHTML);
+      event.clipboardData.setData('text/plain', text);
+      remove(row);
+      return true;
+    }},
+  }});
+  editor.registerPlugin(plugin, (own, others) => [own, ...others]);
+
+  const tools = {doc, win, view, ways, keys, rows, find, domOf, isClosed, isShown, current, picked, pick, change, send, offers, turnItems, openMenu, colorItems};
+  const writing = mountWriting(editor, container, tools);
+  const handle = mountHandle(editor, container, tools);
+  return {
+    refresh() {
+      handle.refresh();
+      writing.refresh();
+    },
+    /** Shows the block a link points to. */
+    show(id) {
+      const row = find(id);
+      if (!row) return false;
+      for (const above of rows()) if (above.pos < row.pos && above.pos + above.node.nodeSize > row.pos) setOpen(above, true);
+      domOf(row)?.scrollIntoView({block: 'center'});
+      pick(row);
+      return true;
+    },
+    destroy() {
+      dead = true;
+      handle.destroy();
+      writing.destroy();
+    },
+  };
+}
