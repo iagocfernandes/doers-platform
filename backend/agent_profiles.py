@@ -524,6 +524,8 @@ class NativeAgentProfiles:
         path = self.path(profile_id)
         if not path.is_dir():
             raise BrokerError('profile_unavailable', 503)
+        if key is not None:
+            self._refuse_sync_back()
         with self.scope(profile_id), profile_config_lock(path):
             candidate = copy.deepcopy(self.config(profile_id))
             candidate.pop('terminal', None)
@@ -540,6 +542,24 @@ class NativeAgentProfiles:
             candidate = self._policy(candidate, servers if isinstance(servers, dict) else {}, profile_id)
             if Path(get_config_path()) != path / 'config.yaml':
                 raise BrokerError('profile_unavailable', 503)
+            atomic_config_replace(path / 'config.yaml', candidate)
+
+    def _refuse_sync_back(self):
+        """Hermes 0.23.1 closes an idle room without the agent's profile: it reads the limit of the main agent and
+        copies the room's Skills into the main agent's. Zero there too refuses them. A local terminal never uses this
+        limit, so nothing changes for the main agent; with a remote one it would, so the room is not turned on."""
+        from hermes_cli.config import atomic_config_replace, get_config_path
+        path = self.path('default')
+        with self.scope('default'), profile_config_lock(path):
+            candidate = copy.deepcopy(self.config('default'))
+            terminal = candidate.get('terminal') or {}
+            if not isinstance(terminal, dict) or terminal.get('backend', 'local') != 'local':
+                raise BrokerError('invalid_change', 400)
+            if terminal.get('sync_back_max_bytes') == 0:
+                return
+            if Path(get_config_path()) != path / 'config.yaml':
+                raise BrokerError('profile_unavailable', 503)
+            candidate['terminal'] = terminal | dict(sync_back_max_bytes=0)
             atomic_config_replace(path / 'config.yaml', candidate)
 
     def notify(self, profile_id):

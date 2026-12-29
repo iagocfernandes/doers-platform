@@ -24,7 +24,8 @@ O Hermes já sabe trabalhar em outra máquina (`terminal.backend: ssh`), com con
 - Sem privilégios, com o sistema só para leitura e um usuário que não existe no servidor.
 - Limites: 1 GB de memória, um processador, 256 processos e 100 MB por arquivo.
 - Vê uma única pasta do painel, a das entregas daquele agente. O resto da sala é temporário e some quando ela reinicia.
-- O que a sala escreve na cópia das Skills não volta ao servidor (`sync_back_max_bytes: 0`).
+- O que a sala escreve na cópia das Skills não volta ao servidor (`sync_back_max_bytes: 0`). Na 0.23.1, o Hermes fecha a conexão parada com a configuração do agente principal; por isso, ligar uma sala grava o mesmo limite também nela. O terminal do principal é local e não usa esse limite. Se ele trabalhar em outra máquina, a sala não liga.
+- O servidor corta a conexão depois de receber 256 MB da sala. Ao fechar, o Hermes baixa a pasta dele na sala inteira antes de conferir o tamanho, e isso poderia encher o disco. As entregas não passam por essa conexão.
 - Traz LibreOffice, Python com bibliotecas de documentos e fontes, todos do Debian. A exceção é o `python-pptx`, do PyPI, com versão e conteúdo fixos.
 - Comandos de script dentro da sala não pedem aprovação a cada uso (`command_allowlist` do agente). As aprovações das integrações continuam como estavam; por isso não usamos `approvals.mode: off`. A ferramenta de código do Hermes fica de fora, porque pediria aprovação sempre: o agente roda os scripts pelo terminal.
 - Se a sala parar, as ferramentas dão erro. O agente nunca passa a rodar no servidor no lugar dela.

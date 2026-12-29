@@ -25,6 +25,9 @@ SOURCE = Path(__file__).resolve().parents[1] / 'agent-room'
 PROFILE = re.compile(r'agent-[a-f0-9]{16}')
 UID = 10999  # O mesmo do Dockerfile; não existe no servidor, então fora da sala não é ninguém.
 MARK = '.ativa'
+# Ao fechar a conexão, o Hermes baixa a pasta dele na sala inteira antes de conferir o tamanho. O corte fica do lado
+# do servidor, porque dentro da sala o agente poderia desfazê-lo. As entregas não passam por aqui.
+LIMIT = 256 * 1024 * 1024
 
 
 def run(*command, **options):
@@ -67,7 +70,7 @@ def write(path, text, uid, gid, mode):
 
 def ssh_config(profile, room):
     return (f'Host sala-{profile}\n'
-            f'  ProxyCommand /usr/bin/nc -U {room}/porta/porta.sock\n'
+            f'  ProxyCommand /usr/bin/nc -N -U {room}/porta/porta.sock | /usr/bin/dd bs=65536 count={LIMIT} iflag=count_bytes status=none\n'
             f'  HostKeyAlias sala-{profile}\n'
             f'  UserKnownHostsFile {room}/chaves/conhecida\n'
             '  GlobalKnownHostsFile /dev/null\n'

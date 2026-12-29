@@ -26,7 +26,9 @@ class AgentRoomTest(unittest.TestCase):
     def test_hermes_enters_by_the_socket_with_the_key_of_this_room(self):
         text = rooms.ssh_config(PROFILE, Path('/base') / PROFILE)
         self.assertIn(f'Host sala-{PROFILE}\n', text)
-        self.assertIn(f'nc -U /base/{PROFILE}/porta/porta.sock', text)
+        # O que vem da sala é cortado do lado do servidor, onde o agente não alcança.
+        self.assertIn(f'  ProxyCommand /usr/bin/nc -N -U /base/{PROFILE}/porta/porta.sock | /usr/bin/dd bs=65536 '
+                      'count=268435456 iflag=count_bytes status=none\n', text)
         self.assertIn('ForwardAgent no', text)
         server = (rooms.SOURCE / 'sshd_config').read_text()
         for rule in ('AllowTcpForwarding no', 'AllowAgentForwarding no', 'PasswordAuthentication no', 'PermitUserEnvironment no'):

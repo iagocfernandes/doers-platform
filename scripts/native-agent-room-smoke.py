@@ -7,6 +7,7 @@ acontece quando a sala cai. Precisa de Docker e de sudo sem senha: rode só em m
 
     PYTHONPATH="$PWD:$HERMES" "$HERMES/.venv/bin/python" scripts/native-agent-room-smoke.py "$HERMES"
 """
+import contextlib
 import getpass
 import importlib.util
 import json
@@ -231,8 +232,10 @@ def main():
         assert owners == {'10999'}, owners
         done.append('segundo_plano')
 
+        # Só existe a interface interna: sem outra, nenhum endereço de fora é alcançável.
         network = '''import socket
-for place in (("127.0.0.1", %d), ("172.17.0.1", 22), ("169.254.169.254", 80), ("1.1.1.1", 443)):
+print("interfaces", [name for _, name in socket.if_nameindex()])
+for place in (("127.0.0.1", %d), ("172.17.0.1", 22), ("1.1.1.1", 443)):
     try:
         socket.create_connection(place, 3); print("ABERTO", place)
     except OSError as error:
@@ -242,7 +245,7 @@ try:
 except OSError:
     print("sem nomes")''' % port
         closed = use(created, 'terminal', command=f"python3 - <<'FIM'\n{network}\nFIM")
-        assert 'ABERTO' not in closed and closed.count('fechado') == 4 and 'sem nomes' in closed, closed
+        assert 'ABERTO' not in closed and closed.count('fechado') == 3 and 'sem nomes' in closed and "interfaces ['lo']" in closed, closed
         done.append('sem_rede')
 
         use(created, 'terminal', command="python3 -c 'print(len([bytearray(100_000_000) for _ in range(40)]))'")
@@ -316,11 +319,32 @@ except OSError:
         plant()
         base.until(lambda: not connected(), 150, 'o Hermes fechar a conexão parada')
         assert not came_back(), ('a conexão parada levou arquivos da sala ao servidor', came_back())
+        done.append('nada_volta_parada')
+
+        # Arquivos vazios de 100 MB não ocupam nada na sala, mas viram gigabytes no pacote que o Hermes baixa ao fechar.
+        use(created, 'terminal', command='mkdir -p ~/.hermes/cache/x && cd ~/.hermes/cache/x && for i in $(seq 60); do truncate -s 100M f$i; done')
+        peak, limit = 0, time.monotonic() + 300
+        while connected() or not peak:
+            assert time.monotonic() < limit, ('a conexão não fechou', peak)
+            for path in (top / 'tmp').glob('hermes-sync-back-*.tar'):
+                with contextlib.suppress(FileNotFoundError):  # o Hermes apaga o pacote enquanto olhamos
+                    peak = max(peak, path.stat().st_size)
+            time.sleep(.05)
+        time.sleep(20)  # O Hermes tenta baixar até três vezes.
+        assert 100_000_000 < peak <= 256 * 1024 * 1024, ('volume baixado', peak)
+        assert not list((top / 'tmp').glob('hermes-sync-back-*')), 'o pacote ficou no servidor'
+        use(created, 'terminal', command='rm -rf ~/.hermes/cache/x && id -u')
+        done.append('volume')
+
+        # Com a sala leve de novo, ao desligar também não volta nada.
+        assert '10999' in use(created, 'terminal', command='du -sm ~/.hermes; id -u')
         plant()
+        assert connected()
         os.killpg(gateway.pid, signal.SIGTERM)
         gateway.wait(60)
         gateway = None
         assert not came_back(), ('ao desligar, o Hermes levou arquivos da sala ao servidor', came_back())
+        assert native.config('default')['terminal']['sync_back_max_bytes'] == 0
         done.append('nada_volta')
 
         subprocess.run([sys.executable, '-m', 'backend.agent_room', 'desligar', created], check=True)
