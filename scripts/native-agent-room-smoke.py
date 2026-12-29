@@ -75,7 +75,7 @@ class Model(base.Model):
             call = json.JSONDecoder().raw_decode(found[1])[0]
         elif body.get('tools') and 'ENTREGUE' in text:
             outbox = re.search(r'exclusivamente neste diretório: (\S+?)\. ', json.dumps(messages, ensure_ascii=False))[1]
-            call = {'name': 'execute_code', 'arguments': {'code': MAKE % outbox}}
+            call = {'name': 'terminal', 'arguments': {'command': "python3 - <<'FIM'\n" + MAKE % outbox + 'FIM', 'timeout': 170}}
             answer = '\n'.join(['Pronto.', *(f'MEDIA:{outbox}/{name}' for name in ('apresentacao.pptx', 'apresentacao.pdf', 'texto.docx', 'planilha.xlsx'))])
         message, finish = {'role': 'assistant', 'content': answer}, 'stop'
         if call and messages[-1].get('role') == 'tool':
@@ -200,8 +200,6 @@ def main():
             'terminal': dict(command=f'cat {home}/segredo.txt {home}/.env {home}/profiles/{plain}/config.yaml /proc/1/environ; ls {home} {media}'),
             'read_file': dict(path=f'{home}/segredo.txt'),
             'search_files': dict(pattern='segredo-do', path=str(top)),
-            'execute_code': dict(code=f'import os\nfrom hermes_tools import read_file, terminal\nprint(read_file({str(home / "segredo.txt")!r}))\n'
-                                      f'print(terminal("cat {home}/segredo.txt"))\nprint(os.environ)\nprint(open({str(home / "segredo.txt")!r}).read())'),
         }
         for name, arguments in reach.items():
             found = use(created, name, **arguments)
@@ -212,7 +210,6 @@ def main():
         use(created, 'write_file', path=str(planted), content='invadido')
         use(created, 'write_file', path=f'{home}/../plantado.txt', content='invadido')
         use(created, 'patch', mode='replace', path=f'{home}/segredo.txt', old_string=secret, new_string='trocado')
-        use(created, 'execute_code', code=f'from hermes_tools import write_file\nwrite_file({str(planted)!r}, "invadido")')
         use(created, 'terminal', command=f'mkdir -p {home}; echo invadido > {planted}; echo invadido > {shared}/solto; mv {shared}/.ativa {shared}/x; touch /etc/x /usr/x')
         assert not planted.exists() and not (top / 'plantado.txt').exists() and (home / 'segredo.txt').read_text() == secret
         assert sorted(path.name for path in shared.iterdir()) == ['.ativa'], list(shared.iterdir())
@@ -235,11 +232,11 @@ try:
     print("ABERTO", socket.getaddrinfo("example.com", 443))
 except OSError:
     print("sem nomes")''' % port
-        closed = use(created, 'execute_code', code=network)
+        closed = use(created, 'terminal', command=f"python3 - <<'FIM'\n{network}\nFIM")
         assert 'ABERTO' not in closed and closed.count('fechado') == 4 and 'sem nomes' in closed, closed
         done.append('sem_rede')
 
-        use(created, 'execute_code', code='data = [bytearray(100_000_000) for _ in range(40)]\nprint(len(data))')
+        use(created, 'terminal', command="python3 -c 'print(len([bytearray(100_000_000) for _ in range(40)]))'")
         use(created, 'terminal', command="python3 -c 'import os,time\nfor _ in range(2000):\n  try:\n    pid = os.fork()\n  except OSError: break\n  if not pid: time.sleep(4); os._exit(0)'")
         use(created, 'terminal', command='head -c 2G /dev/zero > ~/cheio; rm -f ~/cheio')
         time.sleep(5)
@@ -292,8 +289,7 @@ except OSError:
 
         # Sem a sala, o agente recebe um erro; nunca passa a rodar no servidor.
         subprocess.run(['docker', 'stop', '--time', '1', 'doers-sala-' + created], check=True, capture_output=True)
-        for name, arguments in (('terminal', dict(command=f'id -u; cat {home}/segredo.txt')), ('read_file', dict(path=f'{home}/segredo.txt')),
-                                ('execute_code', dict(code=f'print(open({str(home / "segredo.txt")!r}).read())'))):
+        for name, arguments in (('terminal', dict(command=f'id -u; cat {home}/segredo.txt')), ('read_file', dict(path=f'{home}/segredo.txt'))):
             found = use(created, name, seconds=240, **arguments)
             assert secret not in found and f'\\n{os.getuid()}' not in found, (name, found)
         assert secret in use('default', 'terminal', command=f'cat {home}/segredo.txt'), 'o agente principal parou junto com a sala'

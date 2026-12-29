@@ -53,6 +53,56 @@ class OfficeMediaTests(unittest.TestCase):
                 'attachment_ids': list(attachment_ids), 'idempotency_key': str(uuid4()), **extra}
         return body, self.request('office_create', body=body)
 
+    def room(self, profile):
+        folder = self.office.media.root / 'salas' / profile
+        folder.mkdir(parents=True)
+        (folder / '.ativa').touch()
+        return folder
+
+    def test_an_agent_with_a_room_receives_and_delivers_only_in_its_own_folder(self):
+        inside, plain = 'agent-' + 'a' * 16, 'agent-' + 'b' * 16
+        room = self.room(inside)
+        self.office.bindings[(ORG_A, AGENT_A)] = frozenset(('default', inside, plain))
+        self.office._refresh_profiles = lambda _context: None
+        self.office.media.audio_python = self.office.media.audio_helper = '/opt/voz'
+        self.create([self.upload()], 'Faça o PDF', profile_ids=[inside])
+        self.office.tick()
+        run = self.office.db.execute('SELECT * FROM office_runs').fetchone()
+        sent = self.native.calls[-1][4]
+        self.assertIn(str(room / run['id'] / 'outbox'), sent['instructions'])
+        self.assertIn('sala de trabalho', sent['instructions'])
+        self.assertNotIn('/opt/voz', sent['instructions'] + sent['input'])
+        self.assertEqual((next((room / run['id'] / 'inbox').iterdir())).read_text(), 'actual document')
+        self.assertFalse((self.office.media.root / run['id']).exists())
+        (room / run['id'] / 'outbox' / 'nota.md').write_text('# Pronto')
+        self.native.complete('MEDIA:' + str(room / run['id'] / 'outbox' / 'nota.md'))
+        self.office.tick()
+        row = self.office.db.execute("SELECT * FROM office_media WHERE direction='outgoing'").fetchone()
+        self.assertEqual((row['filename'], row['agent']), ('nota.md', AGENT_A))
+        # Deleting looks in the rooms too, and never through a link.
+        self.office.media.drop_copies([(run['id'], 'outbox', 'nota.md', row['sha256'])])
+        self.assertFalse((room / run['id'] / 'outbox' / 'nota.md').exists())
+        (room / 'elsewhere').mkdir()
+        other = str(uuid4())
+        (room / other).symlink_to(room / 'elsewhere')
+        self.assertEqual(self.office.media.folders(other), [])
+        self.assertEqual(self.office.media.folders(run['id']), [room / run['id']])
+
+    def test_only_agents_made_by_the_panel_without_a_room_are_text_only(self):
+        inside, plain, linked = ('agent-' + letter * 16 for letter in 'abc')
+        room = self.room(inside)
+        (room.parent / linked).symlink_to(room)
+        everyone = ('default', 'tobi', inside, plain, linked)
+        self.assertEqual(self.office.media.text_only(everyone), [plain, linked])
+        self.office.bindings[(ORG_A, AGENT_A)] = frozenset(('default', inside, plain))
+        self.office._refresh_profiles = lambda _context: None
+        self.create(message='Inclua a colega na apresentação')
+        self.office.tick()
+        context = json.loads(self.native.calls[-1][4]['instructions'].rsplit('\n', 1)[1])
+        self.assertEqual(context['text_only_profile_ids'], [plain])
+        (room / '.ativa').unlink()
+        self.assertEqual(self.office.media.text_only((inside,)), [inside])
+
     def test_chunked_upload_resume_replay_checksum_and_durable_download(self):
         data = ('dados reais 😀\n' * 1500).encode()
         body, attachment = self.begin(data)

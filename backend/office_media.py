@@ -37,8 +37,8 @@ TYPES = {
 MEDIA = re.compile(r'''MEDIA:\s*(?:"([^"\n]*)"|'([^'\n]*)'|([^\s<>]+))''')
 ROOMS = 'salas'  # Inside the media folder, one folder for each agent with a work room.
 ROOM_INSTRUCTIONS = (
-    'Seu terminal, seus arquivos e seu código rodam na sua própria sala de trabalho, sem internet e sem instalar programas. '
-    'Ela já tem LibreOffice (converta com soffice --headless --convert-to pdf), Python com python-pptx, python-docx, openpyxl, '
+    'Seu terminal e seus arquivos ficam na sua própria sala de trabalho, sem internet e sem instalar programas. '
+    'Ela já tem LibreOffice (converta com soffice --headless --convert-to pdf), Python (rode os scripts pelo terminal, com python3) com python-pptx, python-docx, openpyxl, '
     'reportlab, matplotlib, Pillow, pypdf e weasyprint, e pdftoppm para ver como as páginas ficaram. '
     'Fora do diretório de entrega, o que você salvar pode ser apagado a qualquer momento. '
     'Nesta sala não há voz nem transcrição de áudio: se pedirem, diga isso.'

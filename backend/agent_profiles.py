@@ -39,7 +39,12 @@ EXISTING_EDITABLE_FIELDS = ('name', 'role', 'department', 'soul', 'appearance')
 # conversations to another. Agents that already had it keep it (decision 24).
 BASIC_TOOLSETS = ('memory', 'skills', 'todo', 'vision', 'web')
 # With a work room of its own, everything these run and write stays inside it (decision 28).
-ROOM_TOOLSETS = ('terminal', 'file', 'code_execution')
+# Hermes' own code tool stays out: over SSH it asks for approval at every single use.
+ROOM_TOOLSETS = ('terminal', 'file')
+# Hermes asks before these because it takes any SSH machine for a real one. In the room they reach nothing of
+# anyone's. Turning approvals off instead would also silence the ones of the integrations.
+ROOM_COMMANDS = ('recursive delete', 'script execution via -e/-c flag', 'script execution via heredoc',
+                 'shell command via -c/-lc flag', 'shell execution via heredoc')
 # Our own native plugin (deploy/hermes_plugin). It only asks the panel, which authorizes every call.
 PANEL_PLUGIN, PANEL_TOOLSET = 'doers-painel', 'doers_painel'
 PANEL_AGENT = re.compile(r'agent-[a-f0-9]{16}')
@@ -372,7 +377,7 @@ class NativeAgentProfiles:
 
     @staticmethod
     def _allowed_toolsets(cfg, profile_id):
-        """Terminal, files and code only when Hermes itself runs them in this very agent's room."""
+        """Terminal and files only when Hermes itself runs them in this very agent's room."""
         terminal = cfg.get('terminal')
         room = (profile_id is not None and isinstance(terminal, dict) and terminal.get('backend') == 'ssh' and
                 terminal.get('ssh_host') == room_host(profile_id))
@@ -522,10 +527,15 @@ class NativeAgentProfiles:
         with self.scope(profile_id), profile_config_lock(path):
             candidate = copy.deepcopy(self.config(profile_id))
             candidate.pop('terminal', None)
+            allowed = candidate.pop('command_allowlist', None)
+            allowed = [item for item in allowed if item not in ROOM_COMMANDS] if isinstance(allowed, list) else []
             if key is not None:
                 # Nothing written in the room is copied back to the server: deliveries have their own folder.
                 candidate['terminal'] = dict(backend='ssh', ssh_host=room_host(profile_id), ssh_user='sala', ssh_key=str(key),
                                              cwd='/home/sala', timeout=180, sync_back_max_bytes=0)
+                allowed += ROOM_COMMANDS
+            if allowed:
+                candidate['command_allowlist'] = allowed
             servers = candidate.get('mcp_servers')
             candidate = self._policy(candidate, servers if isinstance(servers, dict) else {}, profile_id)
             if Path(get_config_path()) != path / 'config.yaml':

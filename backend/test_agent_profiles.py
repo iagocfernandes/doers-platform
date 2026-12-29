@@ -10,7 +10,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from backend.agent_behavior import BASELINE_START, PERSONA_START
-from backend.agent_profiles import BASIC_TOOLSETS, AgentProfiles, NativeAgentProfiles, DEFAULT_APPEARANCE, APPEARANCE_OPTIONS, appearance, digest, read_private
+from backend.agent_profiles import BASIC_TOOLSETS, ROOM_COMMANDS, ROOM_TOOLSETS, AgentProfiles, NativeAgentProfiles, DEFAULT_APPEARANCE, APPEARANCE_OPTIONS, appearance, digest, read_private
 from backend.operations import BrokerError
 
 ACTOR = '00000000-0000-0000-0000-000000000001'
@@ -687,6 +687,47 @@ class NativePolicyTests(unittest.TestCase):
                 fake._get_platform_tools = lambda *_: resolved
                 with self.assertRaises(BrokerError):
                     self.adapter._policy(original, {})
+
+    def test_terminal_and_files_come_only_with_the_room_of_this_very_agent(self):
+        me, other = 'agent-' + 'a' * 16, 'agent-' + 'b' * 16
+        fake, saved = types.ModuleType('hermes_cli.tools_config'), {}
+        fake._get_effective_configurable_toolsets = lambda: []
+        fake._get_plugin_toolset_keys = lambda: set()
+        fake._get_platform_tools = lambda cfg, platform: set(cfg['platform_toolsets'][platform]) - {'no_mcp'}
+        config_module, toolsets = types.ModuleType('hermes_cli.config'), types.ModuleType('toolsets')
+        toolsets.TOOLSETS = {}
+        config_module.atomic_config_replace = lambda path, value: saved.update({path.parent.name: value})
+        self.home = self.home.resolve()
+        self.adapter = NativeAgentProfiles(self.home)
+        for pid in (me, other):
+            (self.home / 'profiles' / pid).mkdir(parents=True)
+        config_module.get_config_path = lambda: self.home / 'profiles' / me / 'config.yaml'
+        self.adapter.scope = lambda _: contextlib.nullcontext()
+        original = {'mcp_servers': {'github': {'enabled': True}}, 'terminal': {'backend': 'local'}, 'command_allowlist': ['git push']}
+        self.adapter.config = lambda pid: saved.get(pid, original)
+        with patch.dict('sys.modules', {'hermes_cli': types.ModuleType('hermes_cli'), 'hermes_cli.tools_config': fake,
+                                        'hermes_cli.config': config_module, 'toolsets': toolsets}):
+            self.adapter.set_room(me, Path('/chaves/entrada'))
+            room = saved[me]
+            self.assertEqual(room['platform_toolsets']['api_server'], [*BASIC_TOOLSETS, *ROOM_TOOLSETS, 'github'])
+            self.assertEqual({key: room['terminal'][key] for key in ('backend', 'ssh_host', 'ssh_key', 'sync_back_max_bytes')},
+                             {'backend': 'ssh', 'ssh_host': 'sala-' + me, 'ssh_key': '/chaves/entrada', 'sync_back_max_bytes': 0})
+            # Only commands stop asking; the approvals of the integrations stay as they were.
+            self.assertEqual(room['command_allowlist'], ['git push', *ROOM_COMMANDS])
+            self.assertNotIn('approvals', room)
+            # Saving the integrations later keeps what the room allows.
+            self.assertEqual(self.adapter._policy(room, {}, me)['platform_toolsets']['api_server'], [*BASIC_TOOLSETS, *ROOM_TOOLSETS, 'no_mcp'])
+            # Another agent's room, a terminal on the server and an unknown owner get nothing more.
+            for cfg, pid in ((room, other), (room, None), (dict(terminal=dict(backend='local', ssh_host='sala-' + me)), me),
+                             (dict(terminal='ssh'), me), ({}, me)):
+                self.assertEqual(self.adapter._basic_toolsets(cfg, pid), set(BASIC_TOOLSETS))
+            self.adapter.set_room(me, None)
+            self.assertNotIn('terminal', saved[me])
+            self.assertEqual(saved[me]['command_allowlist'], ['git push'])
+            self.assertEqual(saved[me]['platform_toolsets']['api_server'], [*BASIC_TOOLSETS, 'github'])
+            for pid in ('default', 'steve', 'agent-ana'):
+                with self.assertRaises(BrokerError):
+                    self.adapter.set_room(pid, Path('/chaves/entrada'))
 
     def test_panel_plugin_is_granted_only_where_it_is_active(self):
         fake = types.ModuleType('hermes_cli.tools_config')

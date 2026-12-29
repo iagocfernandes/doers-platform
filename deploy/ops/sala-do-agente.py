@@ -32,7 +32,7 @@ def run(*command, **options):
 
 
 def image():
-    digest = hashlib.sha256(b''.join((SOURCE / name).read_bytes() for name in ('Dockerfile', 'sshd_config', 'entrar.sh')))
+    digest = hashlib.sha256(b''.join((SOURCE / name).read_bytes() for name in ('Dockerfile', 'requisitos.txt', 'sshd_config', 'entrar.sh')))
     return 'doers-sala:' + digest.hexdigest()[:12]
 
 
