@@ -856,3 +856,17 @@ Ensaio P0 no commit exato: [52791263168](https://github.com/iagocfernandes/doers
 **No painel:** o titular conferiu depois da troca e respondeu que está tudo certo, sem detalhar cada item. O Claude não viu as telas no painel real, porque o navegador pedia login.
 
 **Ainda não comprovado nesta release:** iPhone e Safari físicos, Windows e leitor de tela.
+
+## Trigésima oitava publicação, 30/12/2026
+
+Release `56ccd9507109cda65daeca4790894d3ced2f624d`, entre 18:15:45 e 18:16:20 UTC (15:16 em Brasília), no painel de teste da Doers. Substitui `3a2a9a1`. A tarefa na conversa ocupa uma linha, com os botões da situação, e abre ao lado (PR #202, [decisão 27](../../decisoes/27-conversa-direta-com-o-agente.md#tarefa-na-conversa)). Nenhuma migration no Supabase.
+
+Ensaio P0 no commit exato: [52809319445](https://github.com/iagocfernandes/doers-platform/actions/runs/52809319445), aprovado. Mesclagem e publicação autorizadas pelo titular ("Pode publicar").
+
+**A troca:** concluída, sem volta automática. Dos contêineres do servidor, só o do painel de teste mudou; os agentes do Gustavo e da Fazenda não foram tocados. Conversas, modelos e Skills iguais; os três serviços ativos com o código do commit. Os 212 arquivos conferidos da tela têm o mesmo SHA-256 do commit.
+
+**Ficou de fora:** os serviços de integrações, de configurações e o relay do WhatsApp continuam em `4b90cf2`. A parada limpa deles (PR #201) entra com `deploy/ops/trocar-integracoes.py`, em outra janela.
+
+**Volta:** para `3a2a9a1`, sem perda. Nenhum formato de dado mudou.
+
+**Ainda não comprovado nesta release:** a linha da tarefa com um agente de verdade, no painel real. O navegador do titular não estava conectado e o outro pedia login. Celular físico, Safari e leitor de tela também não foram testados.
