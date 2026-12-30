@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
-import {createChatWorkActions} from '../dist/chat-work-actions.js';
+import {createChatWorkActions,placeWork} from '../dist/chat-work-actions.js';
 import {mountOfficeActions} from '../dist/office-actions-ui.js';
 
 const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
@@ -57,51 +57,184 @@ test('Office mostra o modelo de cada resposta sem usar a preferência atual',asy
  assert.doesNotMatch(rows.join(''),/later/);
 });
 
-const item={id:'work-1',revision:1,title:'Revisar plano',description:'Briefing',expected_delivery:'Documento',assignee_profile_id:'sales',due_at:null,status:'todo',execution:{state:'unscheduled'}};
-const action={result_id:'run-1',work_id:item.id,action:'create',state:'created',item};
+const item={id:'work-1',revision:1,title:'Revisar plano',description:'Reunir os números do mês.',expected_delivery:'Documento',assignee_profile_id:'sales',due_at:null,status:'todo',execution:{state:'unscheduled'}};
+const action={result_id:'run-1',work_id:item.id,action:'create',state:'created',item,delivery:null};
+const delivery={id:'d1',version:1,profile_id:'sales',created_at:'2026-12-30T12:05:00Z',approved:false,approved_by_you:false,can_approve:true,can_adjust:true,adjustment:null};
+const waiting={...item,revision:4,status:'waiting',execution:{state:'completed',run_id:'r9',conversation_id:'c9'}};
+/** One card on its own. `answer` stands for the server. */
+function card(answer=async()=>({item}),options={}){
+ const dom=new JSDOM('<div id="host"></div>',{url:'https://doers.test/'}),doc=dom.window.document,calls=[];
+ const cards=createChatWorkActions({document:doc,request:async(kind,payload)=>{calls.push([kind,payload]);return answer(kind,payload,calls.length);},...options});
+ cards.attach(doc.querySelector('#host'));
+ const one=selector=>doc.querySelector(selector),button=name=>one(`[data-work-action="${name}"]`);
+ return {dom,doc,calls,cards,one,button,buttons:()=>[...doc.querySelectorAll('.cwa-row .cwa-buttons button')].map(el=>el.textContent),line:()=>one('.cwa-row small').textContent,
+  show:(change={},more={})=>cards.update([{...action,...change}],{canWrite:true,availableProfiles:[{id:'sales',name:'Snoop'}],...more}),
+  press:async name=>{button(name).click();await tick();await tick();},type:(field,value)=>{const el=one(`[data-field="${field}"]`);el.value=value;el.dispatchEvent(new dom.window.Event('input',{bubbles:true}));return el;},
+  submit:async()=>{one('.cwa-form').dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true}));await tick();await tick();}};
+}
 
-test('rascunho e foco sobrevivem ao polling e atualização usa revisão',async()=>{
- const dom=new JSDOM('<div id="host"></div>'),calls=[];const doc=dom.window.document;
- const cards=createChatWorkActions({document:doc,request:async(kind,payload)=>{calls.push({kind,payload});return {item:{...item,...payload.body,revision:2}};}});
- cards.attach(doc.querySelector('#host'));cards.update([action],{canWrite:true,availableProfiles:[{id:'sales',name:'Vendas'}]});
- assert.match(doc.body.textContent,/Vendas/);doc.querySelector('[data-work-action="edit"]').click();
- const description=doc.querySelector('[data-field="description"]');description.value='Meu rascunho';description.dispatchEvent(new dom.window.Event('input',{bubbles:true}));description.focus();description.setSelectionRange(3,3);
- cards.prepare();doc.querySelector('#host').innerHTML='';cards.attach(doc.querySelector('#host'));cards.update([action],{canWrite:true});
- assert.equal(doc.querySelector('[data-field="description"]').value,'Meu rascunho');assert.equal(doc.activeElement.dataset.field,'description');assert.equal(doc.activeElement.selectionStart,3);
- doc.querySelector('[data-work-action="save"]').click();await tick();assert.equal(calls[0].kind,'work_update');assert.equal(calls[0].payload.body.expected_revision,1);assert.equal(calls[0].payload.body.description,'Meu rascunho');assert.ok(calls[0].payload.body.idempotency_key);assert.match(doc.body.textContent,/Tarefa atualizada/);
-});
-
-test('falha preserva tentativa e reusa chave; humano não executa',async()=>{
- const dom=new JSDOM('<div id="host"></div>'),calls=[];const doc=dom.window.document;const cards=createChatWorkActions({document:doc,request:async(kind,payload)=>{calls.push(payload);if(calls.length===1)throw Error('offline');return {item:{...item,revision:2,execution:{state:'queued'}}};}});
- cards.attach(doc.querySelector('#host'));cards.update([action],{canWrite:true});doc.querySelector('[data-work-action="run"]').click();await tick();doc.querySelector('[data-work-action="retry"]').click();await tick();assert.equal(calls[0].body.idempotency_key,calls[1].body.idempotency_key);assert.equal(calls[0].body.action,'run_now');
- cards.update([{...action,item:{...item,revision:3,assignee_profile_id:null}}],{canWrite:true});assert.equal(doc.querySelector('[data-work-action="run"]'),null);assert.equal(doc.querySelector('[data-work-action="schedule"]'),null);
-});
-
-test('mudança concorrente bloqueia gravação e preserva rascunho',()=>{
- const dom=new JSDOM('<div id="host"></div>'),doc=dom.window.document;const cards=createChatWorkActions({document:doc,request:async()=>{throw Error('unexpected');}});cards.attach(doc.querySelector('#host'));cards.update([action],{canWrite:true});doc.querySelector('[data-work-action="edit"]').click();const title=doc.querySelector('[data-field="title"]');title.value='Novo título';title.dispatchEvent(new dom.window.Event('input',{bubbles:true}));cards.update([{...action,item:{...item,revision:2,title:'Outra versão'}}],{canWrite:true});assert.equal(doc.querySelector('[data-field="title"]').value,'Novo título');assert.equal(doc.querySelector('[data-work-action="save"]').disabled,true);
-});
-
-test('deduplica ações por tarefa e bloqueia nova execução durante estados ativos',()=>{
- const dom=new JSDOM('<div id="host"></div>'),doc=dom.window.document,cards=createChatWorkActions({document:doc,request:async()=>{}});cards.attach(doc.querySelector('#host'));
- for(const state of ['queued','running','waiting_for_approval','stopping','unknown']){
-  const current={...item,revision:2,execution:{state}};cards.update([action,{...action,result_id:'run-2',state,action:'update',item:current}],{canWrite:true});
-  assert.equal(doc.querySelectorAll('.cwa-card').length,1);assert.equal(doc.querySelector('[data-work-action="run"]'),null);assert.equal(doc.querySelector('[data-work-action="schedule"]'),null);assert.equal(doc.querySelector('[data-work-action="edit"]'),null);assert.ok(doc.querySelector('[data-work-action="cancel-execution"]'));
+test('cada situação tem os seus botões, e uma entrega pronta nunca oferece começar de novo',()=>{
+ const ui=card(),cases=[
+  [{},'Por começar',['Executar agora','Agendar']],
+  [{item:{...item,execution:{state:'pending',execute_at:'2020-01-01T12:00:00Z'}}},'Na fila',['Acompanhar','Cancelar']],
+  [{item:{...item,status:'in_progress',execution:{state:'running'}}},'Em andamento',['Acompanhar','Cancelar']],
+  [{item:{...item,execution:{state:'stopping'}}},'Interrompendo',['Acompanhar']],
+  [{item:{...item,execution:{state:'waiting_for_approval'}}},'Precisa da sua decisão',['Ver pedido','Cancelar']],
+  [{item:waiting,delivery},'Entrega pronta para revisar',['Ver entrega','Aprovar','Pedir ajuste']],
+  [{state:'completed',item:{...item,status:'waiting',result_id:'run-1'},delivery},'Entrega pronta para revisar',['Ver entrega','Aprovar','Pedir ajuste']],
+  [{item:{...waiting,status:'completed'},delivery:{...delivery,approved:true,approved_by_you:true}},'Aprovada por você',['Ver entrega']],
+  [{item:{...waiting,status:'completed'},delivery:{...delivery,approved:true}},'Aprovada',['Ver entrega']],
+  [{item:{...waiting,status:'completed'},delivery},'Concluída',['Ver entrega']],
+  [{item:{...item,status:'waiting',execution:{state:'failed'}}},'Falhou',['Tentar de novo','Ver o que houve']],
+  [{item:{...item,execution:{state:'cancelled'}}},'Execução cancelada',['Executar agora','Agendar']],
+  [{item:{...item,status:'cancelled'}},'Cancelada',['Ver tarefa']],
+  [{item:{...item,assignee_profile_id:null,assignee_name:'Diego'}},'Por começar',['Ver tarefa']],
+ ];
+ let revision=10;
+ for(const [change,label,buttons] of cases){
+  ui.show({...change,...(change.item?{item:{...change.item,revision:++revision}}:{})});
+  assert.match(ui.line(),new RegExp('^'+label+' · '),label);assert.deepEqual(ui.buttons(),buttons,label);
  }
+ assert.match(ui.line(),/Diego$/);assert.equal(ui.doc.querySelectorAll('.cwa-card').length,1);
 });
 
-test('reagenda e cancela execução pendente com revisão e sem fuso no cancelamento',async()=>{
- const dom=new JSDOM('<div id="host"></div>'),doc=dom.window.document,calls=[];const pending={...item,execution:{state:'pending',execute_at:'2030-01-01T12:00:00Z'}};
- const cards=createChatWorkActions({document:doc,request:async(kind,payload)=>{calls.push(payload);return {item:{...pending,revision:calls.length+1,execution:{state:calls.length===1?'pending':'cancelled'}}};}});cards.attach(doc.querySelector('#host'));cards.update([{...action,state:'scheduled',item:pending}],{canWrite:true});
- assert.match(doc.body.textContent,/Reagendar/);const start=doc.querySelector('[data-field="execute_at"]');start.value='2030-01-02T09:00';start.dispatchEvent(new dom.window.Event('input',{bubbles:true}));doc.querySelector('[data-work-action="schedule"]').click();await tick();assert.equal(calls[0].body.action,'schedule');assert.equal(calls[0].body.expected_revision,1);
- doc.querySelector('[data-work-action="cancel-execution"]').click();await tick();assert.equal(calls[1].body.action,'cancel');assert.equal(calls[1].body.expected_revision,2);assert.equal('timezone' in calls[1].body,false);assert.match(doc.body.textContent,/Execução cancelada/);
+test('quem só consulta vê a situação e a entrega, sem botões que mudam a tarefa',()=>{
+ const ui=card();ui.show({item:waiting,delivery},{canWrite:false});assert.deepEqual(ui.buttons(),['Ver entrega']);
+ ui.show({item:{...item,revision:9,status:'waiting',execution:{state:'failed'}}},{canWrite:false});assert.deepEqual(ui.buttons(),['Ver o que houve']);
 });
 
-test('traduz erro do servidor sem mostrar código interno',()=>{
- const dom=new JSDOM('<div id="host"></div>'),doc=dom.window.document,cards=createChatWorkActions({document:doc,request:async()=>{}});cards.attach(doc.querySelector('#host'));cards.update([{result_id:'run-3',action:'create',state:'failed',work_id:null,item:null,error:'operator_required'}],{canWrite:true});assert.match(doc.body.textContent,/apenas consultar/);assert.doesNotMatch(doc.body.textContent,/operator_required/);
+test('aprovar conclui a tarefa pela entrega mostrada',async()=>{
+ const ui=card(async()=>({item:{...waiting,revision:5,status:'completed'},approval:{}}));ui.show({item:waiting,delivery});await ui.press('approve');
+ const [[kind,sent]]=ui.calls;assert.equal(kind,'work_approve');assert.deepEqual([sent.work_id,sent.delivery_id,sent.body.expected_revision],['work-1','d1',4]);assert.ok(sent.body.idempotency_key);
+ assert.match(ui.line(),/^Aprovada por você/);assert.deepEqual(ui.buttons(),['Ver entrega']);
+ // An answer that was on its way when the person approved never brings the old situation back.
+ ui.show({item:waiting,delivery});assert.match(ui.line(),/^Aprovada por você/);
 });
 
-test('entrega do chat fica disponível para revisão sem confundir conclusão humana',()=>{
- const dom=new JSDOM('<div id="host"></div>'),doc=dom.window.document,cards=createChatWorkActions({document:doc,request:async()=>{}});cards.attach(doc.querySelector('#host'));cards.update([{...action,state:'completed',item:{...item,status:'waiting',result_id:'run-delivery',outcome:'Briefing concluído na própria conversa.'}}],{canWrite:true});assert.match(doc.body.textContent,/Entrega pronta para revisar/);assert.match(doc.body.textContent,/Entrega nesta conversa/);assert.equal(doc.querySelector('.cwa-result p').textContent,'Briefing concluído na própria conversa.');assert.doesNotMatch(doc.body.textContent,/Tarefa concluída/);
+test('o ajuste vai para o agente com o que mudar, e o texto sobrevive às atualizações',async()=>{
+ const ui=card(async()=>({item:{...waiting,revision:5,execution:{state:'pending'}},comment:{}}));ui.show({item:waiting,delivery});await ui.press('adjust');
+ assert.match(ui.one('.cwa-form').textContent,/O que mudar\?.*Enviar para Snoop/);assert.equal(ui.doc.activeElement.dataset.field,'note');
+ const field=ui.type('note','Troque o título');field.setSelectionRange(3,3);
+ ui.cards.prepare();ui.one('#host').innerHTML='';ui.cards.attach(ui.one('#host'));ui.show({item:waiting,delivery});
+ assert.equal(ui.one('[data-field="note"]'),field,'the field is the same element');assert.deepEqual([ui.doc.activeElement===field,field.selectionStart,field.value],[true,3,'Troque o título']);
+ await ui.submit();const [[kind,sent]]=ui.calls;assert.equal(kind,'work_comment');
+ assert.deepEqual([sent.body.text,sent.body.mentions,sent.body.delivery_id,sent.body.expected_revision],['@sales Troque o título',['sales'],'d1',4]);
+ assert.match(ui.line(),/^Na fila/);assert.equal(ui.one('.cwa-form'),null);
+});
+
+test('um pedido vazio não sai, e Esc fecha o campo sem perder o texto',async()=>{
+ const ui=card();ui.show({item:waiting,delivery});await ui.press('adjust');await ui.submit();assert.equal(ui.calls.length,0);assert.match(ui.one('[role="alert"]').textContent,/Escreva o que precisa mudar/);
+ ui.type('note','Meio').dispatchEvent(new ui.dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));assert.equal(ui.one('.cwa-form'),null);await ui.press('adjust');assert.equal(ui.one('[data-field="note"]').value,'Meio');
+});
+
+test('sem resposta do servidor, o mesmo pedido é repetido uma vez só',async()=>{
+ const ui=card(async(kind,payload,count)=>{if(count===1)throw Error('offline');return {item:{...item,revision:2,execution:{state:'queued'}}};});ui.show();await ui.press('run');
+ assert.match(ui.one('[role="alert"]').textContent,/Não deu para confirmar/);assert.equal(ui.button('run').disabled,true);
+ await ui.press('again');assert.equal(ui.calls[0][1].body.idempotency_key,ui.calls[1][1].body.idempotency_key);assert.equal(ui.calls[0][1].body.action,'run_now');assert.match(ui.line(),/^Na fila/);
+});
+
+test('voltar depois de um envio sem resposta não trava os botões',async()=>{
+ const ui=card(async(kind,payload,count)=>{if(count===1)throw Error('offline');return {item:{...waiting,revision:5,execution:{state:'pending'}}};});ui.show({item:waiting,delivery});await ui.press('adjust');ui.type('note','Troque');await ui.submit();
+ await ui.press('close-form');assert.ok(ui.button('again'),'the same request can still be sent');await ui.press('again');assert.equal(ui.calls[0][1].body.idempotency_key,ui.calls[1][1].body.idempotency_key);assert.match(ui.line(),/^Na fila/);
+});
+
+test('com a entrega aberta embaixo, só dá para aprovar a versão que está na tela',async()=>{
+ let latest={...delivery,text:'Versão um'},release=null;
+ const ui=card(async kind=>{if(kind!=='work_deliveries')return {item:{...waiting,revision:9,status:'completed'}};if(release)await release;return {deliveries:[latest],capabilities:{approve_delivery:true,request_revision:true}};});
+ ui.show({item:waiting,delivery});await ui.press('see');assert.match(ui.one('.cwa-detail').textContent,/Versão um/);assert.equal(ui.button('approve').disabled,false);
+ let go;release=new Promise(resolve=>{go=resolve;});latest={...delivery,id:'d2',version:2,text:'Versão dois'};ui.show({item:{...waiting,revision:8},delivery:{...delivery,id:'d2',version:2}});
+ assert.equal(ui.button('approve').disabled,true,'the new version is not on the screen yet');assert.equal(ui.button('adjust').disabled,true);
+ go();await tick();await tick();assert.match(ui.one('.cwa-detail').textContent,/Versão dois/);await ui.press('approve');assert.equal(ui.calls.at(-2)[0]==='work_approve'?ui.calls.at(-2)[1].delivery_id:ui.calls.at(-1)[1].delivery_id,'d2');ui.cards.destroy();
+});
+
+test('uma leitura que falha é refeita, e uma versão mais nova pede a conversa de novo',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});const rest=async()=>{for(let i=0;i<20;i++)await Promise.resolve();};let fail=false,latest={...delivery,text:'Versão um'},read=0;
+ const ui=card(async()=>{if(fail)throw Error('offline');return {deliveries:[latest],capabilities:{approve_delivery:true,request_revision:true}};},{onRefresh:()=>read++});Object.defineProperty(ui.doc,'hidden',{value:false});
+ ui.show({item:waiting,delivery});ui.button('see').click();await rest();assert.equal(ui.button('approve').disabled,false);assert.equal(read,0);
+ fail=true;latest={...delivery,id:'d2',version:2,text:'Versão dois'};const next={item:{...waiting,revision:8},delivery:{...delivery,id:'d2',version:2}};ui.show(next);await rest();assert.equal(ui.button('approve').disabled,true);
+ fail=false;t.mock.timers.tick(4000);await rest();assert.match(ui.one('.cwa-detail').textContent,/Versão dois/);assert.equal(ui.button('approve').disabled,false);
+ latest={...delivery,id:'d3',version:3,text:'Versão três'};ui.button('see').click();ui.button('see').click();await rest();assert.equal(ui.button('approve').disabled,true);assert.equal(read,1,'the conversation is asked for what it does not know yet');
+ ui.show({item:{...waiting,revision:12},delivery:{...delivery,id:'d3',version:3}});await rest();assert.equal(ui.button('approve').disabled,false);ui.cards.destroy();
+});
+
+test('depois de um envio sem resposta, o texto não muda até o mesmo pedido ser confirmado',async()=>{
+ const ui=card(async()=>{throw Error('offline');});ui.show({item:waiting,delivery});await ui.press('adjust');ui.type('note','Primeiro');await ui.submit();
+ assert.equal(ui.one('[data-field="note"]').disabled,true);assert.equal(ui.button('send-adjust').disabled,true);assert.equal(ui.button('close-form').disabled,false);assert.ok(ui.button('again'));
+});
+
+test('uma tarefa com entrega que falhou fora de um ajuste nunca recomeça do zero',()=>{
+ const ui=card();ui.show({item:{...waiting,execution:{state:'failed'}},delivery});assert.match(ui.line(),/^Falhou/);assert.deepEqual(ui.buttons(),['Pedir ajuste','Ver o que houve','Ver entrega']);
+});
+
+test('uma recusa que não passa com o tempo diz o motivo, e a decisão de outra pessoa não é pedida aqui',async()=>{
+ const ui=card(async()=>{throw Object.assign(Error('Escolha um agente responsável.'),{status:409,code:'work_execution_profile_required'});});ui.show();await ui.press('run');assert.match(ui.one('[role="alert"]').textContent,/Escolha um agente responsável/);
+ ui.show({item:{...item,revision:2,execution:{state:'waiting_for_approval',conversation_private:true}}});assert.match(ui.line(),/^Esperando a decisão de quem pediu/);assert.deepEqual(ui.buttons(),['Acompanhar','Cancelar']);
+});
+
+test('uma tarefa que mudou enquanto isso explica e mostra a versão nova',async()=>{
+ let read=0;const ui=card(async()=>{throw Object.assign(Error('x'),{status:409,code:'work_revision_conflict'});},{onRefresh:()=>read++});ui.show({item:waiting,delivery});await ui.press('approve');
+ assert.match(ui.one('[role="alert"]').textContent,/A tarefa mudou/);assert.equal(ui.one('[data-work-action="again"]'),null);assert.equal(read,1);
+});
+
+test('agendar pede um dia que ainda não passou, muda o horário e cancela',async()=>{
+ const later={...item,revision:2,execution:{state:'pending',execute_at:'2099-01-02T12:00:00.000Z'}};
+ const ui=card(async(kind,payload)=>({item:payload.body.action==='cancel'?{...item,revision:4,execution:{state:'cancelled'}}:{...later,revision:payload.body.expected_revision+1}}));ui.show();await ui.press('schedule');
+ ui.type('when','2020-01-01T09:00');await ui.submit();assert.equal(ui.calls.length,0);assert.match(ui.one('[role="alert"]').textContent,/ainda não passaram/);
+ ui.type('when','2099-01-02T09:00');await ui.submit();assert.deepEqual([ui.calls[0][1].body.action,ui.calls[0][1].body.execute_at,ui.calls[0][1].body.timezone],['schedule','2099-01-02T12:00:00.000Z','America/Sao_Paulo']);
+ assert.match(ui.line(),/^Começa 02\/01\/2099 às 09:00/);assert.deepEqual(ui.buttons(),['Executar agora','Mudar horário','Cancelar']);
+ await ui.press('cancel');assert.equal(ui.calls[1][1].body.action,'cancel');assert.equal('timezone' in ui.calls[1][1].body,false);assert.match(ui.line(),/^Execução cancelada/);
+});
+
+test('uma falha diz o motivo em uma frase, e um ajuste que falhou é pedido de novo com as mesmas palavras',async()=>{
+ const failed={...item,status:'waiting',revision:6,execution:{state:'failed',error:'work_execution_output_missing'}};
+ const ui=card(async()=>({item:{...failed,revision:7,execution:{state:'pending'}}}));ui.show({item:failed});await ui.press('why');assert.match(ui.one('.cwa-why').textContent,/sem escrever uma resposta/);assert.doesNotMatch(ui.doc.body.textContent,/work_execution/);
+ ui.show({item:failed,delivery:{...delivery,adjustment:{text:'@sales Troque o título',profile_id:'sales'}}});assert.match(ui.line(),/^O ajuste não foi concluído/);
+ await ui.press('retry');const [[kind,sent]]=ui.calls;assert.equal(kind,'work_comment');assert.deepEqual([sent.body.text,sent.body.mentions],['@sales Troque o título',['sales']]);
+});
+
+test('sem espaço ao lado, a entrega e as etapas abrem embaixo da linha',async()=>{
+ const running={...item,revision:2,status:'in_progress',execution:{state:'running',run_id:'r9',conversation_id:'c9'}};let state=running;
+ const answers={work_deliveries:()=>state===running?{deliveries:[]}:{deliveries:[{...delivery,text:'Receita <b>120</b>',attachments:[{id:'f1',name:'plano.pdf',mime_type:'application/pdf'}]}],capabilities:{approve_delivery:true,request_revision:true}},get:()=>({conversations:[{id:'c9',runs:[{id:'r9',status:'running',activity:[{seq:1,kind:'tool_started',label:'Lendo arquivos'},{seq:2,kind:'tool_completed',label:'Etapa técnica concluída'},{seq:3,kind:'tool_started',label:'Escrevendo'}]}]}]})};
+ const ui=card(async kind=>answers[kind]());ui.show({item:running});await ui.press('follow');
+ assert.deepEqual([...ui.doc.querySelectorAll('.tw-steps li')].map(el=>el.textContent),['Lendo arquivos','Escrevendo']);assert.match(ui.one('.cwa-detail').textContent,/Reunir os números do mês/);
+ state=waiting;ui.show({item:waiting,delivery});await tick();await tick();assert.match(ui.one('.cwa-detail').textContent,/Receita <b>120<\/b>/);assert.ok(ui.one('[data-media-preview="f1"]'));assert.deepEqual(ui.cards.filesOf('f1').work_id,'work-1');
+ assert.equal(ui.one('.cwa-full').getAttribute('href'),'#work/tasks/work-1');ui.cards.destroy();
+});
+
+test('uma tarefa recusada diz o motivo sem mostrar código interno',()=>{
+ const ui=card();ui.show({result_id:'run-3',work_id:null,item:null,state:'failed',error:'operator_required'});assert.match(ui.doc.body.textContent,/apenas consultar/);assert.doesNotMatch(ui.doc.body.textContent,/operator_required/);
+});
+
+test('a linha fica onde a entrega chegou; o que espera a pessoa fica no fim',()=>{
+ const messages=[{role:'user',created_at:'2026-12-30T12:00:00Z'},{role:'assistant',run_id:'run-1',created_at:'2026-12-30T12:01:00Z'},{role:'user',created_at:'2026-12-30T12:02:00Z'},{role:'assistant',run_id:'run-2',created_at:'2026-12-30T12:03:00Z'},{role:'user',created_at:'2026-12-30T12:10:00Z'}];
+ const at=(change,list=messages,more)=>placeWork([{...action,...change}],list,{more}).get('work:work-1');
+ assert.equal(at({}),1,'where it was asked');assert.equal(at({item:waiting,delivery}),3,'after what was said before the delivery arrived');
+ assert.equal(at({item:waiting,delivery:{...delivery,created_at:'2026-12-30T12:00:59Z'}}),1);
+ assert.equal(at({item:{...item,status:'waiting',execution:{state:'failed'}}}),'end');assert.equal(at({item:{...item,execution:{state:'waiting_for_approval'}}}),'end');
+ assert.equal(at({},messages.slice(2),true),'hidden','it comes back with the older messages');assert.equal(at({item:{...item,execution:{state:'running'}}},messages.slice(2),true),'end');
+});
+
+test('na conversa, a linha entra depois da resposta e não volta para o fim',async t=>{
+ const dom=new JSDOM('<main></main>',{url:'https://doers.test/'});globalThis.window=dom.window;globalThis.document=window.document;
+ const said=(id,role,minute,run_id)=>({id,role,profile_id:role==='user'?null:'sales',run_id,text:'Texto '+id,created_at:`2026-12-30T12:0${minute}:00Z`});
+ const chat={id:'c1',kind:'chat',title:'Plano',profile_ids:['sales'],status:'completed',created_at:'2026-12-30T12:00:00Z',messages:[said('a','user',0),said('b','assistant',1,'run-1'),said('c','user',6),said('d','assistant',7,'run-2')],runs:[],work_actions:[{...action,state:'completed',item:{...waiting,result_id:'run-1',execution:{state:'unscheduled'}},delivery:{...delivery,created_at:'2026-12-30T12:01:00Z'}}]};
+ const ui=mountOfficeActions(document.querySelector('main'),{profiles:[{id:'sales',name:'Snoop'}],selectedProfile:'sales',onAction:async()=>({enabled:true,capabilities:{chat:true},conversations:[structuredClone(chat)]})});
+ t.after(()=>{ui.destroy();dom.window.close();delete globalThis.window;delete globalThis.document;});
+ await tick();ui.show('chat',{conversationId:chat.id,focus:false});await tick();
+ const row=document.querySelector('.cwa-card');assert.equal(row.parentElement.previousElementSibling.textContent.includes('Texto b'),true);assert.equal(row.parentElement.nextElementSibling.textContent.includes('Texto c'),true);
+ chat.messages.push(said('e','user',9));ui.show('chat',{conversationId:chat.id,focus:false});await tick();await tick();
+ assert.equal(document.querySelector('.cwa-card'),row);assert.equal(document.querySelectorAll('.cwa-card').length,1);assert.equal(row.isConnected,true);
+});
+
+test('no Office, o arquivo da entrega aberta fica no lugar quando a conversa cresce',async t=>{
+ const dom=new JSDOM('<main></main>',{url:'https://doers.test/'});globalThis.window=dom.window;globalThis.document=window.document;
+ const file={id:'f1',name:'plano.pdf',mime_type:'application/pdf',size_bytes:9},said=(id,role,minute,run_id)=>({id,role,profile_id:role==='user'?null:'sales',run_id,text:'Texto '+id,created_at:`2026-12-30T12:0${minute}:00Z`,attachments:id==='b'?[file]:[]});
+ const chat={id:'c1',kind:'chat',title:'Plano',profile_ids:['sales'],status:'completed',created_at:'2026-12-30T12:00:00Z',messages:[said('a','user',0),said('b','assistant',1,'run-1')],runs:[],work_actions:[{...action,state:'completed',item:{...waiting,execution:{state:'unscheduled'}},delivery}]};
+ const ui=mountOfficeActions(document.querySelector('main'),{profiles:[{id:'sales',name:'Snoop'}],selectedProfile:'sales',onAction:async kind=>kind==='work_deliveries'?{deliveries:[{...delivery,text:'x',attachments:[file]}],capabilities:{}}:{enabled:true,capabilities:{chat:true,media:true},conversations:[structuredClone(chat)]}});
+ t.after(()=>{ui.destroy();dom.window.close();delete globalThis.window;delete globalThis.document;});const rest=async()=>{for(let i=0;i<6;i++)await tick();};
+ await rest();ui.show('chat',{conversationId:'c1',focus:false});await rest();document.querySelector('[data-work-action="see"]').click();await rest();
+ const places=()=>['.cwa-detail','.oa-message'].map(where=>document.querySelectorAll(where+' .oa-media-attachment').length);assert.deepEqual(places(),[1,1]);
+ chat.messages.push(said('e','user',9));ui.show('chat',{conversationId:'c1',focus:false});await rest();assert.deepEqual(places(),[1,1]);
 });
 
 test('uma conversa iniciada antes da mudança de uma regra oficial avisa; a nova não',async t=>{

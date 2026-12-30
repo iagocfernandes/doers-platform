@@ -1,5 +1,6 @@
 import {escapeHTML as esc,icon} from './ui.js';
 import {expandIcon,expandLabel,grip} from './side-panel.js';
+import {adjustBody,adjustLimit,isWorking,readTaskWork,refusalText,taskSituation,taskWorkMarkup} from './task-work.js';
 import {WORK_NAME,WORK_STATUS,dueText,refOf,splitRef,statusMark,workHash} from './work-cards.js';
 
 const PAGE='.wb-body [contenteditable="true"],.wb-body :is(input,textarea,select),dialog,[role="dialog"],[role="menu"],details[open]';
@@ -8,15 +9,19 @@ const OPEN='Abrir no Work';
 
 /** A task, a page or a database open beside the conversation, where files also open. Pages and databases are the real ones:
  *  the same editor, the same saving and the same care when two people change them. `scope()` gives what they need to talk to the server. */
-export function createWorkBeside(host,{ask,cards,scope,renderText,canEdit=()=>false,context=()=>'',onOpen=()=>{},stage=null}){
- let pane=null,item=null,trail=[],focused=false,loadedContext='',invoker=null,dead=false,ticket=0;
+export function createWorkBeside(host,{ask,cards,scope,renderText,canEdit=()=>false,context=()=>'',onOpen=()=>{},stage=null,decide=()=>false,onChanged=()=>{},onDrawn=()=>{}}){
+ let pane=null,item=null,trail=[],focused=false,loadedContext='',invoker=null,dead=false,ticket=0,reads=0;
  let pages=null,pagesHost=null,task=null,closing=false,busy=false,problem='',operation=null,seen=0,stuck=false,barred=false;
+ let work=null,cameTo='',adjusting=false,pulse=null;
  const drawn=new WeakMap();
  /** What was being written about a task that is not closed yet. It waits while the person looks at something else. */
- const outcomes=new Map();
+ const outcomes=new Map(),notes=new Map();
+ /** The files of the deliveries seen here, with the task that lets each one be read. */
+ const reach=new Map();
+ const filesOf=id=>reach.get(id)||null;
  const put=(selector,html)=>{const part=pane.querySelector(selector);if(drawn.get(part)===html)return;const active=document.activeElement,held=part.contains(active)?active.dataset?.workBeside:'';part.innerHTML=html;drawn.set(part,html);if(held)part.querySelector(`[data-work-beside="${held}"]`)?.focus({preventScroll:true});};
  const current=()=>item?refOf(item.kind,item.id):'';
- const cardOf=ref=>ref&&host.querySelector(`[data-work-open="${CSS.escape(ref)}"],[data-work-ref="${CSS.escape(ref)}"]`);
+ const cardOf=ref=>ref&&host.querySelector(`[data-work-open="${CSS.escape(ref)}"],[data-task-open="${CSS.escape(ref)}"],[data-work-ref="${CSS.escape(ref)}"]`);
  const hub=()=>stage?stage.hub:host.querySelector('.oa-hub');
 
  /* Pages and databases keep one mount while the conversation lives, so that what is still being saved is never cut short. */
@@ -43,18 +48,18 @@ export function createWorkBeside(host,{ask,cards,scope,renderText,canEdit=()=>fa
 
  function close(restoreFocus=false){
   if(!item)return;
-  ticket++;item=null;trail=[];focused=false;task=null;closing=false;problem='';operation=null;rest();
+  clearTimeout(pulse);ticket++;item=null;trail=[];focused=false;task=null;work=null;adjusting=false;closing=false;problem='';operation=null;rest();
   pane?.remove();pane=null;hub()?.classList.remove('has-file-document','is-file-focused');
   cards.sync();stage?.onClose();
-  if(restoreFocus){const ref=invoker?.dataset.workOpen||invoker?.dataset.workRef||'';(invoker?.isConnected?invoker:cardOf(ref)||host.querySelector('[name="work-prompt"],.ch-compose textarea'))?.focus({preventScroll:true});}
+  if(restoreFocus){const ref=invoker?.dataset.workOpen||invoker?.dataset.workRef||cameTo;(invoker?.isConnected?invoker:cardOf(ref)||host.querySelector('[name="work-prompt"],.ch-compose textarea'))?.focus({preventScroll:true});}
  }
  async function open(ref,button=null,{deeper=false,complete=false}={}){
   if(ref===current()&&!complete){close(true);return;}
   const fresh=!item,mine=++ticket,next=splitRef(ref);
   if(deeper&&item)trail.push(item);else if(!deeper)trail=[];
-  if(button)invoker=button;
-  if(ref!==current()){task=null;operation=null;problem='';}
-  item=next;closing=complete;loadedContext=context();
+  if(button){invoker=button;cameTo=ref;}
+  if(ref!==current()){task=null;work=null;operation=null;problem='';}
+  item=next;closing=complete;adjusting=false;loadedContext=context();
   if(fresh)onOpen();
   if(dead||!item)return;
   sync();if(!pane)return;
@@ -76,18 +81,28 @@ export function createWorkBeside(host,{ask,cards,scope,renderText,canEdit=()=>fa
   }catch{if(mine!==ticket||!pane)return;stuck=true;put('.wb-body','<p class="oa-file-notice" role="alert">Não deu para abrir agora. Feche e tente de novo.</p>');}
  }
 
- /* A task is read and closed here; everything else about it is in the workspace. */
+ /* A task is read, reviewed and closed here; everything else about it is in the workspace. */
  async function load(){
-  const mine=ticket,{id}=item;
-  try{const result=await ask('work_get',{work_id:id});if(dead||mine!==ticket)return;task=result?.item||null;seen=task?.revision||0;}
-  catch(error){if(dead||mine!==ticket)return;if(!task||[401,403,404].includes(error?.status)){task=null;problem=error?.status===404?'Esta tarefa não está mais disponível.':'Não deu para abrir a tarefa agora. Feche e tente de novo.';}}
-  sync();
+  // Of two readings at once only the last one counts, whichever answers first.
+  const mine=ticket,turn=++reads,{id}=item,late=()=>dead||mine!==ticket||turn!==reads;let fresh=null;
+  try{
+   const result=await ask('work_get',{work_id:id});if(late())return;task=result?.item||null;seen=task?.revision||0;
+   // What the task is appears at once; the delivery and the steps follow.
+   if(!work)sync();
+   if(task){fresh=await readTaskWork(ask,task).catch(()=>work||{delivery:null,run:null,unread:true});if(late())return;}
+   if(fresh){work=fresh;for(const file of fresh.delivery?.attachments||[])reach.set(file.id,{work_id:id,list:fresh.delivery.attachments});}
+  }
+  catch(error){if(late())return;if(!task||[401,403,404].includes(error?.status)){task=null;problem=error?.status===404?'Esta tarefa não está mais disponível.':'Não deu para abrir a tarefa agora. Feche e tente de novo.';}}
+  // The work began: the change was taken, even when its answer was lost.
+  if(adjusting&&isWorking(task)){adjusting=false;problem='';if(operation){operation=null;notes.delete(refOf('task',id));}}
+  sync();if(fresh)onDrawn();
+  clearTimeout(pulse);if(isWorking(task)||task&&work?.unread)pulse=setTimeout(function again(){if(dead||mine!==ticket)return;if(document.hidden||busy)pulse=setTimeout(again,4000);else void load();},4000);
  }
  async function change(id,revision,values){
   const same=JSON.stringify([id,values,revision]);if(operation?.same!==same)operation={same,key:crypto.randomUUID()};
   const result=await ask('work_update',{work_id:id,body:{...values,expected_revision:revision,idempotency_key:operation.key}});operation=null;return result;
  }
- const reason=error=>({work_execution_active:'O agente está trabalhando nesta tarefa. Espere ele terminar.',work_revision_conflict:'A tarefa mudou enquanto você olhava. Confira e tente de novo.'})[error?.code]||(error?.status===409?'A tarefa mudou enquanto você olhava. Confira e tente de novo.':error?.message||'Não deu para salvar agora. Tente de novo.');
+ const reason=refusalText;
  async function save(values){
   if(busy||!task)return;
   busy=true;problem='';const mine=ticket,{id}=task;sync();
@@ -96,7 +111,31 @@ export function createWorkBeside(host,{ask,cards,scope,renderText,canEdit=()=>fa
   finally{busy=false;}
   if(dead)return;
   if(mine===ticket&&item)await load();
-  cards.sync({now:true});
+  cards.sync({now:true});onChanged();
+ }
+ /** Approving, asking for a change, starting again or stopping: the same request is repeated until the server answers it. */
+ async function act(kind,payload,mark=null){
+  if(busy||!task)return;
+  const mine=ticket,{id}=task,same=JSON.stringify([kind,id,mark||[payload,task.revision]]);
+  if(operation?.same!==same)operation={same,request:{...payload,work_id:id,body:{...payload.body,expected_revision:task.revision,idempotency_key:crypto.randomUUID()}}};
+  busy=true;problem='';sync();
+  try{
+   await ask(kind,operation.request);
+   operation=null;if(kind==='work_comment')notes.delete(refOf('task',id));if(mine===ticket)adjusting=false;
+  }catch(error){if([400,401,403,404,409,422].includes(error?.status))operation=null;if(mine===ticket)problem=reason(error);}
+  finally{busy=false;}
+  if(dead)return;
+  if(mine===ticket&&item)await load();
+  cards.sync({now:true});onChanged();
+ }
+ const worker=()=>task.assignee_profile_id||work?.delivery?.profile_id||'';
+ const workerName=()=>cards.agentName(worker());
+ function sendNote(){const text=(notes.get(current())||'').trim();if(text&&work?.delivery)void act('work_comment',{body:adjustBody(text,worker(),work.delivery.id)},text);}
+ async function answer(choice){
+  const run=work?.run;if(busy||!run?.approval)return;const mine=ticket;busy=true;problem='';sync();
+  try{await ask('approval',{run_id:run.id,request_id:run.approval.request_id,choice});}catch(error){if(mine===ticket)problem=reason(error);}
+  finally{busy=false;}
+  if(dead)return;if(mine===ticket&&item)await load();onChanged();
  }
  const needsOutcome=()=>!!task&&!task.outcome&&!task.result_id;
  function setStatus(status){if(status===task?.status)return;if(status==='completed'&&needsOutcome()){closing=true;sync();pane.querySelector('.wb-outcome')?.focus({preventScroll:true});return;}void save({status});}
@@ -116,21 +155,25 @@ export function createWorkBeside(host,{ask,cards,scope,renderText,canEdit=()=>fa
  function taskMarkup(){
   if(!task)return `<p class="oa-file-notice" role="status">${esc(problem||'Abrindo a tarefa…')}</p>`;
   const due=dueText(task.due_at,['completed','cancelled'].includes(task.status)),who=cards.get(current()),edit=canEdit();
-  return `<article class="wb-task"><h3 class="wb-title">${esc(task.title)}</h3><dl><dt>Situação</dt><dd>${edit?`<label class="wb-status is-${esc(task.status)}"><span class="oa-sr-only">Situação</span><select data-work-beside="status">${Object.entries(WORK_STATUS).map(([key,label])=>`<option value="${key}" ${key===task.status?'selected':''}>${label}</option>`).join('')}</select></label>`:statusMark(task.status)}</dd><dt>Responsável</dt><dd>${esc(who&&!who.unavailable?cards.personName(who):'')}</dd><dt>Prazo</dt><dd${due?.late?' class="is-late"':''}>${esc(due?.text||'Sem prazo')}</dd></dl>${task.description?`<h4>Detalhes</h4><div class="wb-text cv-said">${renderText(task.description)}</div>`:''}${task.expected_delivery?`<h4>Entrega esperada</h4><div class="wb-text cv-said">${renderText(task.expected_delivery)}</div>`:''}${task.outcome?`<h4>O que foi realizado</h4><div class="wb-text cv-said">${renderText(task.outcome)}</div>`:''}</article>`;
+  return `<article class="wb-task"><h3 class="wb-title">${esc(task.title)}</h3><dl><dt>Situação</dt><dd>${edit?`<label class="wb-status is-${esc(task.status)}"><span class="oa-sr-only">Situação</span><select data-work-beside="status">${Object.entries(WORK_STATUS).map(([key,label])=>`<option value="${key}" ${key===task.status?'selected':''}>${label}</option>`).join('')}</select></label>`:statusMark(task.status)}</dd><dt>Responsável</dt><dd>${esc(who&&!who.unavailable?cards.personName(who):'')}</dd><dt>Prazo</dt><dd${due?.late?' class="is-late"':''}>${esc(due?.text||'Sem prazo')}</dd></dl>${work?.unread?'<p class="tw-note" role="status">Não deu para ler a entrega agora. Tentando de novo…</p>':work?taskWorkMarkup(task,work,{renderText,decide:decide()}):''}${task.description?`<h4>Detalhes</h4><div class="wb-text cv-said">${renderText(task.description)}</div>`:''}${task.expected_delivery?`<h4>Entrega esperada</h4><div class="wb-text cv-said">${renderText(task.expected_delivery)}</div>`:''}${task.outcome&&!work?.delivery&&!work?.unread&&!isWorking(task)?`<h4>O que foi realizado</h4><div class="wb-text cv-said">${renderText(task.outcome)}</div>`:''}</article>`;
  }
  /** The field where the person writes the result is drawn once: a reading must not touch it. */
  function footer(){
   const foot=pane.querySelector('.wb-foot');
-  foot.hidden=!task||!canEdit();
+  foot.hidden=!task||!work||work.unread||!canEdit();
   if(foot.hidden)return;
-  const mode=closing?'form':task.status==='completed'?'reopen':task.status==='cancelled'?'none':'complete';
+  const now=taskSituation(task,work?.delivery).key,agent=!!task.assignee_profile_id;
+  const mode=closing?'form':task.status==='completed'?'reopen':task.status==='cancelled'?'none':adjusting&&work?.delivery?.can_adjust?'adjust':['running','scheduled','decision'].includes(now)?'working':now==='failed'&&agent&&!work?.delivery?'again':work?.delivery?.can_approve?'review':'complete';
   if(foot.dataset.mode!==mode){
    const held=foot.contains(document.activeElement);foot.dataset.mode=mode;
-   foot.innerHTML=mode==='form'?'<form class="wb-close"><label>O que foi realizado?<textarea class="wb-outcome" rows="3" maxlength="8000" required></textarea></label><p class="wb-problem" role="alert"></p><div><button type="submit" class="wb-button is-strong">Registrar conclusão</button><button type="button" class="wb-button" data-work-beside="cancel">Cancelar</button></div></form>'
+   foot.innerHTML=mode==='adjust'?`<form class="wb-close" data-form="adjust"><label>O que mudar?<textarea class="wb-note" rows="3" maxlength="${adjustLimit(worker())}" required></textarea></label><p class="wb-problem" role="alert"></p><div><button type="submit" class="wb-button is-strong">Enviar para ${esc(workerName())}</button><button type="button" class="wb-button" data-work-beside="cancel">Voltar</button></div></form>`
+    :mode==='review'||mode==='again'||mode==='working'?`<p class="wb-problem" role="alert"></p>${mode==='review'?'<button type="button" class="wb-button is-strong" data-work-beside="approve">Aprovar</button><button type="button" class="wb-button" data-work-beside="adjust">Pedir ajuste</button>':mode==='again'?'<button type="button" class="wb-button is-strong" data-work-beside="again">Tentar de novo</button>':'<button type="button" class="wb-button" data-work-beside="stop">Cancelar execução</button>'}`
+    :mode==='form'?'<form class="wb-close"><label>O que foi realizado?<textarea class="wb-outcome" rows="3" maxlength="8000" required></textarea></label><p class="wb-problem" role="alert"></p><div><button type="submit" class="wb-button is-strong">Registrar conclusão</button><button type="button" class="wb-button" data-work-beside="cancel">Cancelar</button></div></form>'
     :`<p class="wb-problem" role="alert"></p>${mode==='none'?'':`<button type="button" class="wb-button ${mode==='complete'?'is-strong':''}" data-work-beside="${mode}">${mode==='complete'?'Concluir tarefa':'Reabrir tarefa'}</button>`}`;
    if(mode==='form')foot.querySelector('.wb-outcome').value=outcomes.get(current())||'';
+   if(mode==='adjust')foot.querySelector('.wb-note').value=notes.get(current())||'';
    // Whoever was using these buttons goes on from the ones that took their place.
-   if(held)(foot.querySelector('.wb-outcome,button')||pane.querySelector('.wb-body')).focus({preventScroll:true});
+   if(held)(foot.querySelector('.wb-outcome,.wb-note,button')||pane.querySelector('.wb-body')).focus({preventScroll:true});
   }
   foot.querySelector('.wb-problem').textContent=problem;foot.hidden=mode==='none'&&!problem;
   foot.setAttribute('aria-busy',String(busy));
@@ -163,11 +206,12 @@ export function createWorkBeside(host,{ask,cards,scope,renderText,canEdit=()=>fa
  function expand(){if(stage)stage.widen(!stage.wide());else{focused=!focused;sync();}}
  function back(){
   const before=trail.pop();if(!before){close(true);return;}
-  const mine=++ticket;item=before;task=null;closing=false;problem='';sync();cards.sync();
+  const mine=++ticket;clearTimeout(pulse);item=before;task=null;work=null;adjusting=false;closing=false;problem='';sync();cards.sync();
   if(before.kind==='task'){rest();void load();}else void show(mine);
  }
  const click=event=>{
   if(!pane?.contains(event.target))return;
+  const choice=event.target.closest('[data-task-decision]');if(choice){void answer(choice.dataset.taskDecision);return;}
   const button=event.target.closest('[data-work-beside]');if(!button||button.tagName==='SELECT')return;
   const what=button.dataset.workBeside;
   if(what==='back')back();
@@ -176,21 +220,25 @@ export function createWorkBeside(host,{ask,cards,scope,renderText,canEdit=()=>fa
   else if(what==='complete')setStatus('completed');
   else if(what==='reopen')void save({status:'todo'});
   else if(what==='cancel')leaveForm();
+  else if(what==='approve')void act('work_approve',{delivery_id:work.delivery.id,body:{}});
+  else if(what==='adjust'){adjusting=true;problem='';sync();pane.querySelector('.wb-note')?.focus({preventScroll:true});}
+  else if(what==='again')void act('work_execute',{body:{action:'run_now',timezone:'America/Sao_Paulo'}});
+  else if(what==='stop')void act('work_execute',{body:{action:'cancel'}});
  };
- function leaveForm(){closing=false;problem='';sync();pane.querySelector('[data-work-beside="complete"]')?.focus({preventScroll:true});}
- const input=event=>{if(pane?.contains(event.target)&&event.target.matches('.wb-outcome'))outcomes.set(current(),event.target.value);};
+ function leaveForm(){const from=adjusting?'adjust':'complete';closing=false;adjusting=false;problem='';sync();pane.querySelector(`[data-work-beside="${from}"]`)?.focus({preventScroll:true});}
+ const input=event=>{if(pane?.contains(event.target)&&event.target.matches('.wb-outcome'))outcomes.set(current(),event.target.value);else if(pane?.contains(event.target)&&event.target.matches('.wb-note'))notes.set(current(),event.target.value);};
  const choose=event=>{if(pane?.contains(event.target)&&event.target.dataset.workBeside==='status'){const wanted=event.target.value;event.target.value=task.status;setStatus(wanted);}};
- const submit=event=>{if(!pane?.contains(event.target)||!event.target.matches('.wb-close'))return;event.preventDefault();const text=(outcomes.get(current())||'').trim();if(text)void save({status:'completed',outcome:text});};
+ const submit=event=>{if(!pane?.contains(event.target)||!event.target.matches('.wb-close'))return;event.preventDefault();if(event.target.dataset.form==='adjust'){sendNote();return;}const text=(outcomes.get(current())||'').trim();if(text)void save({status:'completed',outcome:text});};
  const keydown=event=>{
   if(!item||event.key!=='Escape'||host.querySelector('.oa-pick-panel,.ch-menu,.wc-menu'))return;
-  if(pane?.contains(event.target)&&event.target.closest(PAGE))return;
+  if(event.target.closest('.cwa-form')||pane?.contains(event.target)&&event.target.closest(PAGE))return;
   event.preventDefault();event.stopPropagation();
-  if(event.target.matches('.wb-outcome')){if(!busy)leaveForm();return;}
+  if(event.target.matches('.wb-outcome,.wb-note')){if(!busy)leaveForm();return;}
   if(stage?stage.wide():focused)expand();else close(true);
  };
  host.addEventListener('click',click);host.addEventListener('input',input);host.addEventListener('change',choose);host.addEventListener('submit',submit);host.addEventListener('keydown',keydown,true);
- return {open,close,sync,tick,current,isOpen:()=>!!item,destroy(){
-  dead=true;ticket++;item=null;pages?.setVisible(false);pages?.destroy();pages=null;pane?.remove();pane=null;
+ return {open,close,sync,tick,current,filesOf,isOpen:()=>!!item,destroy(){
+  dead=true;clearTimeout(pulse);ticket++;item=null;pages?.setVisible(false);pages?.destroy();pages=null;pane?.remove();pane=null;
   host.removeEventListener('click',click);host.removeEventListener('input',input);host.removeEventListener('change',choose);host.removeEventListener('submit',submit);host.removeEventListener('keydown',keydown,true);
  }};
 }

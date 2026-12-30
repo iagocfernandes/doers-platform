@@ -75,6 +75,7 @@ As páginas do Work e a barra lateral delas seguem medidas próprias, aprovadas 
 ## Itens do Work em uma conversa
 
 - O cartão tem uma moldura só. A base mostra até três registros; o resto abre ao lado (`dist/work-cards.js`, `dist/work-cards.css`).
+- Uma tarefa pedida na conversa ocupa uma linha, com os botões da [situação em que está](../decisoes/27-conversa-direta-com-o-agente.md#tarefa-na-conversa). Só o primeiro botão pode ser azul.
 - Tudo o que abre ao lado usa o mesmo lugar, os mesmos botões e a mesma tecla Esc: arquivo, tarefa, página, base e tópico (`dist/side-panel.js`). Abrir um fecha o outro.
 - Ao lado fica o conteúdo. Mudar a estrutura fica no Work, a um toque no topo do painel.
 - Uma leitura nova nunca apaga o que a pessoa está escrevendo, nem tira o foco do teclado.

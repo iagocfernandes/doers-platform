@@ -179,7 +179,8 @@ class OfficeChatWork:
         result = []
         budget = 256 * 1024
         for row in rows:
-            item = self.office.work_registry.entry(self.office.work_registry.owned(context, row['work_id']), context) if row['work_id'] else None
+            task = self.office.work_registry.owned(context, row['work_id']) if row['work_id'] else None
+            item = self.office.work_registry.entry(task, context) if task is not None else None
             authority = self.authority(row['run']) or {'members': []}
             if item:
                 item['assignee_name'] = next((member['name'] for member in authority['members']
@@ -191,7 +192,8 @@ class OfficeChatWork:
                 if state in ('failed', 'interrupted') and not error:
                     error = 'work_execution_failed'
             card = {'result_id': row['run'], 'action': row['action'], 'state': state,
-                    'error': error, 'work_id': row['work_id'], 'item': item}
+                    'error': error, 'work_id': row['work_id'], 'item': item,
+                    'delivery': self.office.work_deliveries.summary(context, task) if task is not None else None}
             size = len(json.dumps(card, ensure_ascii=False).encode())
             if size > budget:
                 break

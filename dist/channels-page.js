@@ -453,7 +453,7 @@ export function createChannels({pane,ask,kit,onRoute,onChange,onWork=null}){
  const kept=new Map();
  // The same file is on the screen, in the panel and in the download: it comes once.
  function fetched(id){
-  if(!kept.has(id)){const coming=Promise.resolve().then(()=>ask('media',{channel_id:here?.id,attachment_id:id}));kept.set(id,coming);coming.catch(()=>kept.delete(id));if(kept.size>8)kept.delete(kept.keys().next().value);}
+  if(!kept.has(id)){const coming=Promise.resolve().then(()=>{const from=beside.filesOf(id);return ask('media',from&&!owner(id)?{attachment_id:id,work_id:from.work_id}:{channel_id:here?.id,attachment_id:id});});kept.set(id,coming);coming.catch(()=>kept.delete(id));if(kept.size>8)kept.delete(kept.keys().next().value);}
   return kept.get(id);
  }
  const media=createOfficeMedia(pane,{findWork:(kind,q)=>ask('work_cards_find',{kind,q}),onAction:(action,payload)=>action==='media'?fetched(payload.attachment_id):ask(action,payload),
@@ -471,8 +471,8 @@ export function createChannels({pane,ask,kit,onRoute,onChange,onWork=null}){
    onClose:()=>{const back=spots;spots=null;if(!here||!back)return;paint();for(const [{scroll,shown:place},before,top,near] of back)if(place===before)scroll.scrollTop=near?scroll.scrollHeight:top;markRead();}};
  const files=createChatFilePreview(pane,{onAction:(action,payload)=>action==='media'?fetched(payload.attachment_id):ask(action,payload),renderText:richText,
   context:()=>here?channelRoute(here.id,here.thread||here.routine):'',
-  attachments:id=>{const post=owner(id);if(post&&!post.removed)shown=post;return list(shown?.attachments);},
-  renderControls:()=>`<small class="ch-scope">Todos em #${esc(room()?.channel?.name||'')} podem abrir.</small>`,
+  attachments:id=>{const post=owner(id),from=!post&&beside.filesOf(id);if(from){shown=null;return from.list;}if(post&&!post.removed)shown=post;return list(shown?.attachments);},
+  renderControls:()=>shown?`<small class="ch-scope">Todos em #${esc(room()?.channel?.name||'')} podem abrir.</small>`:'',
   canAsk:()=>!!maker(shown)&&!!room()?.channel?.can_write,onAsk:askChange,
   onOpen:()=>{beside.close();remember();},stage});
  // Tasks, pages and databases of a message: cards that show the item as it is now, and the item beside the channel.
@@ -480,7 +480,7 @@ export function createChannels({pane,ask,kit,onRoute,onChange,onWork=null}){
  const items=createWorkCards(pane,{ask,agentName:pid=>nameOf(agent(pid)),canEdit,also:()=>beside.isOpen()?[beside.current()]:[],
   onOpen:onWork?(ref,link)=>void beside.open(ref,link):null,onTick:(ref,button)=>void beside.tick(ref,button),isOpen:ref=>beside.current()===ref,onRead:()=>beside.sync(),
   steady:change=>{const ends=Object.values(columns).filter(atEnd);change();for(const {scroll} of ends)scroll.scrollTop=scroll.scrollHeight;}});
- const beside=createWorkBeside(pane,{ask,cards:items,scope:onWork,renderText:richText,canEdit,context:()=>here?channelRoute(here.id,here.thread||here.routine):'',onOpen:()=>{files.close();remember();},stage});
+ const beside=createWorkBeside(pane,{ask,cards:items,scope:onWork,renderText:richText,canEdit,onDrawn:()=>media.pictures(),context:()=>here?channelRoute(here.id,here.thread||here.routine):'',onOpen:()=>{files.close();remember();},stage});
  /** The agent that made what is in the message, also when a person brought it. */
  const maker=post=>post?.profile_id||post?.via_profile_id||'';
  /** The change is asked in the topic of the file, to the agent that made it. */
