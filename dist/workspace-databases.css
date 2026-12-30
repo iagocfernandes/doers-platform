@@ -245,19 +245,20 @@ button.ws-relation:hover {background: var(--ws-hover) !important}
 .ws-props__value:focus-visible {outline: 2px solid var(--ws-blue);outline-offset: -2px}
 .ws-props__empty {color: var(--ws-ink-3)}
 
-/* A record beside what is being seen */
-.workspace-peek {position: absolute;z-index: 30;top: 0;right: 0;bottom: 0;display: flex;flex-direction: column;box-sizing: border-box;width: max(50vw, 480px);max-width: 100%;border-left: 1px solid var(--ws-edge);background: var(--ws-bg);box-shadow: -14px 0 34px #1919190f;opacity: 0;transform: translateX(24px);transition: transform .2s ease, opacity .2s ease}
+/* A record beside what is being seen: it stays with the screen while the page behind it scrolls. */
+.workspace-peek {position: fixed;z-index: 30;top: 0;right: 0;bottom: 0;display: flex;flex-direction: column;box-sizing: border-box;width: max(50vw, 480px);max-width: 100%;border-left: 1px solid var(--ws-edge);background: var(--ws-bg);box-shadow: -14px 0 34px #1919190f;opacity: 0;transform: translateX(24px);transition: transform .2s ease, opacity .2s ease}
 .workspace-peek[hidden] {display: none}
 .workspace-peek.is-open {opacity: 1;transform: none}
 /* Its two buttons stand at the start of the bar the page already has. */
 .workspace-peek__bar {position: absolute;z-index: 8;top: 0;left: 10px;display: flex;align-items: center;gap: 2px;height: 44px}
 .workspace-peek .workspace-pages__toolbar {padding-left: 72px}
-.workspace-peek__body {flex: 1;min-height: 0;overflow: auto}
+.workspace-peek__body {flex: 1;min-height: 0;overflow: auto;overscroll-behavior: contain}
 .workspace-pages.is-beside .ws-screen {padding: 14px 20px 40px}
 .workspace-pages.is-beside .ws-screen .ws-screen__title {display: none}
 .task-linked-view__rows:has(> .ws-base) {overflow: visible}
 @media (prefers-reduced-motion: reduce) {.workspace-peek, .ws-table__edge::after {transition: none}}
 @media (max-width: 760px) {
+  .workspace-peek {bottom: var(--tab-bar-height, 0px);width: 100%}
   .ws-screen {padding: 20px 0 64px}
   .ws-props__row {grid-template-columns: 116px minmax(0, 1fr)}
   .ws-rule {grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 28px}

@@ -276,6 +276,27 @@ try {
   await page.waitForFunction(() => document.querySelector('textarea[aria-label="Título da página"]')?.value === 'um');
   assert.deepEqual(await shape(), ['p:fim']);
 
+  // A page whose first block is a page opens with nothing marked; the mark comes when somebody picks the block.
+  await newPage('Começo');
+  await page.keyboard.type('primeira');
+  await over('primeira');
+  await grip.click();
+  await page.keyboard.type('pagina');
+  await workspace.getByRole('option', {name: /^Página/}).first().click();
+  const first = workspace.locator('.workspace-page-link', {hasText: 'primeira'});
+  const marked = () => first.evaluate(node => getComputedStyle(node, '::after').content !== 'none');
+  await first.waitFor();
+  await saved();
+  await button('Gestos', tree).click();
+  await line('Plano').waitFor();
+  await button('Começo', tree).click();
+  await first.waitFor();
+  assert.equal(await marked(), false, 'nothing is marked before somebody picks');
+  await first.hover();
+  await grip.click();
+  assert.equal(await marked(), true, 'the picked block is marked');
+  await press('Escape');
+
   // A block goes to another page and comes back, whole, with both pages kept.
   await newPage('Origem');
   await page.keyboard.type('- vai');
@@ -324,7 +345,9 @@ try {
   await button('Gestos', tree).click();
   await line('Plano').waitFor();
   await page.goto(address);
-  await text.locator('.ProseMirror-selectednode', {hasText: 'junto'}).waitFor();
+  const reached = text.locator('.ProseMirror-selectednode', {hasText: 'junto'});
+  await reached.waitFor();
+  assert.notEqual(await reached.evaluate(node => getComputedStyle(node, '::after').content), 'none', 'the block of the address is marked');
 
   // On a phone the handle is at the foot of the screen, for the line with the cursor.
   await page.setViewportSize({width: 390, height: 844});

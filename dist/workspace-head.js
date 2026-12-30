@@ -32,8 +32,9 @@ export function createPageHead({host, el, button, menus, images, mark, dress, up
     }
   }
 
-  function openIcons(opener) {
-    const pick = emoji => dress(entry, {emoji});
+  /** The choice of an icon, from the top of the page or from the menu of any page. `change` saves it and `sendImage` asks for a file. */
+  function chooseIcon(opener, {appearance, change, sendImage, align, returnTo}) {
+    const pick = emoji => change({emoji});
     const cells = found => ({columns: 9, grid: found.map(([emoji, words]) => ({label: words, text: emoji, run: () => pick(emoji)}))});
     const plain = text => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
     const items = query => {
@@ -41,15 +42,20 @@ export function createPageHead({host, el, button, menus, images, mark, dress, up
       if (typed) return [{label: 'Usar ' + typed, glyph: 'smile', run: () => pick(typed)}];
       return [...(found.length ? [cells(found)] : []), ...(query ? [] : [
         {line: true},
-        {label: 'Enviar imagem', glyph: 'image', run: () => void send('icon')},
+        {label: 'Enviar imagem', glyph: 'image', run: sendImage},
         {label: 'Sortear um ícone', glyph: 'smile', run: () => pick(anyOf(pageEmojis)[0])},
-        ...(iconOf(entry.form.appearance) ? [{label: 'Remover ícone', glyph: 'trash', danger: true, run: () => dress(entry, {emoji: null})}] : []),
+        ...(iconOf(appearance) ? [{label: 'Remover ícone', glyph: 'trash', danger: true, run: () => pick(null)}] : []),
       ])];
     };
     menus.open(opener, {
-      label: 'Ícone da página', find: 'Buscar ou colar um emoji…', width: 350, items: items(''), onQuery: items, chosen: true,
-      returnTo: () => icon.querySelector('button') || controls.querySelector('button'),
+      label: 'Ícone da página', find: 'Buscar ou colar um emoji…', width: 350, items: items(''), onQuery: items, chosen: true, align, returnTo,
     });
+  }
+
+  function openIcons(opener, {align, returnTo = () => icon.querySelector('button') || controls.querySelector('button')} = {}) {
+    const target = entry;
+    chooseIcon(opener, {appearance: target.form.appearance, align, returnTo, change: changes => dress(target, changes),
+      sendImage: () => {if (entry === target) void send('icon');}});
   }
 
   function openCovers(opener) {
@@ -175,7 +181,7 @@ export function createPageHead({host, el, button, menus, images, mark, dress, up
   }
 
   return {
-    cover, icon, controls,
+    cover, icon, controls, chooseIcon, openIcons,
     /** Dresses this article with what the page wears now. */
     render(next, target = article, canEdit = edit) {
       if (next !== entry || target !== article) Object.assign(cover, {hidden: true}).replaceChildren();

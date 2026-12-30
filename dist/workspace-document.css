@@ -344,7 +344,7 @@
 
 /* The block that is picked, as the one a link points to. */
 .workspace-pages .has-gestures .tiptap .ProseMirror-selectednode {position: relative;outline: none}
-.workspace-pages .has-gestures .tiptap .ProseMirror-selectednode::after {
+.workspace-pages .has-gestures:not(.is-untouched) .tiptap .ProseMirror-selectednode::after {
   content: "";
   position: absolute;
   z-index: 1;
@@ -353,5 +353,5 @@
   background: var(--ws-picked);
   pointer-events: none;
 }
-.workspace-pages .has-gestures .tiptap hr.ProseMirror-selectednode {background-color: var(--ws-picked)}
+.workspace-pages .has-gestures:not(.is-untouched) .tiptap hr.ProseMirror-selectednode {background-color: var(--ws-picked)}
 .workspace-pages .has-gestures .tiptap .ws-held {background: #2783de47}
