@@ -73,10 +73,12 @@ export function createWorkspaceMenu(host) {
     place(panels[0]);
   }
 
+  let lastRect = null;
   function place(panel) {
     const {root, opener, source, align, rectNow} = panel, gap = 8;
     if (rectNow) panel.rect = rectNow();
     else if (opener?.isConnected) panel.rect = opener.getBoundingClientRect();
+    if (panel.rect) lastRect = panel.rect;
     const rect = source ? source.getBoundingClientRect() : panel.rect, width = root.offsetWidth;
     root.style.maxHeight = '';
     const height = root.offsetHeight;
@@ -360,6 +362,8 @@ export function createWorkspaceMenu(host) {
   /** `anchor` is the control that opened it, a rectangle, or a function that gives one, for what can move. Asking again from the same control closes it.
    *  With `inline`, the text that has the cursor: it keeps the focus and sends the keys (`key`) and the words (`filter`). */
   function open(anchor, options) {
+    // What opened the panel may have been drawn again meanwhile: its new self takes the place, or where the last panel was.
+    if (anchor?.nodeType === 1 && !anchor.isConnected) anchor = options.returnTo?.() || lastRect;
     const opener = anchor?.nodeType === 1 ? anchor : null, same = opener && panels[0]?.opener === opener;
     close(same);
     if (same) return;

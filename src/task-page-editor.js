@@ -155,6 +155,8 @@ export function mountTaskEditor(host, { document = null, description = '', readO
       return {dom,stopEvent:()=>true,ignoreMutation:()=>true,destroy(){dead=true;clear();fileViews.delete(state);}};
     };}
   });
+  // The editor starts with its first block picked; that only shows after somebody picks one.
+  container.classList.add('is-untouched');
   editor = new Editor({
     element: surface,
     extensions: [PageBlockIdentity, WorkspaceToggle, WorkspaceViewTabs, ...(fileAttachments ? [TaskFile] : []), linkedWorkViewNode(host,()=>linkedViews), ...(workspacePages ? [workspacePageLinkNode(host.ownerDocument,()=>workspacePages)] : []), ...pageFormats({authoring: Boolean(gestures), openLink: workspacePages?.open}), ...workspaceBlocks(host.ownerDocument, {files: () => files, menu: () => gestures?.menu || null}), StarterKit.configure({ document: false, link: false, underline: false, code: false, codeBlock: false, heading: { levels: [1, 2, 3, 4] } }), TaskList, TaskItem.configure({ nested: true }), TableKit.configure({table: {allowTableNodeSelection: Boolean(gestures)}})],
@@ -162,8 +164,10 @@ export function mountTaskEditor(host, { document = null, description = '', readO
     editable: !readOnly,
     editorProps: { attributes: { 'aria-label': 'Conteúdo da página', 'aria-multiline': 'true', role: 'textbox' } },
     onUpdate: ({ editor: updated }) => onChange(storedDocument(updated.getJSON()), updated.getText({ blockSeparator: '\n' })),
+    onFocus: () => container.classList.remove('is-untouched'),
     onSelectionUpdate: () => updateToolbar(),
     onTransaction: ({transaction}) => {
+      if (transaction.selectionSet) container.classList.remove('is-untouched');
       if (uploadBookmark) uploadBookmark = uploadBookmark.map(transaction.mapping);
       if (pendingInsert?.bookmark) pendingInsert.bookmark = pendingInsert.bookmark.map(transaction.mapping);
       if (Number.isInteger(pendingInsert?.at)) pendingInsert.at = transaction.mapping.map(pendingInsert.at, -1);
