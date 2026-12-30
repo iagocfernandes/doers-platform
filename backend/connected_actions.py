@@ -6,12 +6,15 @@ person's yes is decided in `connected_action_risk`; the yes itself comes with th
 attested WhatsApp message, never from the agent. Every action leaves a row.
 """
 from collections import OrderedDict
+from contextlib import suppress
 import hashlib
 import json
 import re
 import secrets
+import socket
 import sqlite3
 import sys
+import threading
 import time
 from urllib.parse import urlsplit
 
@@ -72,6 +75,39 @@ class Refused(Exception):
 
 class NotSent(Exception):
     """The provider certainly did not run it."""
+
+
+class Limit:
+    """Ends a connection at a fixed time. The timeouts of httpx start over at every piece that arrives, so an answer
+    that comes a few bytes at a time would never reach them."""
+
+    def __init__(self, end):
+        self.end, self.socket, self.lock = end, None, threading.Lock()
+        self.timer = threading.Timer(max(0, end - time.monotonic()), self.cut)
+        self.timer.daemon = True
+        self.timer.start()
+
+    def trace(self, event, info):
+        if event != 'connection.connect_tcp.complete':
+            return
+        if time.monotonic() >= self.end:  # Finding the address took all the time, and the request was not written yet.
+            raise NotSent
+        with self.lock:
+            # Another handle of the same connection: TLS takes the first one over.
+            self.socket = info['return_value'].get_extra_info('socket').dup()
+
+    def cut(self):
+        with self.lock:
+            if self.socket is not None:
+                with suppress(OSError):
+                    self.socket.shutdown(socket.SHUT_RDWR)
+
+    def close(self):
+        self.timer.cancel()
+        with self.lock:
+            if self.socket is not None:
+                self.socket.close()
+                self.socket = None
 
 
 class Unsure(Exception):
@@ -149,12 +185,13 @@ class ConnectedActions:
             raise NotSent
         end = time.monotonic() + remaining
         sent = False
+        limit = Limit(end)
         try:
             connect, write = min(4, remaining / 4), min(2, remaining / 8)
             timeout = httpx.Timeout(connect=connect, read=remaining - connect - write, write=write, pool=connect)
             with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False, transport=self.store.transport) as client:
                 request = client.build_request(method, self.store.BASE + path, json=body, params=params,
-                                               headers={'x-api-key': self.store.api_key, 'Accept': 'application/json'})
+                                               headers={'x-api-key': self.store.api_key, 'Accept': 'application/json'}, extensions={'trace': limit.trace})
                 sent = True
                 response = client.send(request, stream=True)
                 try:
@@ -175,6 +212,8 @@ class ConnectedActions:
             raise NotSent from None
         except (httpx.HTTPError, ValueError, TypeError, RecursionError):
             raise (Unsure if sent else NotSent) from None
+        finally:
+            limit.close()
 
     def _read(self, method, path, body=None, params=None, seconds=READ_SECONDS):
         """A call that changes nothing: one more try when the network fails."""

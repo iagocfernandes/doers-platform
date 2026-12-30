@@ -412,7 +412,11 @@ def main(argv=None):
         elif options.acao == 'voltar':
             switch.undo()
         elif options.acao == 'atualizar':
-            switch.update()
+            switch.update()  # Já conferiu os arquivos novos. O estado abaixo só conhece o Hermes 0.23.1.
+            print('estado: plugin atualizado | agentes:', ', '.join(switch.homes()))
+            if switch.real:
+                print(f'Agora: systemctl start {UNIT}')
+            return
         elif options.acao == 'voltar-atualizacao':
             switch.undo_update()
             print('estado: versão anterior do plugin | agentes:', ', '.join(switch.homes()))

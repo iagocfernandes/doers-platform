@@ -1,4 +1,5 @@
 """Any action of a connected app: search, run, wait for the yes, remember. The provider here is a local fixture."""
+from contextlib import suppress
 import json
 import os
 from pathlib import Path
@@ -414,6 +415,31 @@ class ConnectedActionsTests(unittest.TestCase):
         with patch('backend.connected_actions.EXECUTE_SECONDS', 1.2):
             self.assertEqual(self.run_tool('GMAIL_CREATE_EMAIL_DRAFT', subject='Oi'), {'erro': UNSURE})
         self.assertLess(time.monotonic() - started, 2.5)
+
+    def test_slow_headers_end_inside_the_budget(self):
+        # A real connection: the limit of httpx starts over at every piece.
+        listener = socket.create_server(('127.0.0.1', 0))
+        self.addCleanup(listener.close)
+        asked = []
+
+        def drip():
+            connection, _ = listener.accept()
+            with connection, suppress(OSError):
+                asked.append(connection.recv(65536).split(b' ')[0])
+                connection.sendall(b'HTTP/1.1 200 OK\r\nX-Slow: ')
+                for _ in range(200):
+                    connection.sendall(b'a')
+                    time.sleep(.05)
+        threading.Thread(target=drip, daemon=True).start()
+        self.run_tool('GMAIL_CREATE_EMAIL_DRAFT', subject='Antes')  # The account and the tool are already known.
+        actions, before = self.guided.composio, threading.active_count()
+        started = time.monotonic()
+        with patch('backend.connected_actions.EXECUTE_SECONDS', 1.2), patch.object(type(actions), 'BASE', f'http://127.0.0.1:{listener.getsockname()[1]}'), \
+                patch.object(actions, 'transport', None):
+            self.assertEqual(self.run_tool('GMAIL_CREATE_EMAIL_DRAFT', subject='Oi'), {'erro': UNSURE})
+        self.assertLess(time.monotonic() - started, 2.5)
+        self.assertEqual(asked, [b'POST'])
+        self.assertLessEqual(threading.active_count(), before)
 
     def test_every_hosted_service_has_the_action_its_card_promises(self):
         turn = dict(conversation='c', message='m', text='', shown=[])

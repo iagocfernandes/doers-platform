@@ -46,6 +46,8 @@ class OfficeConnectedToolsTests(unittest.TestCase):
         return conversation, run['id'], run['native_session']
 
     def answer(self, conversation, run, text):
+        # Before the next message, however fast it comes.
+        self.office.db.execute('UPDATE office_messages SET created=created-1 WHERE conversation=?', (conversation,))
         self.office.db.execute("INSERT INTO office_messages SELECT ?,?,'assistant','new-agent',?,MAX(created)+0.001,? FROM office_messages WHERE conversation=?",
                                (str(uuid4()), conversation, text, run, conversation))
 
