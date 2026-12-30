@@ -9,6 +9,7 @@ on:
       - "deploy/chief_whatsapp/**"
       - "deploy/fazenda_control/**"
       - "deploy/hermes_plugin/**"
+      - "deploy/hermes_patches/**"
       - "deploy/agent-room/**"
       - "deploy/ops/sala-do-agente.py"
       - "scripts/check_hermes_contract.py"
@@ -60,8 +61,8 @@ jobs:
             "https://codeload.github.com/NousResearch/hermes-agent/tar.gz/$HERMES_SHA" -o "$RUNNER_TEMP/hermes.tar.gz"
           tar -xzf "$RUNNER_TEMP/hermes.tar.gz" --strip-components=1 -C "$source"
           python -m pip install --quiet 'uv==0.10.12'
-          # O extra sms traz só o aiohttp, que o servidor de API do gateway usa na 0.23.
-          cd "$source" && UV_PROJECT_ENVIRONMENT="$source/.venv" uv sync --quiet --frozen --no-install-project --extra sms --python 3.14
+          # O extra sms traz só o aiohttp, que o servidor de API do gateway usa na 0.23; slack e mcp são os canais do Steve.
+          cd "$source" && UV_PROJECT_ENVIRONMENT="$source/.venv" uv sync --quiet --frozen --no-install-project --extra sms --extra slack --extra mcp --python 3.14
           { echo "HERMES=$source"; echo "PY=$source/.venv/bin/python"; echo "PYTHONPATH=$GITHUB_WORKSPACE:$source"; } >> "$GITHUB_ENV"
 
       - name: Check every internal point the panel uses
@@ -89,6 +90,12 @@ jobs:
       - name: Doers plugin through the real gateway with fake accounts and WhatsApp
         if: ${{ !cancelled() }}
         run: '"$PY" scripts/native-doers-plugin-smoke.py "$HERMES"'
+
+      - name: WhatsApp bridge, Slack and connected accounts with fake outside services
+        if: ${{ !cancelled() }}
+        run: |
+          npm ci --prefix "$HERMES/scripts/whatsapp-bridge" --ignore-scripts --no-audit --no-fund
+          "$PY" scripts/native-channels-smoke.py "$HERMES"
 
       - name: Channel routines through the real scheduler with a fake model
         if: ${{ !cancelled() }}

@@ -1,0 +1,68 @@
+--- a/scripts/whatsapp-bridge/bridge.js
++++ b/scripts/whatsapp-bridge/bridge.js
+@@ -34,6 +34,7 @@
+ import { attachPasskeyFlow, loadPasskeySigner } from './passkey_socket.js';
+ import { matchesAllowedSender, matchesAllowedUser, matchesInboundWhatsAppGroup, parseAllowedUsers } from './allowlist.js';
+ import { createOutboundIdTracker } from './outbound_ids.js';
++import { createAddressedReactor } from './addressed_reactions.js';
+ import { classifyOwnerMessageGate } from './owner_message_gate.js';
+ import {
+   addMentions,
+@@ -171,17 +172,19 @@
+ }
+ 
+ function sendWithTimeout(chatId, payload, options = {}, timeoutMs = SEND_TIMEOUT_MS) {
+-  let timer;
+-  const timeoutPromise = new Promise((_, reject) => {
+-    timer = setTimeout(
+-      () => reject(new Error(`sendMessage timed out after ${timeoutMs / 1000}s`)),
+-      timeoutMs,
+-    );
++  return enqueueSend(() => {
++    // Start the timer only when this queued send begins. A timer started while
++    // waiting in the queue can reject without a handler before its turn.
++    let timer;
++    const timeoutPromise = new Promise((_, reject) => {
++      timer = setTimeout(
++        () => reject(new Error(`sendMessage timed out after ${timeoutMs / 1000}s`)),
++        timeoutMs,
++      );
++    });
++    return Promise.race([Promise.resolve().then(() => sock.sendMessage(chatId, payload, options)), timeoutPromise])
++      .finally(() => clearTimeout(timer));
+   });
+-  return enqueueSend(() =>
+-    Promise.race([sock.sendMessage(chatId, payload, options), timeoutPromise])
+-      .finally(() => clearTimeout(timer))
+-  );
+ }
+ 
+ function formatOutgoingMessage(message) {
+@@ -405,6 +408,18 @@
+ 
+ let sock = null;
+ let connectionState = 'disconnected';
++
++// Profile-local opt-in, re-read for each eligible inbound. No new socket or
++// transport retry: use the same serialized sender as every existing endpoint.
++const maybeReactToAddressedInbound = createAddressedReactor({
++  hermesHome: process.env.HERMES_HOME,
++  isEcho: id => recentlySentIds.has(id),
++  send: (chatId, payload) => {
++    if (!sock || connectionState !== 'connected') throw new Error('Not connected');
++    return sendWithTimeout(chatId, payload).then(trackSentMessageId);
++  },
++  onError: () => console.warn('[bridge] addressed reaction failed; not retrying'),
++});
+ 
+ function emitPairEvent(event) {
+   if (!PAIR_JSON) return;
+@@ -857,6 +872,8 @@
+       if (messageQueue.length > MAX_QUEUE_SIZE) {
+         messageQueue.shift();
+       }
++      // After the existing intake gates; never await an acknowledgement here.
++      void maybeReactToAddressedInbound({ msg, event, type });
+     }
+   });
+ }
