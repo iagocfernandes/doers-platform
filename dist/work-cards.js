@@ -146,5 +146,5 @@ export function createWorkCards(host,{ask,agentName=id=>id,canEdit=()=>false,onO
   event.preventDefault();const ref=link.dataset.workOpen||link.dataset.workRef;if(!get(ref)?.unavailable)onOpen(ref,link);
  };
  host.addEventListener('click',click);
- return {sync,get,remember,personName,forget(){epoch++;reading=false;cards.clear();},destroy(){dead=true;host.removeEventListener('click',click);}};
+ return {sync,get,remember,personName,agentName,forget(){epoch++;reading=false;cards.clear();},destroy(){dead=true;host.removeEventListener('click',click);}};
 }

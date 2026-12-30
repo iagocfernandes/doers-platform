@@ -90,6 +90,33 @@ Pedido do titular em 28/12/2026. O primeiro desenho tinha moldura e botão em to
 
 **Se for preciso voltar à versão anterior do painel,** as arquivadas reaparecem na lista e uma excluída aparece vazia e sem título. Nada do que foi apagado volta.
 
+## Tarefa na conversa
+
+Decidido pelo titular em 30/12/2026, a partir de um protótipo. Implementado; ainda não publicado.
+
+Uma tarefa criada ou entregue na conversa ocupa **uma linha**: nome, situação, responsável e só os botões que servem agora.
+
+| Situação | Botões |
+|---|---|
+| Por começar | Executar agora, Agendar |
+| Agendada | Executar agora, Mudar horário, Cancelar |
+| Em andamento | Acompanhar, Cancelar |
+| Precisa da sua decisão | Ver pedido, Cancelar |
+| Entrega pronta para revisar | Ver entrega, Aprovar, Pedir ajuste |
+| Aprovada | Ver entrega |
+| Falhou | Tentar de novo, Ver o que houve |
+
+- Uma tarefa com entrega nunca oferece "Executar agora": isso refaria tudo. Quem quer mudar algo usa **Pedir ajuste**, e o agente parte da entrega que já fez.
+- **Aprovar** conclui a tarefa também no Work.
+- A linha fica no ponto da conversa em que a entrega chegou. O que falhou ou espera uma decisão fica no fim, até ser resolvido.
+- Briefing, prazo, etapas e entrega abrem ao lado. No Office e no assistente do painel, sem espaço ao lado, abrem embaixo da linha.
+- Editar o texto da tarefa é no Work, a um toque no topo do painel ao lado.
+- Tentar de novo um ajuste que falhou repete o mesmo pedido de ajuste, e não a tarefa inteira.
+- Só dá para aprovar a versão que está na tela. Se outra chega com a entrega aberta, os botões esperam a leitura dela.
+- Um pedido sem resposta do servidor é repetido como o mesmo pedido. Até lá, o texto dele não muda.
+
+O código fica em `dist/chat-work-actions.js` (a linha), `dist/task-work.js` (situações, etapas e entrega) e `dist/work-beside.js` (o painel ao lado). O resumo da entrega vem em `backend/office_work_deliveries.py`.
+
 ## Aba lateral
 
 Uma regra só para arquivo, tópico e rotinas do canal, pedida pelo titular para o tópico: arrastar a divisória muda a largura, que fica guardada naquele navegador; dois cliques voltam ao normal; as setas do teclado fazem o mesmo. Um botão amplia para a área toda e volta. A lista de conversas continua à vista. Esc primeiro desfaz a ampliação e depois fecha.

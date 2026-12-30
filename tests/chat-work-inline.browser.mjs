@@ -29,9 +29,13 @@ try{for(const width of [1470,390])for(const mode of ['office','floating']){
    if(req.method()==='PATCH'){const {expected_revision,idempotency_key,...changes}=body;item={...item,...changes,revision:item.revision+1};}
    else item={...item,revision:item.revision+1,execution:{state:body.action==='cancel'?'cancelled':body.action==='schedule'?'pending':'queued',execute_at:body.execute_at||null}};
    result={item};
-  }else if(path.endsWith('/work'))result={work_items:created?[item]:[],projects:[],views:[],property_definitions:[]};
+  }else if(path.endsWith('/deliveries'))result={deliveries:[],approval:null,capabilities:{}};
+  else if(path.endsWith('/work'))result={work_items:created?[item]:[],projects:[],views:[],property_definitions:[]};
   else if(path.endsWith('/work/members'))result={members:[{id:actor,name:'Iago'},{id:diego,name:'Diego Amorim'}]};
   else if(path.endsWith('/provider'))result={enabled:false};
+  else if(path.endsWith('/provider/models'))result={providers:[]};
+  // The rest of the panel around the conversation has nothing to show here.
+  else if(req.method()==='GET')result={organization_id:org,agent_id:parent,items:[],members:[]};
   else throw Error('Unhandled fixture request '+path);
   await route.fulfill({contentType:'application/json',body:JSON.stringify(result)});
  });
@@ -40,11 +44,14 @@ try{for(const width of [1470,390])for(const mode of ['office','floating']){
  else{await page.locator('.pa-launcher').click();await page.locator('[data-pa-message]').fill('Crie esta tarefa completa para o Diego.');await page.locator('.pa-compose [type="submit"]').click();}
  const card=page.locator('.cwa-card');await card.waitFor();assert.equal(await page.locator('.wk-dialog').count(),0,'creation is acknowledged in chat without opening a task form');assert.equal(writes.filter(w=>w.kind==='work').length,0,'reading a completed action never repeats task creation');
  assert((await card.innerText()).includes(mode==='office'?'Nico':'Diego Amorim'));
- await card.locator('[data-work-action="edit"]').click();await card.locator('[data-field="title"]').fill('Briefing ajustado no chat');await card.locator('[data-field="description"]').fill('Contexto e próximos passos revisados.');await card.locator('[data-work-action="save"]').click();await page.waitForFunction(()=>document.querySelector('.cwa-card h4')?.textContent==='Briefing ajustado no chat');
- assert.equal(writes.filter(w=>w.kind==='work').length,1);assert.equal(item.description,'Contexto e próximos passos revisados.');
+ // One line: its height is that of a row, and on a phone the buttons go below the name.
+ assert((await card.boundingBox()).height<=130,'the task takes one line of the conversation');
  if(mode==='office'){
-  await card.locator('[data-field="execute_at"]').fill('2026-12-10T18:30');await card.locator('[data-work-action="schedule"]').click();await page.waitForFunction(()=>document.querySelector('.cwa-card')?.textContent.includes('Execução agendada'));
-  assert.equal(writes.at(-1).body.execute_at,'2026-12-10T21:30:00.000Z');assert.equal(writes.at(-1).body.timezone,'America/Sao_Paulo');
- }else assert.equal(await card.locator('[data-work-action="run"],[data-work-action="schedule"]').count(),0,'human assignment is registered without an agent execution');
- await page.screenshot({path:`${output}/${mode}-${width}.png`});assert.deepEqual(errors,[]);await page.close();console.log(`PASS ${mode} ${width}: saved task, human/exact agent, inline revision and scheduling without modal.`);
+  await card.locator('[data-work-action="schedule"]').click();await card.locator('[data-field="when"]').fill('2099-12-10T18:30');await card.locator('[data-work-action="send-schedule"]').click();await page.waitForFunction(()=>document.querySelector('.cwa-card')?.textContent.includes('Começa 10/12/2099 às 18:30'));
+  assert.equal(writes.filter(w=>w.kind==='work').length,1);assert.equal(writes.at(-1).body.execute_at,'2099-12-10T21:30:00.000Z');assert.equal(writes.at(-1).body.timezone,'America/Sao_Paulo');
+ }else{
+  assert.equal(await card.locator('[data-work-action="run"],[data-work-action="schedule"]').count(),0,'human assignment is registered without an agent execution');
+  await card.locator('[data-work-action="open"]').click();await card.locator('.cwa-full').waitFor();assert((await card.innerText()).includes('Organizar o contexto da reunião.'));
+ }
+ await page.screenshot({path:`${output}/${mode}-${width}.png`});assert.deepEqual(errors,[]);await page.close();console.log(`PASS ${mode} ${width}: saved task, human/exact agent, one line and scheduling without modal.`);
 }}finally{await browser.close();}

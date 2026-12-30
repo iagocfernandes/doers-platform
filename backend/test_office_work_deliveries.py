@@ -39,6 +39,29 @@ class WorkDeliveryTests(unittest.TestCase):
         return {'text': '@Steve ajuste a conclusão.', 'mentions': ['default'], 'expected_revision': task['revision'],
                 'idempotency_key': str(uuid4())} | extra
 
+    def test_summary_follows_the_delivery_until_it_is_approved(self):
+        context = (ORG_A, AGENT_A, USER_A)
+        row = lambda task: self.office.work_registry.owned(context, task['id'])
+        task = self.create()
+        self.assertIsNone(self.office.work_deliveries.summary(context, row(task)))
+        self.office.db.execute('DELETE FROM office_work_items')
+        task = self.delivered()
+        first = self.office.work_deliveries.summary(context, row(task))
+        self.assertEqual((first['version'], first['approved'], first['can_approve'], first['can_adjust'], first['adjustment']), (1, False, True, True, None))
+        self.assertNotIn('text', first)
+        self.request('comment_create', work_id=task['id'], body=self.comment_body(task))
+        self.office.tick()
+        working = self.office.work_deliveries.summary(context, row(task))
+        self.assertEqual((working['can_approve'], working['can_adjust'], working['adjustment']), (False, False, None))
+        self.office.db.execute("UPDATE office_work_executions SET state='failed' WHERE state NOT IN ('completed')")
+        failed = self.office.work_deliveries.summary(context, row(task))
+        self.assertEqual(failed['adjustment'], {'text': '@Steve ajuste a conclusão.', 'profile_id': 'default'})
+        self.assertTrue(failed['can_adjust'])
+        self.office.work_deliveries.approve(context, task['id'], failed['id'], {'expected_revision': self.item(task['id'])['revision'], 'idempotency_key': str(uuid4())})
+        done = self.office.work_deliveries.summary(context, row(task))
+        self.assertEqual((done['approved'], done['approved_by_you'], done['can_approve'], done['can_adjust']), (True, True, False, False))
+        self.assertFalse(self.office.work_deliveries.summary((ORG_A, AGENT_A, USER_B), row(task))['approved_by_you'])
+
     def test_media_only_completion_creates_delivery_and_allows_review(self):
         task = self.create()
         self.execute(task)

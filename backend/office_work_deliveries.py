@@ -53,16 +53,17 @@ class OfficeWorkDeliveries:
         if 'text_truncated' not in {row['name'] for row in self.db.execute('PRAGMA table_info(office_work_deliveries)')}:
             self.db.execute('ALTER TABLE office_work_deliveries ADD COLUMN text_truncated INTEGER NOT NULL DEFAULT 0')
 
-    def sources(self, task):
+    def sources(self, task, run_id=None):
         # A conversation alone is not a delivery link: its other turns stay private.
         return self.db.execute('''SELECT r.*,CASE WHEN e.id IS NOT NULL THEN 'execution' ELSE 'chat_execution' END AS source_kind
             FROM office_runs r JOIN office_conversations c ON c.id=r.conversation
             LEFT JOIN office_work_executions e ON e.run_id=r.id AND e.work_id=? AND e.state='completed'
             LEFT JOIN office_chat_work_actions a ON a.run=r.id AND a.work_id=? AND a.action='run_now' AND a.state='completed'
             WHERE c.organization=? AND c.agent=? AND r.status='completed'
-              AND ((e.id IS NOT NULL) OR (a.run IS NOT NULL AND r.id=? AND r.conversation=?))
-            ORDER BY r.created,r.id''',
-            (task['id'], task['id'], task['organization'], task['agent'], task['result_id'], task['conversation_id'])).fetchall()
+              AND ((e.id IS NOT NULL) OR (a.run IS NOT NULL AND r.id=? AND r.conversation=?))''' +
+            (' AND r.id=?' if run_id else '') + ' ORDER BY r.created,r.id',
+            (task['id'], task['id'], task['organization'], task['agent'], task['result_id'], task['conversation_id'],
+             *([run_id] if run_id else []))).fetchall()
 
     def run_attachments(self, run_id):
         # Completion evidence and delivery publication use the identical allowlist.
@@ -139,7 +140,7 @@ class OfficeWorkDeliveries:
                                    (task['id'],)).fetchone()
         if delivery is None:
             return None
-        run = next((run for run in self.sources(task) if run['id'] == delivery['run_id']), None)
+        run = next(iter(self.sources(task, delivery['run_id'])), None)
         if run is None or run['profile'] != delivery['profile']:
             return None
         source_text = self.office.media.public_text(run['output'])
@@ -161,6 +162,26 @@ class OfficeWorkDeliveries:
                                    (task['id'],)).fetchone()
         candidate = self.approval_candidate(task) if approved else None
         return candidate is not None and candidate['id'] == approved['delivery_id']
+
+    def summary(self, context, task):
+        """What the row of a conversation needs to know about the last delivery, without its content."""
+        delivery = self.db.execute('SELECT id,version,profile,created FROM office_work_deliveries WHERE work_id=? ORDER BY version DESC LIMIT 1',
+                                   (task['id'],)).fetchone()
+        if delivery is None:
+            return None
+        approved = self.db.execute('SELECT delivery_id,actor FROM office_work_delivery_approvals WHERE work_id=? ORDER BY work_revision DESC LIMIT 1',
+                                   (task['id'],)).fetchone()
+        valid = task['status'] == 'completed' and approved is not None and approved['delivery_id'] == delivery['id']
+        can_adjust = self.can_request_revision(task)
+        # A change that failed is asked again with the same words, never as a new start.
+        pending = self.db.execute('''SELECT c.text,e.profile FROM office_work_revision_context rc
+            JOIN office_work_comments c ON c.id=rc.comment_id JOIN office_work_executions e ON e.id=rc.execution_id
+            WHERE e.id=(SELECT id FROM office_work_executions WHERE work_id=? ORDER BY schedule_revision DESC LIMIT 1)
+              AND e.state IN ('failed','interrupted')''', (task['id'],)).fetchone()
+        return {'id': delivery['id'], 'version': delivery['version'], 'profile_id': delivery['profile'], 'created_at': iso(delivery['created']),
+                'approved': valid, 'approved_by_you': valid and approved['actor'] == context[2],
+                'can_approve': can_adjust and self.approval_candidate(task) is not None, 'can_adjust': can_adjust,
+                'adjustment': {'text': pending['text'], 'profile_id': pending['profile']} if pending else None}
 
     def approve(self, context, work_id, delivery_id, body):
         identifier(work_id)

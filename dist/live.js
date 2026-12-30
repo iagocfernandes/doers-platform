@@ -757,6 +757,14 @@ async function loadRulesChange(profile){
  const result=await api(agentURL('rules',selected.id,org));
  return context===contextId&&confirmsAgent(result,selected.id,org)?result.changed_at:null;
 }
+/** The delivery of a task, its approval and the request of a change, asked from a conversation. */
+function taskRequest(action,payload){
+ const task='work/'+encodeURIComponent(payload.work_id);
+ if(action==='work_deliveries')return {resource:task+'/deliveries',method:'GET',parameters:{limit:1}};
+ if(action==='work_approve')return {resource:task+'/deliveries/'+encodeURIComponent(payload.delivery_id)+'/approve',method:'POST',body:payload.body,parameters:{}};
+ if(action==='work_comment')return {resource:task+'/comments',method:'POST',body:payload.body,parameters:{}};
+ return null;
+}
 async function officeAction(action,payload={}){
  const context=contextId,org=organizationId,id=agentId,key=officeKey;
  if(!user||!isSaas()||!org||!id||!isOfficeArea(page()))throw new Error('Abra suas conversas para continuar.');
@@ -774,6 +782,7 @@ async function officeAction(action,payload={}){
  else if(action==='discard'){resource='office/attachments/'+encodeURIComponent(payload.attachment_id)+'/discard';method='POST';body={}}
  else if(action==='work_update'){resource='work/'+encodeURIComponent(payload.work_id);method='PATCH';body=payload.body}
  else if(action==='work_execute'){resource='work/'+encodeURIComponent(payload.work_id)+'/execution';method='POST';body=payload.body}
+ else if(taskRequest(action,payload))({resource,method,body,parameters}=taskRequest(action,payload));
  else if(action==='work_get')resource='work/'+encodeURIComponent(payload.work_id);
  else if(action==='work_cards'){resource='work/cards';parameters.ref=payload.refs}
  else if(action==='work_cards_find'){resource='work/cards/search';parameters={kind:payload.kind,q:payload.q||''}}
@@ -811,8 +820,8 @@ async function officeMediaAction(action,payload,{context,org,id,key}){
   const headers={'X-Doers-Client':'panel',Authorization:'Bearer '+session.data.session.access_token};
   const urlFor=resource=>agentURL('office/attachments'+resource,id,org);
   if(action==='media'){
-   // A file of a channel is the whole company's and comes through the channel; any other belongs to one person.
-   const file='/'+encodeURIComponent(payload.attachment_id)+'/content',address=payload.channel_id?agentURL('office/channels/'+encodeURIComponent(payload.channel_id)+'/files'+file,id,org):urlFor(file);
+   // The file of a delivery comes through its task, and a file of a channel through the channel: both are the company's. Any other belongs to one person.
+   const file='/'+encodeURIComponent(payload.attachment_id)+'/content',address=payload.work_id?agentURL('work/'+encodeURIComponent(payload.work_id)+'/attachments/'+encodeURIComponent(payload.attachment_id)+'/content',id,org):payload.channel_id?agentURL('office/channels/'+encodeURIComponent(payload.channel_id)+'/files'+file,id,org):urlFor(file);
    const response=await fetch(address,{headers,cache:'no-store',signal});
    assertCurrent();
    if(!response.ok){let message='Não foi possível baixar o arquivo.';try{message=(await response.json())?.detail?.message||message}catch{}throw new Error(message)}
@@ -1830,14 +1839,16 @@ function syncPanelAssistant(){
   const current=()=>panelAssistantKey===key&&!!user&&user.id+'/'+organizationId+'/'+agentIdentity(agentId,agents).parentId===key;
   const request=async(action,payload={},options={})=>{
    if(!current())throw new DOMException('O espaço mudou.','AbortError');
-   let path='office/conversations',method='POST',body;
+   let path='office/conversations',method='POST',body,query='';
+   const about=taskRequest(action,payload);
    if(action==='create')body=payload;
    else if(action==='get'){path+='/'+encodeURIComponent(payload.conversation_id);method='GET';}
    else if(action==='message'){path+='/'+encodeURIComponent(payload.conversation_id)+'/messages';body={message:payload.message,idempotency_key:payload.idempotency_key,...(payload.work_page?{work_page:payload.work_page}:{})};}
-   else if(action==='work_update'){path='work/'+encodeURIComponent(payload.work_id);method='PATCH';body=payload.body;}
+   else if(about){path=about.resource;method=about.method;body=about.body;query=Object.entries(about.parameters).map(([name,value])=>'&'+name+'='+value).join('');}
+   else if(action==='approval'){path='office/runs/'+encodeURIComponent(payload.run_id)+'/approval';body={request_id:payload.request_id,choice:payload.choice};}
    else if(action==='work_execute'){path='work/'+encodeURIComponent(payload.work_id)+'/execution';body=payload.body;}
    else throw new Error('Ação indisponível.');
-   try{const result=await api(agentResourceURL(path,scope.parent_id,scope.organization_id,[],true),{method,body,signal:options.signal});if(!current())throw new DOMException('O espaço mudou.','AbortError');return result;}
+   try{const result=await api(agentResourceURL(path,scope.parent_id,scope.organization_id,[],true)+query,{method,body,signal:options.signal});if(!current())throw new DOMException('O espaço mudou.','AbortError');return result;}
    catch(error){if(error.status===401&&current())void loseSession();throw error;}
   };
   const apply=createPanelActionRunner({getContext:panelPageContext,canWrite:()=>current()&&['owner','operator'].includes(currentRole()),api,url:(resource,expected)=>{const s=expected.data.scope;return agentResourceURL(resource,s.parent_id+'~'+s.profile_id,s.organization_id,[],true);},getEditor:()=>agentEditor,getWork:()=>workView,getIntegrations:()=>integrationsView,onNavigate:target=>{location.hash=target;},onBusy:value=>{panelMutationBusy=value;refresh.disabled=value||hasPendingActions();if(!value)render();},onSnapshot:(resource,snapshot)=>{if(resource==='routines')updateRoutineSnapshot(snapshot);else if(resource==='memory')data.memory=snapshot;else if(resource==='profiles')syncAgentCatalog(snapshot);render();}});

@@ -263,7 +263,7 @@ export function mountPanelAssistant(host, {request, steve = {}, readOnly = false
   const authorize = root.querySelector('[data-pa-authorize]'), footnote = root.querySelector('.pa-footnote');
   footnote.id = `pa-footnote-${uid}`;
   let localLauncher = null, prefilledContext = null;
-  const workCards = createChatWorkActions({document:doc,request:(action,payload)=>call(action,payload),onRefresh:()=>{if (visible) void read();}});
+  const workCards = createChatWorkActions({document:doc,request:(action,payload)=>call(action,payload),onRefresh:()=>{if (visible) void read();},renderText:messageContentMarkup,files:false});
   workCards.attach(root.querySelector('.pa-work-actions'));
   const canWrite = () => !readOnly && snapshot?.read_only !== true && snapshot?.enabled !== false && snapshot?.capabilities?.chat !== false;
   const scope = value => JSON.stringify(value);

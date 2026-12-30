@@ -1,7 +1,64 @@
-.chat-work-actions{display:grid;gap:12px;margin:12px 0}.cwa-card{background:#fff;border:1px solid #dddcd7;border-radius:14px;padding:14px;color:#252723;overflow-wrap:anywhere}.cwa-card>strong{font-size:.75rem;text-transform:uppercase;letter-spacing:.04em;color:#58645a}.cwa-card h4{margin:7px 0;font-size:1rem}.cwa-card p{margin:7px 0;white-space:pre-wrap;font-size:.875rem}.cwa-card [role=alert]{color:#a22}.cwa-card button{border:1px solid #c9cec8;border-radius:8px;background:#f6f8f5;padding:7px 10px;cursor:pointer}.cwa-card button:disabled{opacity:.5;cursor:not-allowed}.cwa-editor,.cwa-buttons{display:grid;gap:8px;margin-top:10px}.cwa-card label{display:grid;gap:4px;font-size:.8rem}.cwa-card input,.cwa-card textarea{width:100%;box-sizing:border-box;border:1px solid #c9cec8;border-radius:7px;padding:8px;font:inherit;color:inherit;background:white}.cwa-card textarea{resize:vertical}
+/* A task of the conversation, in one line. Contract: docs/specs/guia-de-interface.md. */
+.chat-work-actions{display:grid;gap:8px;margin:12px 0}
+.oa-work-slot{display:grid;gap:8px;margin:10px 0 14px}
+/* The line belongs to what was said just above it. */
+.oa-page .oa-work-slot{margin:-14px 0 26px}
+.oa-work-slot:empty,.chat-work-actions[hidden]{display:none}
+.cwa-card{container-type:inline-size;box-sizing:border-box;min-width:0;border:1px solid var(--cv-line);border-radius:16px;background:var(--cv-bg);color:var(--cv-ink);text-align:left;overflow-wrap:anywhere}
+.cwa-row{display:flex;align-items:center;gap:12px;min-height:60px;padding:8px 10px;box-sizing:border-box}
+.cwa-face{flex:none;display:grid;place-items:center;width:40px;height:40px;border-radius:11px;background:color-mix(in srgb,var(--cwa-tone,#8a8a92) 14%,var(--cv-bg));color:color-mix(in srgb,var(--cwa-tone,#8a8a92) 70%,var(--cv-ink))}
+.cwa-face svg{width:20px;height:20px}
+.is-running,.is-scheduled{--cwa-tone:#2f7de0}.is-ready,.is-decision{--cwa-tone:#e8860c}.is-approved,.is-done{--cwa-tone:#2f9a5b}.is-failed,.is-refused{--cwa-tone:#d0453b}
+.cwa-turn{box-sizing:border-box;width:18px;height:18px;border:2px solid color-mix(in srgb,currentColor 28%,transparent);border-top-color:currentColor;border-radius:50%;animation:cwa-turn 1s linear infinite}
+@keyframes cwa-turn{to{transform:rotate(1turn)}}
+.cwa-row>.cwa-text{display:grid;flex:1;min-width:0}
+html .cwa-card .cwa-name,html .cwa-row strong{display:block;box-sizing:border-box;max-width:100%;min-height:0;margin:0;padding:0;border:0;border-radius:6px;overflow:hidden;background:none;color:var(--cv-ink);font:inherit;font-size:15px;font-weight:580;line-height:1.35;text-align:left;text-overflow:ellipsis;white-space:nowrap}
+html .cwa-card .cwa-name{justify-self:start;cursor:pointer}
+html .cwa-row small{display:block;margin:0;color:var(--cv-sub);font-size:13px;line-height:1.45}
+.is-failed .cwa-state,.is-decision .cwa-state{color:var(--cv-warm-ink)}
+.cwa-buttons{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.cwa-row>.cwa-buttons{flex:none}
+html .cwa-card :is(.cwa-buttons,.cwa-error) button{display:inline-flex;align-items:center;justify-content:center;min-height:36px;margin:0;padding:0 13px;border:0;border-radius:11px;background:var(--cv-fill);color:var(--cv-ink);font:inherit;font-size:14px;font-weight:560;white-space:nowrap;cursor:pointer;transition:background .14s,transform .16s var(--cv-spring)}
+html .cwa-card .cwa-buttons button.is-strong{background:var(--cv-blue);color:var(--cv-on-blue)}
+html .cwa-card .cwa-buttons button:active{transform:scale(.97);transition-duration:.06s}
+html .cwa-card button:disabled{opacity:.5;cursor:default}
+html .cwa-card :is(button,a,textarea,input):focus-visible{outline:3px solid var(--cv-focus);outline-offset:1px}
+.cwa-form,.cwa-detail,html .cwa-card .cwa-why,html .cwa-card .cwa-error{margin:0;padding:12px 14px 14px;border-top:1px solid var(--cv-line)}
+.cwa-form{display:grid;gap:10px}
+.cwa-form label{display:grid;gap:7px;color:var(--cv-ink);font-size:14px;font-weight:580}
+html .cwa-form :is(textarea,input){box-sizing:border-box;width:100%;min-height:44px;margin:0;padding:10px 13px;border:1px solid var(--cv-line);border-radius:14px;background:var(--cv-bg);color:var(--cv-ink);font:inherit;font-size:16px;font-weight:400;line-height:1.5}
+html .cwa-form textarea{min-height:76px;resize:vertical}
+html .cwa-form input{max-width:260px}
+html .cwa-card .cwa-why{font-size:15px;line-height:1.5}
+html .cwa-card .cwa-error{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;color:var(--cv-warm-ink);font-size:14px;line-height:1.45}
+.cwa-detail{font-size:15px;line-height:1.55}
+html .cwa-detail h4{margin:14px 0 5px;color:var(--cv-sub);font-size:14px;font-weight:580}html .cwa-detail h4:first-child{margin-top:0}
+html .cwa-detail .cwa-text{margin:0;white-space:pre-wrap}
+html .cwa-detail a.cwa-full{display:inline-flex;align-items:center;min-height:40px;margin-top:8px;color:var(--cv-blue-ink);font-size:14px;font-weight:560}
 
-:where(html[data-color-scheme="dark"]) .cwa-card{background:var(--app-surface);border-color:var(--app-border);color:var(--app-text)}
-:where(html[data-color-scheme="dark"]) .cwa-card>strong{color:var(--app-success)} :where(html[data-color-scheme="dark"]) .cwa-card [role=alert]{color:var(--app-danger)}
-:where(html[data-color-scheme="dark"]) .cwa-card button{background:var(--app-raised);border-color:var(--app-border);color:var(--app-text)}
-:where(html[data-color-scheme="dark"]) .cwa-card button:hover{background:var(--app-hover)}
-:where(html[data-color-scheme="dark"]) .cwa-card input,:where(html[data-color-scheme="dark"]) .cwa-card textarea{background:var(--app-raised);border-color:var(--app-border);color:var(--app-text)}
+/* The steps, the decision and the delivery, here and in the panel beside. */
+html .tw-note{margin:0 0 8px;color:var(--cv-sub);font-size:15px;line-height:1.5}
+html :is(.cwa-detail,.wb-task) h4 small{margin-left:4px;color:var(--cv-sub);font-size:13px;font-weight:400}
+.tw-steps{margin:0 0 10px;padding:0;list-style:none}
+html .tw-steps li{position:relative;margin:0;padding:5px 0 5px 22px;color:var(--cv-sub);font-size:15px;line-height:1.45}
+.tw-steps li::before{content:"";position:absolute;left:3px;top:12px;width:8px;height:8px;border-radius:50%;background:var(--cv-sel)}
+.tw-steps li+li::after{content:"";position:absolute;left:6px;top:-13px;width:2px;height:21px;background:var(--cv-line)}
+html .tw-steps li[aria-current]{color:var(--cv-ink);font-weight:560}
+.tw-steps li[aria-current]::before{background:var(--cv-blue);animation:tw-now 1.6s ease-in-out infinite}
+@keyframes tw-now{50%{opacity:.35}}
+.tw-decision{margin:6px 0 12px;padding:14px;border-radius:14px;background:var(--cv-warm-bg);color:var(--cv-ink)}
+html .tw-decision p{margin:4px 0 10px}
+html .tw-decision pre{max-height:180px;margin:0 0 12px;padding:10px 12px;border-radius:10px;overflow:auto;background:var(--cv-bg);color:var(--cv-ink);font-size:13px;white-space:pre-wrap}
+.tw-decision>div{display:flex;flex-wrap:wrap;gap:8px}
+html .wb-task .wb-text :is(h1,h2,h3,h4,h5,h6){margin:16px 0 6px;color:var(--cv-ink);font-size:16px;font-weight:620;line-height:1.4}
+
+/* Where the line has no room the buttons go under the name. */
+@container(max-width:560px){
+  .cwa-row{flex-wrap:wrap}
+  .cwa-row>.cwa-text{flex:1 0 calc(100% - 52px)}
+  .cwa-row>.cwa-buttons{flex:1 0 100%}
+  html .cwa-card .cwa-buttons button{min-height:44px}
+}
+@container(max-width:400px){html .cwa-row>.cwa-buttons button{flex:1 1 auto;padding:0 10px}}
+@media(hover:hover){html .cwa-card .cwa-name:hover{text-decoration:underline;text-underline-offset:3px}html .cwa-card .cwa-buttons button:not(.is-strong,:disabled):hover{background:var(--cv-hover)}}
+@media(prefers-reduced-motion:reduce){.cwa-card *,.tw-steps li::before{animation:none!important;transition:none!important}}
