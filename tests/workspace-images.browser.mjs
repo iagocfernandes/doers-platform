@@ -74,6 +74,55 @@ await loaded('.ws-gallery .ws-card__cover img');
 await button('Fechar', beside).click();
 await shot('home-com-imagens');
 
+// The icon of any page changes from its line in the navigation, and what is open stays open.
+const more = async name => {
+  await sidebar.locator('.workspace-pages__tree-row').filter({hasText: name}).first().hover();
+  await button('Ações de ' + name, sidebar).first().click();
+};
+const lineIcon = name => sidebar.locator('.workspace-pages__tree-row').filter({hasText: name}).first().locator('.workspace-page-icon');
+await more('Projetos');
+await shot('menu-da-barra');
+await option('Adicionar ícone').click();
+await workspace.getByRole('combobox', {name: 'Buscar ou colar um emoji…'}).or(workspace.getByPlaceholder('Buscar ou colar um emoji…')).first().waitFor();
+await shot('icone-pela-barra');
+await option('Alvo, meta').click();
+await lineIcon('Projetos').filter({hasText: '🎯'}).waitFor();
+assert.equal(await title.inputValue(), 'Início da equipe');
+await more('Áreas');
+await option('Adicionar ícone').click();
+await send('area.png', [60, 140, 90], 200, 200);
+await page.waitForFunction(() => [...document.querySelectorAll('.workspace-pages__tree-row')].find(row => row.innerText.trim() === 'Áreas')?.querySelector('img')?.naturalWidth > 0);
+await more('Início da equipe');
+await option('Trocar ícone').click();
+await option('Casa, início').click();
+await workspace.locator('.workspace-pages__title-icon').filter({hasText: '🏠'}).first().waitFor();
+await saved();
+await page.reload();
+await titled('Início da equipe');
+await lineIcon('Projetos').filter({hasText: '🎯'}).waitFor();
+await lineIcon('Início da equipe').filter({hasText: '🏠'}).waitFor();
+await more('Projetos');
+await option('Trocar ícone').click();
+await option('Remover ícone').click();
+await lineIcon('Projetos').filter({hasText: '🎯'}).waitFor({state: 'detached'});
+
+// The same for a record among the favourites, also while it is open beside.
+await gallery.getByText('Conferir fechamento operacional', {exact: true}).click();
+await button('Adicionar aos favoritos', beside).click();
+const kept = () => sidebar.locator('.workspace-pages__tree-row', {has: page.locator('[data-workspace-favorite]')});
+await kept().first().waitFor();
+for (const [name, emoji] of [['Foguete, lançamento', '🚀'], ['Estrela', '⭐️']]) {
+  await kept().first().hover();
+  await kept().first().locator('[data-workspace-actions]').click();
+  await option(emoji === '🚀' ? 'Adicionar ícone' : 'Trocar ícone').click();
+  await option(name).click();
+  await kept().first().locator('.workspace-page-icon').filter({hasText: emoji}).waitFor();
+  if (emoji === '🚀') {
+    await beside.locator('.workspace-pages__title-icon').filter({hasText: emoji}).first().waitFor();
+    await button('Fechar', beside).click();
+  }
+}
+
 // Five hundred records: the most a base has. The last one is reached and one changes in place.
 const began = Date.now();
 await sidebar.getByRole('navigation', {name: 'Lista de bases'}).getByRole('button', {name: 'Processos', exact: true}).click();

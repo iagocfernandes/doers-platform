@@ -7,7 +7,7 @@ import {arranged, asRecord, baseLayouts, blankRecord, createBaseView} from './wo
 import {createBaseTools} from './workspace-base-tools.js';
 import {mountWorkspaceDatabases} from './workspace-databases.js';
 import {createPageHead} from './workspace-head.js';
-import {createImageStore} from './workspace-images.js';
+import {createImageStore, fitImage, pickImage} from './workspace-images.js';
 import {createWorkspaceMenu} from './workspace-menu.js';
 import {openWorkspaceSearch} from './workspace-search.js';
 import {openShare} from './workspace-share.js';
@@ -709,6 +709,8 @@ export function mountWorkspacePages(host, options = {}) {
     showFavorites();
     try {
       favorites = list((await persistently(() => request('/workspace/favorites', {method: 'POST', body: {kind, id, favorite}})))?.favorites);
+      // Beside, the navigation is on the screen that opened this one.
+      if (beside && !destroyed) onChanged();
     } catch (error) {
       favorites = before;
       if (!destroyed) say(message(error, 'Não deu para mudar os favoritos agora.'));
@@ -757,6 +759,8 @@ export function mountWorkspacePages(host, options = {}) {
           ...(kind === 'record' && !open ? [{label: 'Abrir em página inteira', glyph: 'expand', run: () => navigate(id, {announce: true, focus: true})}] : []),
           {label: 'Duplicar', glyph: 'copy', run: () => void duplicate(item)},
           {label: 'Renomear', glyph: 'edit', run: () => base ? renameBase(id) : renamePage(id)},
+          ...(base ? [] : [{label: iconOf((open ? current.form : page).appearance) ? 'Trocar ícone' : 'Adicionar ícone', glyph: 'smile', also: 'emoji imagem icone',
+            run: () => openIcons(item, opener)}]),
           ...(base || kind === 'record' && !open || !canNest(page) ? [] : [{label: 'Nova página dentro', glyph: 'plus', run: () => createInside(id)}]),
           ...(kind === 'page' ? [{label: 'Mover para', glyph: 'move', run: () => openMove(page, opener)}] : []),
           ...(kind === 'page' && id !== homeId && !page.restricted ? [{label: 'Usar como página inicial', glyph: 'home', also: 'home', run: () => void makeHome(page)}] : []),
@@ -769,6 +773,54 @@ export function mountWorkspacePages(host, options = {}) {
       foot: [at && 'Última edição: ' + new Date(at).toLocaleString('pt-BR', {dateStyle: 'medium', timeStyle: 'short'}),
         open && words + (words === 1 ? ' palavra' : ' palavras')].filter(Boolean),
     });
+  }
+
+  /** The icon of any page or record, from its menu. The one that is open changes with the rest of it; for the others, only the icon is saved. */
+  function openIcons({id, title}, opener) {
+    const place = {align: opener.closest('nav') ? 'start' : 'end', returnTo: () => sidebar?.actionsOf(id)};
+    if (area === 'page' && current?.form.id === id) return head.openIcons(opener, opener.closest('nav') ? place : {align: 'end'});
+    head.chooseIcon(opener, {
+      ...place, appearance: (knownPage(id) || named.get(id))?.appearance, change: changes => void dressAway(id, changes),
+      async sendImage() {
+        const picked = await pickImage(shell);
+        if (!picked || destroyed) return;
+        say(`Enviando o ícone de ${title}…`);
+        try {
+          const file = await fitImage(picked, {side: 280, doc});
+          const sent = await uploadImage(id, file);
+          images.put(sent.id, file);
+          await dressAway(id, {icon_file: sent.id});
+        } catch (error) {
+          if (!destroyed) say(message(error, 'Não deu para enviar a imagem. Tente de novo.'));
+        }
+      },
+    });
+  }
+
+  async function dressAway(id, changes) {
+    const waiting = current?.form.id === id ? current : autosave.get(id);
+    if (waiting && (waiting === current || autosave.hasPending(waiting))) return dress(waiting, changes);
+    try {
+      for (let turn = 0; ; turn++) {
+        const now = (await persistently(() => request(pagePath(id))))?.item;
+        if (destroyed) return;
+        if (!confirmedPage(now, id)) throw Error('Não deu para conferir a página. Tente de novo.');
+        const body = {appearance: dressed(now.appearance, changes), expected_revision: now.revision, idempotency_key: crypto.randomUUID()};
+        try {
+          const saved = (await persistently(() => request(pagePath(id), {method: 'PATCH', body})))?.item;
+          if (destroyed) return;
+          if (!confirmedPage(saved, id)) throw Error('A resposta não confirmou a mudança.');
+          favorites = favorites.map(item => item.id === id ? {...item, appearance: saved.appearance} : item);
+          acceptSaved(saved);
+          if (!saved.database_id) peek?.refresh(id);
+          return;
+        } catch (error) {
+          if (error?.status !== 409 || turn) throw error;
+        }
+      }
+    } catch (error) {
+      if (!destroyed) say(message(error, 'Não deu para trocar o ícone. Tente de novo.'));
+    }
   }
 
   function renameBase(id) {
@@ -1367,6 +1419,8 @@ export function mountWorkspacePages(host, options = {}) {
     }
     return properties;
   }
+
+  const uploadImage = (pageId, file, onProgress) => mountWorkspaceFiles({request, requestFile, pageId}).upload(file, {onProgress});
 
   /** What the page wears. It is saved with the rest of the page, and shows in the sidebar at once. */
   function dress(entry, changes) {
@@ -1982,7 +2036,7 @@ export function mountWorkspacePages(host, options = {}) {
     menus = createWorkspaceMenu(shell);
     bases.host = shell;
     head = createPageHead({host: shell, el, button, menus, images, mark: pageMark, dress, say,
-      upload: (pageId, file, onProgress) => mountWorkspaceFiles({request, requestFile, pageId}).upload(file, {onProgress})});
+      upload: uploadImage});
     const pageMain = el('div', 'workspace-pages__main'), bar = el('header', 'workspace-pages__toolbar');
     openNavigation = button('Abrir navegação', () => setNavigation(true, true),
       {glyph: 'sidebar', iconOnly: true, className: 'workspace-pages__icon-button workspace-pages__navigation-toggle'});
