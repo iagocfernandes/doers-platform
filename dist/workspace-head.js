@@ -69,6 +69,23 @@ export function createPageHead({host, el, button, menus, images, mark, dress, up
     });
   }
 
+  // Without a mouse, the first tap on the cover only brings its buttons into sight, wherever it falls; a tap elsewhere puts them away.
+  const wake = event => {
+    const mouse = event.pointerType === 'mouse' && doc.defaultView.matchMedia('(hover: hover)').matches;
+    if (mouse || !event.pointerType || placing || !cover.querySelector(':scope > div')) return;
+    if (cover.classList.contains('is-awake') && event.target.closest('button')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!cover.classList.toggle('is-awake')) return;
+    const away = next => {
+      if (cover.contains(next.target) && cover.isConnected) return;
+      cover.classList.remove('is-awake');
+      doc.removeEventListener('pointerdown', away, true);
+    };
+    doc.addEventListener('pointerdown', away, true);
+  };
+  cover.addEventListener('click', wake, true);
+
   /** A tall image shows the part the person drags into sight, or finds with the arrows. */
   function place() {
     const image = cover.querySelector('img'), {y} = coverOf(entry.form.appearance);

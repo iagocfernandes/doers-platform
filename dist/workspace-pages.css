@@ -407,7 +407,7 @@ button.workspace-pages__title-icon):hover,
 }
 .workspace-pages .workspace-pages__cover button {height: 26px;padding: 0 10px;color: var(--ws-ink-2);font-size: 12px}
 .workspace-pages__cover button + button {box-shadow: -1px 0 0 var(--ws-line)}
-.workspace-pages__cover:hover > div, .workspace-pages__cover > div:focus-within,
+.workspace-pages__cover.is-awake > div, .workspace-pages__cover > div:focus-within,
 .workspace-pages__head:hover > .workspace-pages__controls, .workspace-pages__controls:focus-within {opacity: 1}
 .workspace-pages .workspace-pages__document {
   box-sizing: border-box;
@@ -839,7 +839,7 @@ body[data-area="work"]:has(.wk-pages-surface:not([hidden]) [data-workspace-pages
   .workspace-pages__share > span {position: absolute;width: 1px;height: 1px;overflow: hidden;clip-path: inset(50%)}
   .workspace-pages .workspace-pages__copy {display: none}
   .workspace-pages.is-tasks-mode > .workspace-pages__main {display: none}
-  .workspace-pages__controls, .workspace-pages__cover > div {opacity: 1}
+  .workspace-pages__controls {opacity: 1}
   .workspace-pages :is(.workspace-pages__controls, .workspace-pages__cover) button {min-height: 36px}
   .workspace-pages__controls {height: 36px}
   .workspace-pages__field :is(input, select) {font-size: 16px}
@@ -967,6 +967,7 @@ body:has(.wk-pages-surface:not([hidden]) [data-workspace-pages-host]:not([hidden
 .workspace-pages__cover.is-placing {cursor: grab;touch-action: none;user-select: none}
 .workspace-pages__cover.is-placing:active {cursor: grabbing}
 .workspace-pages__cover.is-placing > div {opacity: 1}
+@media (hover: hover) {.workspace-pages__cover:hover > div {opacity: 1}}
 .workspace-pages__cover-hint {
   position: absolute;
   top: 50%;
