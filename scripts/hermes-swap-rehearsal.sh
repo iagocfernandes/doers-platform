@@ -35,7 +35,7 @@ hermes() {
       exec "$python" "$@"' sh "$HERMES_BASE/source" "$@"
 }
 (cd "$HERMES_BASE/source" && runuser -u ensaio -- env -i HOME="$HERMES_CASA_LINUX" HERMES_HOME="$HERMES_CASA" HERMES_RUNTIME_DIR="$HERMES_BASE/tools" \
-  XDG_CACHE_HOME="$HERMES_CASA/cache" PATH=/usr/bin:/bin "$(ls -d "$HERMES_BASE"/tools/python-*/bin/python3 | tail -1)" -m pm.cli install --extra all --extra slack --without chromium)
+  XDG_CACHE_HOME="$HERMES_CASA/cache" PATH=/usr/bin:/bin "$(ls -d "$HERMES_BASE"/tools/python-*/bin/python3 | tail -1)" -m pm.cli install --extra all --extra slack)
 
 # Sobe o gateway pelo caminho do serviço, espera responder e confere a versão e as bibliotecas dos canais.
 subir() {

@@ -56,9 +56,9 @@ preparar() {
   como_dono "$tools" rm -rf "$codigo/.git"
   (cd "$codigo" && como_dono "$tools" "$python" scripts/write_install_stamp.py --output install-stamp.json \
     --commit "$COMMIT" --base-version "$VERSAO" --display-version "$VERSAO" --distance 0 --source local --update-mechanism external)
-  (cd "$codigo" && como_dono "$tools" "$python" -m pm.cli install --extra all --extra slack --without chromium)
-  como_dono "$tools" git -C "$codigo" apply --unsafe-paths --directory="$codigo" - < "$AJUSTE/bridge.patch" 2>/dev/null ||
-    (cd "$codigo" && como_dono "$tools" patch -s -p1 < "$AJUSTE/bridge.patch")
+  (cd "$codigo" && como_dono "$tools" "$python" -m pm.cli install --without chromium)
+  (cd "$codigo" && como_dono "$tools" "$python" -m pm.cli install --extra all --extra slack)
+  (cd "$codigo" && como_dono "$tools" git apply < "$AJUSTE/bridge.patch")
   como_dono "$tools" tee "$codigo/scripts/whatsapp-bridge/addressed_reactions.js" < "$AJUSTE/addressed_reactions.js" >/dev/null
   echo "$PONTE  $codigo/scripts/whatsapp-bridge/bridge.js" | sha256sum -c --quiet || parar "o ajuste da ponte não ficou como o provado"
   local node; node=$(ls -d "$tools"/node-*/bin | tail -1)
