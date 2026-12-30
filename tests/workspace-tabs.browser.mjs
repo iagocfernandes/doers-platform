@@ -59,6 +59,26 @@ try {
     assert.equal(await marked(), false, `${width}: usar a tabela desfaz a seleção`);
     await above('depois de usar a tabela');
     assert.equal(await group.count(), 1);
+    // Where nothing takes the focus the editor still holds the base: what would erase it only shows the mark again.
+    const below = await group.boundingBox(), names = await tabs.boundingBox();
+    const spots = {fundo: [below.x + below.width / 2, below.y + below.height - 3], faixa: [names.x + names.width / 2 + 60, names.y + names.height / 2]};
+    for (const [where, spot] of Object.entries(spots)) for (const key of ['Backspace', 'Delete', 'ControlOrMeta+x', 'a']) {
+      await tabs.hover();
+      await handle.click();
+      await page.keyboard.press('Escape');
+      assert.equal(await marked(), true);
+      await page.mouse.click(...spot);
+      const seen = await marked();
+      await page.keyboard.press(key);
+      await page.waitForTimeout(60);
+      assert.equal(await group.count(), 1, `${width}: ${key} no ${where} não apaga a base (marca à vista: ${seen})`);
+    }
+    // With the mark in sight it is a choice, as before.
+    await tabs.hover();
+    await handle.click();
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Backspace');
+    await group.waitFor({state: 'detached'});
     assert.deepEqual([errors, elsewhere, failed], [[], [], []]);
     await app.end();
   }

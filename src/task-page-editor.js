@@ -158,6 +158,14 @@ export function mountTaskEditor(host, { document = null, description = '', readO
   // The editor starts with its first block picked; that only shows after somebody picks one.
   container.classList.add('is-untouched');
   // Who goes on to use a base that was picked is no longer choosing the block: its mark goes away.
+  // The editor may still hold it, though: nothing is written over a block that does not look picked. The first try only shows the mark.
+  const guard = (view, event) => {
+    if (!container.classList.contains('is-untouched') || !view.state.selection.node) return false;
+    if (event.type === 'keydown' && (event.metaKey || event.ctrlKey || !(event.key.length === 1 || ['Backspace', 'Delete', 'Enter', 'Tab'].includes(event.key)))) return false;
+    event.preventDefault();
+    container.classList.remove('is-untouched');
+    return true;
+  };
   container.addEventListener('pointerdown', event => {
     if (event.target.closest?.('.task-linked-view, .workspace-view-tabs')) container.classList.add('is-untouched');
   }, true);
@@ -166,7 +174,8 @@ export function mountTaskEditor(host, { document = null, description = '', readO
     extensions: [PageBlockIdentity, WorkspaceToggle, WorkspaceViewTabs, ...(fileAttachments ? [TaskFile] : []), linkedWorkViewNode(host,()=>linkedViews), ...(workspacePages ? [workspacePageLinkNode(host.ownerDocument,()=>workspacePages)] : []), ...pageFormats({authoring: Boolean(gestures), openLink: workspacePages?.open}), ...workspaceBlocks(host.ownerDocument, {files: () => files, menu: () => gestures?.menu || null}), StarterKit.configure({ document: false, link: false, underline: false, code: false, codeBlock: false, heading: { levels: [1, 2, 3, 4] } }), TaskList, TaskItem.configure({ nested: true }), TableKit.configure({table: {allowTableNodeSelection: Boolean(gestures)}})],
     content: identifyBlocks(document || textDocument(description)),
     editable: !readOnly,
-    editorProps: { attributes: { 'aria-label': 'Conteúdo da página', 'aria-multiline': 'true', role: 'textbox' } },
+    editorProps: { attributes: { 'aria-label': 'Conteúdo da página', 'aria-multiline': 'true', role: 'textbox' },
+      handleDOMEvents: {keydown: guard, beforeinput: guard, cut: guard, paste: guard} },
     onUpdate: ({ editor: updated }) => onChange(storedDocument(updated.getJSON()), updated.getText({ blockSeparator: '\n' })),
     onFocus: () => container.classList.remove('is-untouched'),
     onSelectionUpdate: () => updateToolbar(),
