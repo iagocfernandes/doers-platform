@@ -56,8 +56,9 @@ e não repete.
 
 - Regra do "sim" passada nas 15.246 ações públicas de 80 aplicativos, em 29/12/2026: 76% acontecem na hora. Casos reais viraram teste.
 - Painel e WhatsApp com o Hermes 0.23.1 e 1.0.8 de verdade e modelo, contas e WhatsApp falsos: `scripts/native-doers-plugin-smoke.py`.
-- Duas rodadas de revisão independente acharam 18 defeitos. 17 foram corrigidos e viraram teste. Fica um de risco baixo: um servidor que
-  mande a resposta a conta-gotas pode passar do limite de tempo, e o agente diz que não sabe se a ação foi feita.
+- As revisões independentes acharam defeitos em quatro rodadas; os confirmados foram corrigidos e viraram teste.
+- Um servidor que mande a resposta a conta-gotas não passa mais do limite de tempo: a conexão é encerrada na hora marcada, provado também com
+  conexão criptografada. Sem resposta, o agente não repete a ação e diz para conferir no aplicativo se ela foi feita.
 - **Falta comprovar** com contas reais: busca com a chave da Doers, permissões das contas já conectadas e tempo de resposta.
 
 ## Limites conhecidos
