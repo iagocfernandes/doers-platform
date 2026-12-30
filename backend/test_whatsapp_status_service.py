@@ -1,4 +1,6 @@
 from datetime import datetime, timezone
+import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -45,6 +47,69 @@ class ExistingStatusTests(unittest.TestCase):
         self.observer = ExistingWhatsAppStatus(self.org, self.agent, self.path, self.session,
             clock=lambda: self.now, state_uid=os.getuid(), connection_factory=connect)
 
+    def protected_bridge(self, token, *, proof=None, proof_status=200):
+        calls = []
+
+        class Bridge(Connection):
+            def request(bridge, method, path, headers=None):
+                calls.append((path, dict(headers or {})))
+                if path == '/auth-proof':
+                    challenge = headers['X-Hermes-Bridge-Challenge']
+                    answer = Response({'authProof': proof or hmac.new(token.encode(), challenge.encode(),
+                                                                      hashlib.sha256).hexdigest()})
+                    answer.status = proof_status
+                else:
+                    answer = Response(dict(status='connected', session=self.session))
+                    if proof_status == 200 and headers.get('Authorization') != 'Bearer ' + token:
+                        answer.status = 401
+                bridge.response = answer
+
+        self.observer.connection_factory = lambda *a, **k: Bridge(None)
+        return calls
+
+    def token_file(self, value, mode=0o600):
+        path = Path(self.session) / '.bridge-token'
+        path.parent.mkdir(exist_ok=True)
+        path.unlink(missing_ok=True)
+        path.write_text(value)
+        path.chmod(mode)
+        return path
+
+    def test_session_secret_is_sent_only_to_the_bridge_that_proves_it(self):
+        token = 'a' * 43
+        self.token_file(token)
+        calls = self.protected_bridge(token)
+        self.assertEqual(self.observer.status()['state'], 'connected')
+        self.assertEqual([path for path, _ in calls], ['/auth-proof', '/health'])
+        self.assertNotIn(token, json.dumps(calls[0]))
+        for proof in ('0' * 64, 'é', 7):
+            with self.subTest(proof=proof):
+                calls = self.protected_bridge(token, proof=proof)
+                self.assertEqual(self.observer.status()['reason_code'], 'bridge_unavailable')
+                self.assertEqual([path for path, _ in calls], ['/auth-proof'])
+                self.assertNotIn(token, json.dumps(calls))
+
+    def test_rollback_leaves_a_secret_the_earlier_bridge_never_receives(self):
+        self.token_file('a' * 43)
+        calls = self.protected_bridge('a' * 43, proof_status=404)
+        self.assertEqual(self.observer.status()['state'], 'connected')
+        self.assertEqual(calls[1], ('/health', {}))
+        self.protected_bridge('a' * 43, proof_status=500)
+        self.assertEqual(self.observer.status()['state'], 'error')
+
+    def test_exposed_short_or_linked_secret_is_not_used(self):
+        for value, mode in (('a' * 43, 0o644), ('short', 0o600), ('a' * 43 + '\nX: y' + 'a', 0o600)):
+            with self.subTest(value=value, mode=mode):
+                self.token_file(value, mode)
+                calls = self.protected_bridge(value)
+                self.assertEqual(self.observer.status()['state'], 'error')
+                self.assertEqual(calls, [])
+        path = self.token_file('a' * 43)
+        path.rename(self.root / 'elsewhere')
+        path.symlink_to(self.root / 'elsewhere')
+        self.protected_bridge('a' * 43)
+        self.assertEqual(self.observer.status()['state'], 'error')
+
     def write(self):
         self.path.write_text(json.dumps(self.data)); self.path.chmod(0o600)
 
@@ -66,7 +131,7 @@ class ExistingStatusTests(unittest.TestCase):
         self.assertFalse(row['can_connect']); self.assertFalse(row['can_disconnect'])
         self.assertEqual(self.path.read_bytes(), before)
         self.assertEqual(self.network, [(('127.0.0.1', 3000), {'timeout': 1.5})])
-        self.assertEqual(self.connection.calls, [(('GET', '/health'), {})])
+        self.assertEqual(self.connection.calls, [(('GET', '/health'), {'headers': {}})])
         self.assertTrue(self.connection.closed)
         self.assertNotIn('NEVER_PUBLIC', json.dumps(result))
         self.assertNotIn(self.session, json.dumps(result))

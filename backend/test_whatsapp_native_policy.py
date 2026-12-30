@@ -9,14 +9,16 @@ import unittest
 from unittest.mock import patch
 
 from backend.operations import BrokerError
-from backend.whatsapp_native_policy import NativePolicyObservation, load_yaml
-from backend.whatsapp_native_contacts import CONTACT_GATE_PINS, NativeContactRules
+from backend.whatsapp_native_policy import (
+    CURRENT, LEGACY, PINS, PINS_108, NativePolicyObservation, bridge_script_hash, load_yaml,
+)
+from backend.whatsapp_native_contacts import CONTACT_GATE_PINS, CONTACT_GATE_PINS_108, NativeContactRules
 from backend.whatsapp_native_groups import GROUP_GATE_PINS, NativeGroupRules
 
 
 class NativeGatePinTests(unittest.TestCase):
     def test_native_gate_pins_are_complete_sha256_digests(self):
-        for file, checksum in (GROUP_GATE_PINS | CONTACT_GATE_PINS).items():
+        for file, checksum in [*(GROUP_GATE_PINS | CONTACT_GATE_PINS).items(), *CONTACT_GATE_PINS_108.items()]:
             with self.subTest(file=file):
                 self.assertRegex(checksum, r'^[0-9a-f]{64}$')
 
@@ -90,6 +92,103 @@ class NativeObservationTests(unittest.TestCase):
         self.env['HERMES_HOME'] = str(self.home); self.write_env()
         (self.proc / '101/exe').unlink(); (self.proc / '101/exe').symlink_to(self.root / 'other-node')
         with self.assertRaises(BrokerError): self.reader.read()
+
+    def current_release(self, dotenv='', launch=None, linked=True):
+        """The 1.0.8 layout: code behind a version link and a bridge without the opt-ins."""
+        if linked and not self.source.is_symlink():
+            self.source.rename(self.root / 'source-1.0.8')
+            self.source.symlink_to('source-1.0.8')
+            os.utime(self.source, (1000000, 1000000), follow_symlinks=False)
+        for key in ('WHATSAPP_ALLOW_ALL_USERS', 'WHATSAPP_ALLOWED_USERS'):
+            self.env.pop(key, None)
+        self.write_env()
+        launch = dict(HERMES_HOME=str(self.home), **(launch or {}))
+        (self.proc / '100/environ').write_bytes(b''.join(f'{k}={v}'.encode() + b'\0' for k, v in launch.items()))
+        self.dotenv(dotenv)
+        self.reader = NativePolicyObservation(self.home, self.source, self.node, self.session, uid=os.getuid(),
+            proc=self.proc, clock=lambda: self.now, pins=self.pins, release=CURRENT, managed_home=self.root / 'managed')
+
+    def dotenv(self, text, path=None):
+        path = path or self.home / '.env'
+        path.write_text(text); path.chmod(0o600); os.utime(path, (1000000, 1000000))
+
+    def test_current_release_reads_private_access_from_the_gateway_sources(self):
+        on, off = 'WHATSAPP_ALLOW_ALL_USERS=true\n', 'WHATSAPP_ALLOW_ALL_USERS=false\n'
+        everyone = 'GATEWAY_ALLOW_ALL_USERS=1\n'
+        cases = (
+            ('pairing', '', on, 'all'), ('pairing', '', 'export "WHATSAPP_ALLOW_ALL_USERS"=\'yes\' # open\n', 'all'),
+            ('pairing', '', off, 'pairing'), ('pairing', '', '', 'pairing'), ('pairing', '', '# ' + on, 'pairing'),
+            ('pairing', '', 'WHATSAPP_ALLOW_ALL_USERS=on\n', 'pairing'), ('pairing', '*', '', 'all'),
+            ('pairing', '', everyone, 'all'), ('pairing', '5511999990001', everyone, 'pairing'),
+            ('pairing', '', everyone + 'GATEWAY_ALLOWED_USERS=5511999990001\n', 'unknown'),
+            ('pairing', '', 'WHATSAPP_ALLOW_ALL_USERS=${OTHER}\n', 'unknown'), ('pairing', '', on + off, 'unknown'),
+            ('pairing', '', on + 'HERMES_MANAGED_DIR=/elsewhere\n', 'unknown'),
+            ('open', '', on, 'blocked'), ('open', '*', on, 'all'), ('open', '5511999990001', on, 'allowlist'),
+            ('open', '*', '', 'blocked'), ('disabled', '*', on, 'blocked'),
+            ('allowlist', '5511999990001', on, 'allowlist'), ('allowlist', '*', '', 'all'), ('other', '*', on, 'unknown'),
+        )
+        for policy, contacts, dotenv, expected in cases:
+            with self.subTest(policy=policy, contacts=contacts, dotenv=dotenv):
+                self.current_release(dotenv)
+                self.env.update(WHATSAPP_DM_POLICY=policy, WHATSAPP_ALLOWED_USERS=contacts); self.write_env()
+                self.assertEqual(self.reader.read()['dm_access'], expected)
+
+    def test_current_release_combines_every_source_and_never_guesses_between_them(self):
+        self.current_release(launch={'WHATSAPP_ALLOW_ALL_USERS': 'true'})
+        self.assertEqual(self.reader.read()['dm_access'], 'all')
+        self.dotenv('WHATSAPP_ALLOW_ALL_USERS=false\n')
+        self.assertEqual(self.reader.read()['dm_access'], 'unknown')
+        self.current_release()
+        self.config['gateway'] = {'allow_all_users': True}; self.write_config()
+        self.assertEqual(self.reader.read()['dm_access'], 'all')
+        self.config['gateway'] = {}; self.config['secrets'] = {'bitwarden': {'enabled': False}}; self.write_config()
+        self.assertEqual(self.reader.read()['dm_access'], 'pairing')
+        self.config['secrets'] = {'bitwarden': {'enabled': True}}; self.write_config()
+        self.assertEqual(self.reader.read()['dm_access'], 'unknown')
+        del self.config['secrets']; self.write_config()
+        (self.root / 'managed').mkdir()
+        self.dotenv('WHATSAPP_ALLOW_ALL_USERS=true\n', self.root / 'managed/.env')
+        self.assertEqual(self.reader.read()['dm_access'], 'all')
+        (self.root / 'managed/config.yaml').write_text('{}')
+        self.assertEqual(self.reader.read()['dm_access'], 'unknown')
+
+    def test_current_release_waits_for_restart_after_the_environment_file_changes(self):
+        self.current_release('WHATSAPP_ALLOW_ALL_USERS=true\n')
+        os.utime(self.home / '.env', (self.now, self.now))
+        self.assert_error('policy_native_pending_restart', self.reader.read)
+
+    def test_version_link_is_followed_once_beside_itself_and_only_if_older_than_the_gateway(self):
+        self.current_release()
+        self.assertEqual(self.reader.read()['dm_access'], 'pairing')
+        real = [str(self.node), str(self.root / 'source-1.0.8/scripts/whatsapp-bridge/bridge.js'), '--port', '3000',
+                '--session', str(self.session), '--mode', 'bot']
+        (self.proc / '101/cmdline').write_bytes(b'\0'.join(x.encode() for x in real) + b'\0')
+        self.assertEqual(self.reader.read()['dm_access'], 'pairing')
+        os.utime(self.source, (self.now, self.now), follow_symlinks=False)
+        with self.assertRaises(BrokerError): self.reader.read()
+        for target in (str(self.root / 'source-1.0.8'), './source-1.0.8', 'second'):
+            with self.subTest(target=target):
+                self.source.unlink(); self.source.symlink_to(target)
+                if target == 'second': (self.root / 'second').symlink_to('source-1.0.8')
+                os.utime(self.source, (1000000, 1000000), follow_symlinks=False)
+                with self.assertRaises(BrokerError): self.reader.read()
+
+    def test_files_of_two_releases_are_never_accepted_together(self):
+        self.assertEqual(NativePolicyObservation(self.home, self.source, self.node, self.session).releases,
+                         {LEGACY: PINS, CURRENT: PINS_108})
+        for name in ('one', 'two'): (self.source / name).write_text(name); os.utime(self.source / name, (1000000, 1000000))
+        one, two = (hashlib.sha256(x).hexdigest() for x in (b'one', b'two'))
+        releases = {LEGACY: {'one': one, 'two': 'x'}, CURRENT: {'one': 'x', 'two': two}}
+        with self.assertRaises(BrokerError): self.reader.reviewed(releases, self.now)
+        releases[CURRENT]['one'] = one
+        self.assertEqual(self.reader.reviewed(releases, self.now), CURRENT)
+
+    def test_script_hash_covers_the_authentication_helper_when_it_exists(self):
+        bridge = self.source / 'scripts/whatsapp-bridge/bridge.js'
+        self.assertEqual(bridge_script_hash(bridge), hashlib.sha256(b'audited fixture').hexdigest()[:16])
+        bridge.with_name('bridge_auth.js').write_text('helper')
+        self.assertEqual(bridge_script_hash(bridge), hashlib.sha256(
+            b'bridge.js\0audited fixture\0bridge_auth.js\0helper\0').hexdigest()[:16])
 
     def test_disabled_group_policy_is_never_made_open_by_a_wildcard(self):
         self.env.update(WHATSAPP_GROUP_POLICY='disabled', WHATSAPP_GROUP_ALLOWED_USERS='*'); self.write_env()
@@ -275,6 +374,16 @@ class NativeObservationTests(unittest.TestCase):
         self.assertEqual(load_yaml(path.read_bytes()), original)
         self.assertEqual(group_rules.read()[1]['group_ids'], ['120363001234567890@g.us'])
         self.assertEqual(credential.read_bytes(), b'unchanged session fixture')
+
+    def test_current_release_confirms_group_independence_without_the_bridge_copy(self):
+        path, _, _, _ = self.contact_rules_fixture(group_policy='allowlist', allow_all=True)
+        dotenv = (self.home / '.env').read_text()
+        self.current_release(dotenv)
+        self.env['WHATSAPP_ALLOWED_USERS'] = '5511999990001'; self.write_env()
+        service = NativeContactRules(self.reader, pins={}, managed_home=self.root / 'managed', edits_enabled=True, release=CURRENT)
+        self.assertEqual(self.contact_snapshot(service)['state'], 'editable')
+        self.dotenv('WHATSAPP_ALLOW_ALL_USERS=false\n')
+        self.assertEqual(self.contact_snapshot(service)['state'], 'groups_depend_on_contacts')
 
     def test_revoking_the_last_number_keeps_native_allowlist_and_does_not_enable_pairing(self):
         path, _, service, _ = self.contact_rules_fixture()

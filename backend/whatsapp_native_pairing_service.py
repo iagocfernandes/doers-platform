@@ -23,7 +23,7 @@ import time
 
 from backend.operations import BrokerError
 from backend.whatsapp_account import paired_number
-from backend.whatsapp_native_policy import NativePolicyObservation
+from backend.whatsapp_native_policy import PINS_108, NativePolicyObservation, bridge_script_hash, installed_path
 from backend.whatsapp_pairing_contract import (
     ACTIVATION_STATUS, ATTEMPT_TOKEN, CANCEL, CUTOVER_JOURNALS, HANDOFF_PREFIX, READY_PREFIX,
     STAGING_PREFIX, START, STATUS, activation_generation, activation_status, session_identity,
@@ -123,17 +123,22 @@ def exclusive_rename(source, target):
 class NativePairingHost:
     def __init__(self, session, node, source, node_digest, bridge_digest, observer,
                  activation_file=ACTIVATION_STATUS):
-        self.session, self.node, self.source, self.activation_file = map(absolute, (session, node, source, activation_file))
+        self.session, self.activation_file = map(absolute, (session, activation_file))
+        # The gateway may name its files through the version link or by their real path.
+        self.node, self.source = (absolute(installed_path(path)[0]) for path in (node, source))
         self.bridge = absolute(self.source / 'scripts/whatsapp-bridge/bridge.js')
         self.node_digest, self.bridge_digest = node_digest, bridge_digest
         self.observer = observer
-        self.processes = NativePolicyObservation(observer.gateway_state.parent, self.source, self.node, self.session,
+        self.processes = NativePolicyObservation(observer.gateway_state.parent, source, node, self.session,
                                                   observer.port, uid=os.geteuid())
         self.verify_release()
 
     def verify_release(self):
         verify_digest(self.node, self.node_digest, executable=True)
         verify_digest(self.bridge, self.bridge_digest)
+        helper = self.bridge.with_name('bridge_auth.js')
+        if os.path.lexists(helper):
+            verify_digest(helper, PINS_108['scripts/whatsapp-bridge/bridge_auth.js'])
         verify_digest(LIBATOMIC, LIBATOMIC_SHA256, root_owned=True)
 
     def activation(self):
@@ -657,8 +662,9 @@ def main():
     os.umask(0o077)
     protect_process_from_same_uid()
     bridge_digest = os.environ.get('DOERS_PAIRING_BRIDGE_SHA256', '')
+    script_hash = bridge_script_hash(installed_path(args.source)[0] / 'scripts/whatsapp-bridge/bridge.js')
     observer = ExistingWhatsAppStatus(args.organization_id, args.agent_id, args.gateway_state,
-                                     args.session, args.port, state_uid=os.geteuid(), bridge_hash=bridge_digest[:16])
+                                     args.session, args.port, state_uid=os.geteuid(), bridge_hash=script_hash)
     host = NativePairingHost(args.session, args.node, args.source,
                             os.environ.get('DOERS_PAIRING_NODE_SHA256', ''), bridge_digest, observer)
     # Check the PNG dependency before exposing the service.

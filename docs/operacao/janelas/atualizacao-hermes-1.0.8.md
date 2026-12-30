@@ -136,6 +136,6 @@ Voltar deixa de ser simples depois do `optimize-storage` ou de ligar uma sala. N
 
 ## Depois
 
-- Atualizar a tela do WhatsApp no painel para a 1.0.8: falar com a ponte com a senha da sessão, aceitar os arquivos novos e ler o acesso no privado de outra fonte. Depois, religar os três serviços parados.
+- Atualizar a tela do WhatsApp no painel para a 1.0.8: falar com a ponte com a senha da sessão, aceitar os arquivos novos e ler o acesso no privado de outra fonte. Depois, religar os três serviços parados. O código está pronto e o [roteiro para religar](religar-tela-whatsapp-1.0.8.md) espera o ok do titular.
 - As rotinas pausadas do Steve que leem a ponte precisam do mesmo conserto antes de voltar a rodar.
 - Registrar o resultado aqui, na [decisão 23](../../decisoes/23-aproveitar-o-hermes.md) e na etapa 1D do [plano](../../PLANO.md).

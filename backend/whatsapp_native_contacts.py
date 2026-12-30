@@ -8,14 +8,20 @@ import re
 from backend.operations import BrokerError
 from backend.whatsapp_account import verified_number
 from backend.whatsapp_native_config import MAX_CONFIG_BYTES, edit_whatsapp_config, write_whatsapp_config
-from backend.whatsapp_native_groups import GROUP_GATE_PINS, REVISION
-from backend.whatsapp_native_policy import read_regular, values
+from backend.whatsapp_native_groups import GROUP_GATE_PINS, GROUP_GATE_PINS_108, REVISION
+from backend.whatsapp_native_policy import CURRENT, LEGACY, OPT_IN, read_regular, values
 
 MAX_CONTACTS = 100
 CONTACT_GATE_PINS = {
     **GROUP_GATE_PINS,
     'gateway/pairing.py': '478a22b66cca6f48f23c9c0a7bcbd731bd21ac25d25af54315732051d747790a',
     'gateway/whatsapp_identity.py': '6fd25a90f0b7d8a5544712376f4357fea71ea770537cee26ff26cad446e94072',
+    'plugins/platforms/whatsapp/gateway_env.py': 'b226c99b88ff78a0a2da1277c2a76b992b28ebcb0bfcf2a2cbbc81867c73493e',
+}
+CONTACT_GATE_PINS_108 = {
+    **GROUP_GATE_PINS_108,
+    'gateway/pairing.py': '19a46efad0e268d81ee14617ebd41559123c47d3001b52929c9c6624b5a5a3e1',
+    'gateway/whatsapp_identity.py': '0265fce071a739a46a6608ad64d06bcdedb2880dc73944e2e5560364d0145cc2',
     'plugins/platforms/whatsapp/gateway_env.py': 'b226c99b88ff78a0a2da1277c2a76b992b28ebcb0bfcf2a2cbbc81867c73493e',
 }
 LIST_ENV = frozenset(('WHATSAPP_ALLOWED_USERS', 'WHATSAPP_ALLOW_FROM'))
@@ -26,7 +32,6 @@ NATIVE_PHONE = re.compile(r'\+?([1-9][0-9]{6,14})(?::[0-9]+(?=@))?(?:@s\.whatsap
 ALIAS = re.compile(r'[0-9]{1,30}')
 READ_ONLY_STATES = frozenset(('groups_depend_on_contacts', 'configuration_read_only'))
 UNAVAILABLE_STATES = frozenset(('policy_open', 'policy_pairing', 'policy_disabled', 'unverified'))
-OPT_IN = frozenset(('true', '1', 'yes'))
 ALLOW_ALL_ENV = 'WHATSAPP_ALLOW_ALL_USERS'
 ENV_DECLARATION = r"(?im)^[^\S\n]*(?:export[^\S\n]+)?['\"]?(?:{})['\"]?[^\S\n]*(?:=|$)"
 
@@ -64,9 +69,9 @@ def absent(path):
 
 
 class NativeContactRules:
-    def __init__(self, observer, pins=None, managed_home='/etc/hermes', *, edits_enabled=False):
+    def __init__(self, observer, pins=None, managed_home='/etc/hermes', *, edits_enabled=False, release=LEGACY):
         self.observer = observer
-        self.pins = CONTACT_GATE_PINS if pins is None else pins
+        self.releases = {LEGACY: CONTACT_GATE_PINS, CURRENT: CONTACT_GATE_PINS_108} if pins is None else {release: pins}
         self.managed_home = Path(managed_home)
         self.edits_enabled = edits_enabled
 
@@ -85,10 +90,7 @@ class NativeContactRules:
         native, raw, config, env, gateway, started = observation
         if native['dm_access'] != 'allowlist':
             unsupported()
-        for name, checksum in self.pins.items():
-            content, modified = read_regular(self.observer.source / name, 2 * MAX_CONFIG_BYTES)
-            if hashlib.sha256(content).hexdigest() != checksum or modified > started:
-                unsupported()
+        release = self.observer.reviewed(self.releases, started)
         section = config['whatsapp']
         for nested in (config.get('platforms', {}), config.get('gateway', {}).get('platforms', {})):
             if isinstance(nested, dict) and 'whatsapp' in nested:
@@ -108,7 +110,7 @@ class NativeContactRules:
         scoped_allow_all = False
         consistent_allow_all = not inherited_allow_all or inherited_allow_all in OPT_IN
         for path in (self.observer.home / '.env', self.observer.home / '.op.env',
-                     self.observer.source / '.env', self.managed_home / '.env'):
+                     self.observer.code() / '.env', self.managed_home / '.env'):
             if absent(path):
                 continue
             content, modified = read_regular(path, MAX_CONFIG_BYTES)
@@ -122,7 +124,9 @@ class NativeContactRules:
                     consistent_allow_all &= opted_in
                     scoped_allow_all |= opted_in and path in (self.observer.home / '.env', self.managed_home / '.env')
         groups_independent = (native['groups_access'] == 'blocked' or scoped_allow_all and
-            consistent_allow_all and env.get(ALLOW_ALL_ENV, '').strip().lower() in OPT_IN)
+            consistent_allow_all and
+            # Since 1.0 the bridge is not told about this opt-in; the profile's own files decide it.
+            (release != LEGACY or env.get(ALLOW_ALL_ENV, '').strip().lower() in OPT_IN))
         aliases = set()
         for phone in entries:
             related = self.aliases(phone)

@@ -249,8 +249,10 @@ def main():
         session = home / 'platforms/whatsapp/session'
         for folder in (home, box, root / 'casa', session, home / 'whatsapp'):
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        bridge = copy_source(source, code)
-        protected = (bridge / 'bridge_auth.js').is_file()  # A partir da 1.0, a ponte só atende quem tem a senha da sessão.
+        protected = (source / 'scripts/whatsapp-bridge/bridge_auth.js').is_file()  # A partir da 1.0, a ponte só atende quem tem a senha da sessão.
+        if protected:  # No servidor, a troca de versão deixa `source` como atalho para a pasta da versão.
+            code.symlink_to('codigo-novo')
+        bridge = copy_source(source, root / 'codigo-novo' if protected else code)
 
         queue = root / 'fila.mjs'
         queue.write_text(QUEUE)
@@ -259,7 +261,8 @@ def main():
         assert measured == ['fulfilled,rejected', 'fulfilled,fulfilled'], measured
         done.append('ajuste: encaixa, e a fila de envio não derruba mais a mensagem que só estava esperando')
 
-        (session / 'creds.json').write_text('{"registered": true}')
+        (session / 'creds.json').write_text(json.dumps({'registered': True, 'me': {'id': '15550001111:1@s.whatsapp.net'}}))
+        (session / 'creds.json').chmod(0o600)
         (home / 'whatsapp/addressed-reactions.json').write_text(json.dumps({'version': 1, 'profileHome': str(home), 'groupIds': [GROUP]}))
         outside.logins(home / 'mcp-tokens')
         remote = lambda name, **extra: {'url': f'{outside.url}/mcp/{name}', 'auth': 'oauth', 'enabled': True} | extra  # noqa: E731
@@ -400,18 +403,60 @@ def main():
 
             # --- Política e grupos do WhatsApp pelo painel, com as impressões desta versão
             if Path('/proc/self/stat').exists():
-                from backend.whatsapp_native_contacts import CONTACT_GATE_PINS, NativeContactRules
-                from backend.whatsapp_native_groups import GROUP_GATE_PINS, NativeGroupRules
-                from backend.whatsapp_native_policy import NativePolicyObservation, PINS
-                pins = lambda names: {n: hashlib.sha256((code / n).read_bytes()).hexdigest() for n in names}  # noqa: E731
-                observer = NativePolicyObservation(home, code, node, session, bridge_port, uid=os.getuid(), pins=pins(PINS))
-                groups = NativeGroupRules(observer, pins=pins(GROUP_GATE_PINS))
-                contacts = NativeContactRules(observer, pins=pins(CONTACT_GATE_PINS))
-                # A 1.0 não conta mais à ponte que o privado está aberto: a leitura do painel precisa de outra fonte antes de aceitar essa versão.
-                seen = 'pairing' if protected else 'all'
+                from backend.operations import BrokerError
+                from backend.whatsapp_native_contacts import CONTACT_GATE_PINS_108, NativeContactRules
+                from backend.whatsapp_native_groups import GROUP_GATE_PINS_108, NativeGroupRules
+                from backend.whatsapp_native_pairing_service import NativePairingHost
+                from backend.whatsapp_native_policy import CURRENT, NativePolicyObservation, PINS_108, bridge_script_hash
+                from backend.whatsapp_status_service import ExistingWhatsAppStatus
+                from deploy.whatsapp_native_pairing_cutover import Config, GatewayProbe
+                observer = NativePolicyObservation(home, code, node, session, bridge_port, uid=os.getuid())
+                groups, contacts = NativeGroupRules(observer), NativeContactRules(observer)
+                try:
+                    observer.read()
+                except BrokerError:
+                    # Só um commit ainda não revisado chega aqui: as duas versões em uso têm de passar com as impressões do painel.
+                    assert os.environ.get('GITHUB_EVENT_NAME') == 'workflow_dispatch', 'o painel recusou uma versão já revisada'
+                    print('AVISO: versão não revisada; a tela do WhatsApp vai recusá-la até alguém conferir as regras de acesso')
+                    pins = lambda names: {n: hashlib.sha256((code / n).read_bytes()).hexdigest() for n in names}  # noqa: E731
+                    observer.releases = {CURRENT: pins(PINS_108)}
+                    groups.releases, contacts.releases = {CURRENT: pins(GROUP_GATE_PINS_108)}, {CURRENT: pins(CONTACT_GATE_PINS_108)}
+
+                script_hash = bridge_script_hash(bridge / 'bridge.js')
+                scope = ('00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002')
+                watcher = ExistingWhatsAppStatus(*scope, home / 'gateway_state.json', session, bridge_port, state_uid=os.getuid(),
+                                                 bridge_hash=script_hash, native_policy=observer, group_rules=groups, contact_rules=contacts)
+                status = watcher.status()
+                assert (status['state'], status['connected_number']) == ('connected', '+15550001111'), status
+                shown = watcher.request('whatsapp_native_policy', *scope, actor_id='00000000-0000-4000-8000-000000000003')
+                assert shown['native']['dm_access'] == 'all' and shown['contact_rules'] == {'state': 'policy_pairing'}, shown
+                if protected:
+                    secret = session / '.bridge-token'
+                    secret.rename(root / 'senha')
+                    secret.write_text('x' * 43)
+                    secret.chmod(0o600)
+                    refused = watcher.status()
+                    (root / 'senha').replace(secret)
+                    assert (refused['state'], refused['reason_code']) == ('error', 'bridge_unavailable'), refused
+                assert GatewayProbe(Config(*scope, session, home / 'gateway_state.json', bridge_port, script_hash), os.getuid()).connected('+15550001111')
+                host = object.__new__(NativePairingHost)  # O construtor exige a biblioteca de root do servidor.
+                host.session, host.observer, host.processes = session, watcher, observer
+                base.until(lambda: host.activation_evidence(running[0].pid), 30, 'prova de gateway ocioso para renovar a sessão')
+                staging = home / 'platforms/whatsapp/.ensaio'
+                staging.mkdir(mode=0o700)
+                pair = subprocess.run([node, str(bridge / 'bridge.js'), '--pair-only', '--pair-json', '--session', str(staging), '--mode', 'bot'],
+                                      cwd=bridge, env={'PATH': '/usr/bin:/bin', 'HOME': str(staging), 'HERMES_HOME': str(home), 'LANG': 'C.UTF-8',
+                                                       'WHATSAPP_DM_POLICY': 'disabled', 'WHATSAPP_GROUP_POLICY': 'disabled'},
+                                      stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+                events = [json.loads(line).get('event') for line in pair.stdout.splitlines() if line.startswith('{')]
+                assert pair.returncode == 0 and [e for e in events if e] == ['started', 'connected'], (pair.stdout, pair.stderr)
+                shutil.rmtree(staging)
+                done.append('painel: situação, número, prova de ociosidade e pareamento funcionam'
+                            + (' com a senha da sessão; com senha errada, não confirma' if protected else ' sem senha'))
+
                 native, rules = groups.read()
                 assert (native['dm_access'], native['groups_access'], native['group_trigger'], native['reaction']) == (
-                    seen, 'all', 'mention_reply_command', 'selected_groups') and rules['group_ids'] == [], (native, rules)
+                    'all', 'all', 'mention_reply_command', 'selected_groups') and rules['group_ids'] == [], (native, rules)
                 assert contacts.current(observer.observe())[0] == {'state': 'policy_pairing'}
                 assert groups.change({'revision': rules['revision'], 'group_id': GROUP, 'action': 'allow', 'restrict_groups': True}) == 'pending_restart'
                 stop()
@@ -423,7 +468,24 @@ def main():
                 base.until(lambda: texts(opened()), 40, 'resposta no grupo autorizado')
                 time.sleep(2)
                 assert not closed(), closed()
-                done.append('painel: autorizar só um grupo cala os outros; a leitura do acesso no privado ' + ('erra nesta versão' if protected else 'está certa'))
+                done.append('painel: autorizar só um grupo cala os outros')
+
+                # Fecha o privado: a tela e o agente têm de mudar juntos.
+                (home / '.env').write_text((home / '.env').read_text().replace('WHATSAPP_ALLOW_ALL_USERS=true', 'WHATSAPP_ALLOW_ALL_USERS=false'))
+                if protected:
+                    try:
+                        raise AssertionError(observer.read())
+                    except BrokerError as error:
+                        assert error.code == 'policy_native_pending_restart', error.code
+                stop()
+                time.sleep(1.1)
+                start()
+                assert observer.read()['dm_access'] == 'pairing', observer.read()
+                position, stranger = len(sent()), whatsapp('oi', OTHER)
+                base.until(lambda: [i for i in sent()[position:] if i.get('text')], 40, 'código de pareamento para o desconhecido')
+                time.sleep(2)
+                assert not texts(stranger()), stranger()
+                done.append('painel: o acesso no privado aparece aberto quando o agente responde a todos, e por pareamento quando ele só entrega o código')
             else:
                 print('AVISO: política e grupos pelo painel só rodam no Linux')
             stop()
