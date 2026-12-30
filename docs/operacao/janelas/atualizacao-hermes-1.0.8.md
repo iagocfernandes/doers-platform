@@ -84,7 +84,12 @@ Um comando por vez. Qualquer resultado diferente do esperado leva aos [critério
 
    O script recusa se algum processo ainda usa a versão antiga. Precisa mostrar `"baseVersion": "1.0.8"`.
 5. **Consertar a rotina do Wispr**, só se o arquivo ainda for o que foi testado. O conserto está nas notas privadas, porque o programa tem dados internos. Guardar o original na cópia.
-6. **Atualizar os dados dos dois agentes** com a rotina oficial, uma vez para o Steve e uma para o Snoop, como `steve-staging`: `python -m hermes_cli.post_update --scope home`, com `HERMES_HOME` de cada um. Todos os passos precisam sair sem erro.
+6. **Atualizar os dados dos dois agentes** com a rotina oficial. Rodar uma vez com a casa do Steve, `/srv/doers/steve`, e outra com a do Snoop, `/srv/doers/steve/profiles/<perfil do Snoop>`. Todos os passos precisam sair sem erro.
+
+   ```bash
+   sudo runuser -u steve-staging -- env -i HOME=/srv/doers/steve-linux-home HERMES_HOME=<casa> HERMES_RUNTIME_DIR=/srv/doers/steve-runtime/tools XDG_CACHE_HOME=/srv/doers/steve/cache LD_LIBRARY_PATH=/srv/doers/steve-runtime/os-libs/usr/lib/x86_64-linux-gnu HERMES_DISABLE_LAZY_INSTALLS=1 PYTHONDONTWRITEBYTECODE=1 PATH=/usr/local/bin:/usr/bin:/bin sh -c 'cd /srv/doers/steve-runtime/source && exec "$(/usr/bin/python3 -c "from pathlib import Path; from pm.environments import project_python; print(project_python(Path.cwd()))")" -m hermes_cli.post_update --scope home'
+   ```
+
 7. **Subir só o gateway** e esperar até 4 minutos: `sudo systemctl start steve-gateway`.
 8. **Conferir** WhatsApp, Slack e API conectados, sem reinício extra. Só então subir `doers-control`, `doers-provider-office` e `doers-office`.
 9. **Deixar parados** `doers-whatsapp-native-activation.timer`, `doers-whatsapp-native-pairing` e `doers-whatsapp-status`: eles reconhecem só a ponte antiga. Usar `systemctl disable`, para não voltarem em um reinício do servidor.
