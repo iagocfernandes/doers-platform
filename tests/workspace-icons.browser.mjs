@@ -28,6 +28,7 @@ async function run(options, name, whole) {
   await cells.nth(1800).waitFor({state: 'attached'});
   await page.waitForTimeout(200);
   await shot(name + '-emojis');
+  if (options.touch) assert.equal(await input.evaluate(node => node === document.activeElement), false, 'o teclado não sobe sozinho');
   await tab('Ícones');
   await heading('Escritório').waitFor();
   assert.equal(await cells.count(), icons.length);
@@ -119,6 +120,67 @@ async function run(options, name, whole) {
   await app.end();
 }
 
+/** A slow net and a broken one: what is on the screen is never taken for the other kind, and a new try asks again. */
+async function weakNet() {
+  const app = await openWork({}), {page, workspace, button, title, titled, saved, errors} = app;
+  const panel = workspace.locator('.ws-icons'), input = panel.getByRole('combobox'), cells = panel.getByRole('option'), sent = [];
+  page.on('request', request => {if (request.method() === 'PATCH') sent.push(request.postDataJSON().appearance);});
+  await titled('Início da equipe');
+  await title.hover();
+  // The list is late: Enter waits for what was typed.
+  let come, late = new Promise(resolve => {come = resolve;});
+  await page.route(/page-icons\/emojis\.js/, async route => {
+    await late;
+    return route.continue();
+  });
+  await button('Adicionar ícone').click();
+  await input.fill('foguete');
+  await input.press('Enter');
+  come();
+  await workspace.locator('.workspace-pages__title-icon').filter({hasText: '🚀'}).waitFor();
+  await panel.waitFor({state: 'detached'});
+  await saved();
+  await button('Trocar ícone').click();
+  await cells.nth(1800).waitFor({state: 'attached'});
+  sent.length = 0;
+  let go, held = new Promise(resolve => {go = resolve;}), broken = false;
+  await page.route(/page-icons\/(icons|[a-z])\.js/, async route => {
+    await held;
+    return broken ? route.abort() : route.continue();
+  });
+  await input.press('ArrowDown');
+  // The three ways of choosing, at once after the change of kind and with the notice on.
+  await panel.getByRole('button', {name: 'Ícones', exact: true}).click();
+  assert.equal(await cells.count(), 0);
+  for (const wait of [0, 300]) {
+    await page.waitForTimeout(wait);
+    await panel.getByRole('button', {name: 'Sortear um ícone'}).click();
+    await input.press('Enter');
+    assert(await panel.isVisible());
+  }
+  broken = true;
+  go();
+  const again = panel.getByRole('button', {name: 'Tentar de novo'});
+  await again.waitFor();
+  await panel.getByRole('button', {name: 'Sortear um ícone'}).click();
+  assert.deepEqual(sent, []);
+  broken = false;
+  await again.click();
+  await cells.nth(1400).waitFor({state: 'attached'});
+  await panel.getByRole('button', {name: 'Sortear um ícone'}).click();
+  await saved();
+  assert.match(sent.at(-1).icon, /^[a-z0-9-]+_gray$/);
+  // A name that is not in the inventory is drawn as any page.
+  assert.equal(await page.evaluate(async () => {
+    const {drawIcon, inventory} = await import(performance.getEntriesByType('resource').find(({name}) => name.endsWith('/workspace-icons.js')).name), node = document.createElement('span');
+    await inventory('c');
+    drawIcon(node, 'constructor', 'comum');
+    return node.innerHTML;
+  }), 'comum');
+  assert.deepEqual(errors.filter(text => !/ERR_FAILED/.test(text)), []);
+  await app.end();
+}
+
 await run({}, 'icones-1440', true);
-await Promise.all([run({scheme: 'dark'}, 'icones-1440-escuro'), run({width: 390, height: 844, touch: true, scheme: 'dark'}, 'icones-390-escuro')]);
+await Promise.all([weakNet(), run({scheme: 'dark'}, 'icones-1440-escuro'), run({width: 390, height: 844, touch: true, scheme: 'dark'}, 'icones-390-escuro')]);
 console.log('ok inventory: ' + emojis.length + ' emojis, ' + icons.length + ' icons');

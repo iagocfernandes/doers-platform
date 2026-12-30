@@ -10,6 +10,11 @@ async function run(options, name) {
   const saved = () => workspace.locator('.workspace-pages__save-status[data-state="saved"]').filter({hasText: /^Editado agora$/}).waitFor({state: 'attached'});
   const shown = value => page.waitForFunction(value => getComputedStyle(document.querySelector('.workspace-pages__cover > div')).opacity === value, value ? '1' : '0');
   await titled('Início da equipe');
+  // Before Safari 18.2 a click does not say that a finger made it.
+  if (options.old) await page.evaluate(() => {
+    const {get} = Object.getOwnPropertyDescriptor(PointerEvent.prototype, 'pointerType');
+    Object.defineProperty(PointerEvent.prototype, 'pointerType', {get() {return this.type === 'click' ? undefined : get.call(this);}});
+  });
   if (!options.touch) await title.hover();
   await button('Adicionar capa').click();
   await saved();
@@ -59,6 +64,7 @@ async function run(options, name) {
 await Promise.all([
   run({width: 390, height: 844, touch: true}, 'capa-390'),
   run({width: 390, height: 844, touch: true, scheme: 'dark'}, 'capa-390-escuro'),
+  run({width: 390, height: 844, touch: true, old: true}, 'capa-390-safari-antigo'),
   run({width: 640, height: 844}, 'capa-640'),
   run({}, 'capa-1440'),
 ]);

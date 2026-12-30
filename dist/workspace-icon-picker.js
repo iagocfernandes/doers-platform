@@ -22,7 +22,7 @@ export function openIconPicker(menus, anchor, {doc, label, now = {}, icons = tru
   const win = doc.defaultView, state = remembered(win);
   if (now.icon) Object.assign(state, {tab: 'icons', tone: toneOf(now.icon) || state.tone});
   else if (now.emoji || !icons) state.tab = 'emojis';
-  let cells = [], active = null, turn = 0;
+  let cells = [], active = null, turn = 0, ready = Promise.resolve();
   const el = (tag, name = '', text = '') => {
     const node = doc.createElement(tag);
     if (name) node.className = name;
@@ -50,7 +50,9 @@ export function openIconPicker(menus, anchor, {doc, label, now = {}, icons = tru
   tones.setAttribute('role', 'group');
   tones.setAttribute('aria-label', 'Cor do ícone');
   input.type = 'text';
-  input.autofocus = true;
+  // On a touch screen the keyboard only comes up when the person asks for it.
+  const touch = win.matchMedia?.('(pointer: coarse)').matches, write = () => {if (!touch) input.focus({preventScroll: true});};
+  input.autofocus = !touch;
   for (const [name, value] of Object.entries({role: 'combobox', 'aria-label': 'Buscar um ícone', 'aria-controls': id, 'aria-expanded': 'true', 'aria-autocomplete': 'list', autocomplete: 'off', spellcheck: 'false'})) input.setAttribute(name, value);
 
   const remember = () => {try {win.localStorage.setItem(memory, JSON.stringify(state));} catch {}};
@@ -58,11 +60,17 @@ export function openIconPicker(menus, anchor, {doc, label, now = {}, icons = tru
     menus.close();
     action();
   };
+  /** Nothing of the last kind can be chosen while the other one comes. */
+  function clear(...nodes) {
+    cells = [];
+    mark(null);
+    list.replaceChildren(...nodes);
+  }
   function choose(cell) {
-    const list = state[state.tab];
-    state[state.tab] = [cell.value, ...list.filter(each => each !== cell.value)].slice(0, kept);
+    const kind = cell.picture ? 'icons' : 'emojis';
+    state[kind] = [cell.value, ...state[kind].filter(each => each !== cell.value)].slice(0, kept);
     remember();
-    done(() => pick(state.tab === 'icons' ? {icon: `${cell.value}_${state.tone}`} : {emoji: cell.value}));
+    done(() => pick(cell.picture ? {icon: `${cell.value}_${state.tone}`} : {emoji: cell.value}));
   }
 
   for (const [name, text] of icons ? [['emojis', 'Emojis'], ['icons', 'Ícones']] : [['emojis', 'Emojis']]) {
@@ -71,8 +79,9 @@ export function openIconPicker(menus, anchor, {doc, label, now = {}, icons = tru
       state.tab = name;
       remember();
       input.value = '';
+      clear();
       void draw();
-      input.focus({preventScroll: true});
+      write();
     }, {text});
     tab.dataset.tab = name;
     tabs.append(tab);
@@ -127,13 +136,13 @@ export function openIconPicker(menus, anchor, {doc, label, now = {}, icons = tru
     for (const dot of tones.children) dot.setAttribute('aria-pressed', String(dot.dataset.tone === state.tone));
     let groups;
     try {
-      const wait = win.setTimeout(() => {if (mine === turn) list.replaceChildren(el('p', 'ws-menu__heading', 'Carregando…'));}, 150);
+      const wait = win.setTimeout(() => {if (mine === turn) clear(el('p', 'ws-menu__heading', 'Carregando…'));}, 150);
       try {
         groups = await inventory(state.tab);
         if (pictures) await Promise.all([...new Set(groups.flatMap(([, , found]) => found.map(([name]) => name[0])))].map(inventory));
       } finally {win.clearTimeout(wait);}
     } catch {
-      if (mine === turn) list.replaceChildren(el('p', 'ws-menu__heading', 'Não deu para carregar os ícones.'), control('Tentar de novo', () => void draw(), {text: 'Tentar de novo'}));
+      if (mine === turn) clear(el('p', 'ws-menu__heading', 'Não deu para carregar os ícones.'), control('Tentar de novo', () => void draw(), {text: 'Tentar de novo'}));
       return;
     }
     if (mine !== turn || !root.isConnected) return;
@@ -159,6 +168,7 @@ export function openIconPicker(menus, anchor, {doc, label, now = {}, icons = tru
       title.setAttribute('role', 'presentation');
       grid.setAttribute('role', 'presentation');
       for (const cell of each) {
+        cell.picture = pictures;
         const node = cell.node = el('button', '', pictures ? '' : cell.value);
         if (pictures) node.innerHTML = shape(cell.value);
         node.type = 'button';
@@ -180,7 +190,7 @@ export function openIconPicker(menus, anchor, {doc, label, now = {}, icons = tru
       const part = parts.find(each => each.getAttribute('aria-label') === name);
       const go = control(name, () => {
         list.scrollTop = part.offsetTop;
-        input.focus({preventScroll: true});
+        write();
       }, pictures ? {} : {text: face});
       if (pictures) go.innerHTML = shape(face);
       go.setAttribute('aria-label', name);
@@ -205,12 +215,16 @@ export function openIconPicker(menus, anchor, {doc, label, now = {}, icons = tru
     }
     return best?.cell || active;
   }
-  input.addEventListener('input', () => void draw());
+  input.addEventListener('input', () => {ready = draw();});
   input.addEventListener('keydown', event => {
     if (event.isComposing) return;
     const side = {ArrowRight: 1, ArrowLeft: -1}[event.key], line = {ArrowDown: true, ArrowUp: false}[event.key];
     if (event.key === 'Enter') {
-      if (active) choose(active);
+      // Who types fast may be ahead of the list: the choice is of what was typed, when it comes.
+      const typed = input.value;
+      if (!typed.trim()) {
+        if (active) choose(active);
+      } else void ready.then(() => {if (root.isConnected && input.value === typed && active) choose(active);});
     } else if (line !== undefined) mark(active ? beside(line) : cells[0]);
     else if (side && active && (!input.value || active !== cells[0])) mark(cells[Math.max(0, Math.min(cells.length - 1, cells.indexOf(active) + side))]);
     else return;

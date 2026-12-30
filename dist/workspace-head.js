@@ -57,9 +57,12 @@ export function createPageHead({host, el, button, menus, images, mark, dress, up
   }
 
   // Without a mouse, the first tap on the cover only brings its buttons into sight, wherever it falls; a tap elsewhere puts them away.
+  // Older Safari does not say in the click what made it: the press before it does.
+  let pressed = '';
+  cover.addEventListener('pointerdown', event => {pressed = event.pointerType;}, true);
   const wake = event => {
-    const mouse = event.pointerType === 'mouse' && doc.defaultView.matchMedia('(hover: hover)').matches;
-    if (mouse || !event.pointerType || placing || !cover.querySelector(':scope > div')) return;
+    const by = event.pointerType || (event.detail ? pressed : ''), mouse = by === 'mouse' && doc.defaultView.matchMedia('(hover: hover)').matches;
+    if (mouse || !by || placing || !cover.querySelector(':scope > div')) return;
     if (cover.classList.contains('is-awake') && event.target.closest('button')) return;
     event.preventDefault();
     event.stopPropagation();
