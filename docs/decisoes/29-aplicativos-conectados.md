@@ -59,7 +59,9 @@ e não repete.
 - As revisões independentes acharam defeitos em quatro rodadas; os confirmados foram corrigidos e viraram teste.
 - Um servidor que mande a resposta a conta-gotas não passa mais do limite de tempo: a conexão é encerrada na hora marcada, provado também com
   conexão criptografada. Sem resposta, o agente não repete a ação e diz para conferir no aplicativo se ela foi feita.
-- **Falta comprovar** com contas reais: busca com a chave da Doers, permissões das contas já conectadas e tempo de resposta.
+- No servidor, em 30/12/2026, com as contas reais do titular: busca com a chave da Doers em 0,9 a 2,4 s e leitura de e-mail em 0,8 a 1,7 s,
+  pelas portas do painel e do WhatsApp.
+- **Falta comprovar** com contas reais: um pedido completo ao agente, uma ação que espera o "sim" e as permissões dos outros aplicativos conectados.
 
 ## Limites conhecidos
 

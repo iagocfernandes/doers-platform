@@ -824,3 +824,21 @@ Ensaio P0 no commit exato: [52646876001](https://github.com/iagocfernandes/doers
 **No painel, com a conta do titular:** com a página rolada, o registro ao lado ocupou a altura da tela e ficou parado; a home abriu sem bloco marcado; o menu de uma página abriu o seletor de ícone. Nenhum ícone foi trocado nessa conferência.
 
 **Ainda não comprovado nesta release:** gravar um ícone pelo menu no painel; celular físico, Safari e leitor de tela.
+
+## Trigésima sexta publicação, 30/12/2026
+
+Release `4b90cf21abf7af006aa44b071ff41dba8c1fc20b`, no painel de teste da Doers, entre 16:06:03 e 16:07:10 UTC (13:06 em Brasília). Substitui `c6c3346`. Aplicativos conectados: o agente usa qualquer aplicativo que a pessoa conectou, e só apagar, pagar, enviar para fora e dar acesso esperam o "sim" (PRs #197 e #199, [decisão 29](../../decisoes/29-aplicativos-conectados.md)).
+
+Ensaio P0 no commit exato: [52785805153](https://github.com/iagocfernandes/doers-platform/actions/runs/52785805153), aprovado. Mesclagem e publicação autorizadas pelo titular ("Pode publicar").
+
+**A ordem:** serviço de integrações, serviço de configurações e relay do WhatsApp; painel e Office; plugin no Steve e no Snoop.
+
+**Integrações:** ensaio em cópia, sem o acesso do Supabase, para a cópia nunca renovar um acesso de verdade. A primeira troca, às 16:03, voltou sozinha: o roteiro viu o soquete antigo e conferiu antes de o serviço abrir. A segunda, com espera por uma conexão de verdade, passou às 16:05. Detalhes em [guided-integrations-service.md](../guided-integrations-service.md#aplicativos-conectados-30122026).
+
+**Painel:** trocado sem volta automática. Conversas e modelos iguais; nenhum outro contêiner mudou; os três serviços ativos com o código do commit.
+
+**Plugin:** 1.2.0 no Steve e no Snoop, com parada de 35 segundos (16:07:22 a 16:07:57). WhatsApp, Slack e painel reconectados. Agentes do Gustavo e da Fazenda não foram tocados.
+
+**Volta:** na ordem inversa. Plugin com `plugin-doers.py voltar-atualizacao` e o gateway parado; painel para `c6c3346`; integrações pelos arquivos `97-main-4b90cf2.conf`.
+
+**Ainda não comprovado nesta release:** um pedido de verdade ao agente, pelo painel e pelo WhatsApp, e uma ação que espera o "sim" com conta real. O navegador com a conta do titular não estava disponível.
