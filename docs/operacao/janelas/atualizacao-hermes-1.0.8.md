@@ -1,12 +1,32 @@
 # Janela: Hermes da Doers, da 0.23.1 para a 1.0.8
 
-**Preparada em 29/12/2026. Não executada: depende do ok do titular.** Ligar a [sala do Snoop](../../decisoes/28-sala-de-trabalho-do-agente.md) é outra janela, com outro ok.
+**Executada em 29/12/2026, com o ok do titular: Steve e Snoop estão na 1.0.8.** Veja o [resultado](#resultado-da-janela-29122026). Faltam os testes do titular. O roteiro abaixo fica como foi escrito antes da troca. Ligar a [sala do Snoop](../../decisoes/28-sala-de-trabalho-do-agente.md) é outra janela, com outro ok.
 
 Steve e Snoop usam a mesma instalação, então os dois mudam juntos. Os agentes dos clientes não entram: têm instalação própria e ninguém toca neles.
 
 - **Tempo parado previsto:** de 5 a 15 minutos. É estimativa: a troca e a rotina de atualização levam segundos, e o Hermes pode demorar até 4 minutos para subir.
 - **Quando:** com ninguém conversando com Steve ou Snoop e sem outra publicação em curso.
 - **O que o titular percebe durante a janela:** Steve e Snoop não respondem no painel, no WhatsApp nem no Slack. Ao parar, o Hermes pode avisar no canal principal do Slack.
+
+## Resultado da janela, 29/12/2026
+
+Horários em UTC, de 30/12. A parada foi de 01:12:33 a 01:15:29, cerca de 3 minutos.
+
+| Ponto | Resultado |
+| --- | --- |
+| Versão | 1.0.8 nos dois agentes. |
+| Canais | WhatsApp, Slack e API conectaram em 32 segundos, sem código novo e sem reinício. |
+| Dados | Mesmas conversas e mensagens: 751 e 56.488 no Steve, 16 e 78 no Snoop. Memórias e personalidades idênticas. |
+| Contas | Notion, Supabase e Wispr conectadas. |
+| Rotina do Wispr | Rodou duas vezes na 1.0.8, com o conserto, sem erro. |
+| Contêineres | Nenhum reiniciou. |
+| Tela do WhatsApp no painel | Indisponível, como previsto. Os três serviços dela estão parados e desabilitados. |
+
+O que o roteiro não previa:
+
+- **Preparação parou duas vezes, com os agentes no ar.** Primeiro, uma pasta de downloads vazia e suas travas eram de root; o dono foi corrigido. Depois, o instalador da 1.0.8 deixou de repassar o caminho da `libatomic`, que nesta instalação não está no sistema. A biblioteca foi mostrada só ao processo do instalador, com uma montagem temporária; nada foi instalado no servidor. O serviço em uso continua recebendo o caminho. Uma próxima preparação esbarra no mesmo ponto.
+- **Um índice de busca do Steve tem defeito, anterior à troca.** A cópia tirada com tudo parado, ainda na 0.23.1, acusa o índice auxiliar de busca por trechos (`messages_fts_trigram`). O operador só leu esse resultado depois de trocar, quando o roteiro pedia antes. O banco em uso mostra o mesmo defeito e nenhum outro. As mensagens não são afetadas; a busca por trechos pode falhar. O conserto oficial recria o índice e fica para outra janela, com ok próprio.
+- **Tarefas delegadas ficaram sem limite de passos.** A rotina oficial retirou o limite de 250, que era o padrão antigo.
 
 ## O que muda depois
 
