@@ -92,6 +92,7 @@ class ChatWorkTests(unittest.TestCase):
         self.assertEqual(len(deliveries), 1)
         self.assertEqual(deliveries[0]['text'], card['item']['outcome'])
         self.assertEqual(deliveries[0]['source_kind'], 'chat_execution')
+        self.assertEqual((card['delivery']['id'], card['delivery']['approved'], card['delivery']['can_approve']), (deliveries[0]['id'], False, True))
         for _ in range(3):
             self.office.tick()
         self.assertEqual(len(self.native.runs), 1)

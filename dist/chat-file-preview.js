@@ -5,11 +5,12 @@ import {expandIcon, expandLabel, grip} from './side-panel.js';
 const MAX_TEXT_BYTES = 1024 * 1024;
 const DOWNLOAD = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m-4.5-4 4.5 4.5 4.5-4.5M5 19.5h14"/></svg>';
 const CHANGE = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 5.5l4 4L8 20H4v-4L14.5 5.5Z"/></svg>';
+const BACK = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m14 5-7 7 7 7"/></svg>';
 const notes = list => list.map(text => `<p class="fv-note">${esc(text)}</p>`).join('');
 
 /** The files of one conversation, opened beside it. Only attachments already listed in it can be asked for.
  *  A channel is a `stage` of its own: the file stands over the topic, wide or not like it, and goes back to it. */
-export function createChatFilePreview(host, {onAction, context, attachments, renderText, renderControls = () => '', onOpen = () => {}, onAsk = null, canAsk = () => false, stage = null}) {
+export function createChatFilePreview(host, {onAction, context, attachments, renderText, renderControls = () => '', onOpen = () => {}, onAsk = null, canAsk = () => false, stage = null, origin = () => null}) {
  let pane = null, file = null, focused = false, loadedContext = '', generation = 0, dead = false;
  let invoker = null, bodyText = '', view = null;
  const sources = new WeakMap();
@@ -45,7 +46,7 @@ export function createChatFilePreview(host, {onAction, context, attachments, ren
   // In the page the file stands beside the whole conversation; in the Office it shares the space below its header.
   const container = stage ? hub : host.querySelector(paged ? '.oa-workspace' : '.oa-conversation-work');
   if (!container || !hub) return;
-  const about = describeFile(file), wide = stage ? stage.wide() : focused, from = stage?.from();
+  const about = describeFile(file), wide = stage ? stage.wide() : focused, before = origin(), from = before ? {icon: BACK, always: true, label: before.label} : stage?.from();
   if (!pane) {
    pane = document.createElement('section'); pane.className = stage ? 'oa-file-document ch-thread' : 'oa-file-document'; pane.setAttribute('aria-label', 'Arquivos desta conversa');
    pane.innerHTML = `${paged ? grip : ''}<header class="oa-file-head"></header><div class="oa-file-tabs" role="tablist" aria-label="Arquivos desta conversa"></div><div class="oa-file-body" tabindex="0" role="region"></div><footer class="oa-file-foot"><span class="oa-file-run"></span><button type="button" class="oa-file-ask" data-file-action="ask">${CHANGE}Pedir mudança</button><button type="button" class="oa-file-ask" data-file-action="copy">${icon('copy')}<span>Copiar texto</span></button></footer>`;
@@ -134,7 +135,7 @@ export function createChatFilePreview(host, {onAction, context, attachments, ren
   if (tab && tab.dataset.fileTab !== file.id) {void open(tab.dataset.fileTab); return;}
   if (sheet) {void view?.pick?.(Number(sheet.dataset.fileSheet)); return;}
   if (!button) return;
-  if (button.dataset.fileAction === 'back') close(true);
+  if (button.dataset.fileAction === 'back') {const before = origin(); close(!before); before?.back();}
   if (button.dataset.fileAction === 'close') {close(true); stage?.leave();}
   if (button.dataset.fileAction === 'focus') expand();
   if (button.dataset.fileAction === 'ask') {
