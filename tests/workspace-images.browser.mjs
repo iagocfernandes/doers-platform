@@ -123,6 +123,35 @@ for (const [name, emoji] of [['Foguete, lançamento', '🚀'], ['Estrela', '⭐�
   }
 }
 
+// With the page scrolled, the record opens whole on the screen and stays there while the page behind it goes on.
+const whole = async (width, height) => {
+  await page.waitForTimeout(260);
+  const box = await beside.boundingBox();
+  assert.deepEqual([box.y, box.height, box.x + box.width], [0, height, width], 'o registro ao lado ocupa a altura da tela');
+  assert.equal(await button('Fechar', beside).evaluate(node => {
+    const {x, y, width, height} = node.getBoundingClientRect();
+    return node.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+  }), true, 'o botão de fechar fica à mão');
+};
+for (const [width, height] of [[1440, 420], [1024, 420]]) {
+  await page.setViewportSize({width, height});
+  await page.evaluate(() => scrollTo(0, 300));
+  await page.waitForFunction(() => scrollY > 100);
+  await gallery.getByText('Conferir fechamento operacional', {exact: true}).click();
+  await beside.getByRole('textbox', {name: 'Título da página'}).waitFor();
+  await whole(width, height);
+  await page.evaluate(() => scrollBy(0, 160));
+  await whole(width, height);
+  await shot('registro-com-rolagem-' + width);
+  // A window made narrow with the record open: the bar at the foot covers nothing of it.
+  await page.setViewportSize({width: 574, height: 600});
+  await page.waitForTimeout(100);
+  const box = await beside.boundingBox(), foot = await page.locator('.tab-bar').boundingBox();
+  assert.deepEqual([box.x, box.y, box.width, box.y + box.height], [0, 0, 574, foot.y]);
+  await button('Fechar', beside).click();
+}
+await page.setViewportSize({width: 1440, height: 900});
+
 // Five hundred records: the most a base has. The last one is reached and one changes in place.
 const began = Date.now();
 await sidebar.getByRole('navigation', {name: 'Lista de bases'}).getByRole('button', {name: 'Processos', exact: true}).click();
