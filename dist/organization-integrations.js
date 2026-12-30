@@ -62,7 +62,8 @@ async function readProfileTools(request, organization, agent, agents) {
   const rows = hosted.map(row => ({
     agent, id: row.id, kind: 'hosted', name: row.name || row.id, brand: row,
     state: row.agent_access?.verified === true ? 'Disponível' : 'Conta autorizada',
-    access: row.agent_access?.verified === true ? 'Acesso verificado' : 'Uso pelo agente não verificado',
+    access: row.agent_access?.verified === true ? 'Acesso verificado' : row.agent_access?.state === 'available' ? 'O agente pode usar a seu pedido' :
+      row.agent_access?.reason_code === 'connected_by_someone_else' ? 'Só a pedido de quem conectou' : 'Uso pelo agente não verificado',
     permissions: Array.isArray(row.account.permissions) ? row.account.permissions : []
   }));
   if (result.runtime_setup?.available !== true) return {rows, incomplete: false};

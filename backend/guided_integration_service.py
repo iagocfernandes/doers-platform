@@ -3,7 +3,9 @@ import argparse
 import json
 import os
 import stat
+import time
 
+from backend.connected_actions import OPERATION as CONNECTED_ACTION
 from backend.integration_configuration_service import (
     DisabledBridge, agent_binding_control_sources, private_database, private_directory, private_path,
 )
@@ -67,6 +69,9 @@ def load_binding(value):
 
 
 class GuidedIntegrationService:
+    # Waits for the app of the person, so it does not hold the screen of anyone else.
+    free_operations = frozenset((CONNECTED_ACTION,))
+
     def __init__(self, binding, data_directory, *, api_key='', transport=None, supabase_redirect_uri=None,
                  profile_source=None, agent_bindings_file=''):
         binding = checked_binding(binding)
@@ -108,6 +113,7 @@ class GuidedIntegrationService:
         # Check identity before even reporting which operations this service supports.
         if (organization_id, agent_id) != self.hosted.identity:
             raise BrokerError('not_found', 404)
+        started = time.monotonic()
         profile_id = self.hosted.inventory.require(profile_id)
         canonical_uuid(actor_id)
         if isinstance(operation, str) and operation in SUPABASE_MCP_OPERATIONS:
@@ -128,6 +134,10 @@ class GuidedIntegrationService:
                 if 'project_ref' in kwargs and result.get('state') == 'disconnected':
                     result = dict(result, project_ref=kwargs['project_ref'])
             return dict(result, **dict(zip(SCOPE_KEYS, self.composio.scope)), available=True, read_only=True)
+        if operation == CONNECTED_ACTION:
+            if idempotency_key is not None or set(kwargs) != {'action', 'arguments', 'turn'}:
+                raise BrokerError('invalid_change', 400)
+            return self.hosted.connected_actions(profile_id).request(actor_id, **kwargs, spent=time.monotonic() - started)
         if operation not in GUIDED_OPERATIONS:
             if operation in ('whatsapp_connect', 'whatsapp_disconnect'):
                 raise BrokerError('integration_not_configured', 503)
@@ -139,11 +149,13 @@ class GuidedIntegrationService:
 
     def whatsapp_request(self, operation, organization_id, agent_id, profile_id=None, actor_id=None,
                          context=None, idempotency_key=None, **kwargs):
-        """Reads for the attested private chat: the same person, consent and catalog as the panel."""
+        """Reads and actions for the attested private chat: the same person, consent and catalog as the panel."""
         validate_whatsapp_read(operation, context, idempotency_key, kwargs)
         if (organization_id, agent_id, profile_id) != self.composio.scope:
             raise BrokerError('not_found', 404)
         canonical_uuid(actor_id)
+        if operation == CONNECTED_ACTION:
+            return self.hosted.connected_actions('default').request(actor_id, **kwargs)
         if operation != TOOLS:
             with self.composio.budget():
                 return self.composio.read_execute(actor_id, **kwargs)

@@ -18,6 +18,7 @@ from uuid import UUID
 
 from backend.whatsapp_defaults import ENV_KEYS, whatsapp_defaults, whatsapp_environment
 from backend.whatsapp_account import paired_number
+from backend.connected_actions import OPERATION as CONNECTED_ACTION, ConnectedActions
 from backend.operations import BrokerError
 from backend.crm_workbook import OPERATION as CRM_WORKBOOK_OPERATION
 
@@ -667,6 +668,9 @@ class _UnavailableBridge:
 
 class HostedIntegrationService:
     """Lazily owns one hosted account store per trusted profile in one private DB."""
+    # Waits for the app of the person, so it does not hold the screen of anyone else.
+    free_operations = frozenset((CONNECTED_ACTION,))
+
     def __init__(self, binding, command_database, composio_database, bridge, inventory, *, api_key='',
                  auth_configs=None, callback_url=None, transport=None, configuration_store=None):
         from backend.tenant_integrations import ComposioConnectStore
@@ -684,7 +688,8 @@ class HostedIntegrationService:
         self.store_options = dict(api_key=api_key, auth_configs=auth_configs,
                                   callback_url=callback_url, transport=transport)
         self.configuration_store = configuration_store
-        self.stores, self.brokers = {}, {}
+        self.stores, self.brokers, self.actions = {}, {}, {}
+        self.opening = threading.Lock()
         self.store_class = ComposioConnectStore
         self._create('default')
         self.composio, self.broker = self.stores['default'], self.brokers['default']
@@ -705,11 +710,28 @@ class HostedIntegrationService:
     def request(self, operation, organization_id, agent_id, profile_id='default', **kwargs):
         if (organization_id, agent_id) != self.identity:
             raise BrokerError('not_found', 404)
+        started = time.monotonic()
         profile_id = self.inventory.require(profile_id)
-        broker = self.brokers.get(profile_id) or self._create(profile_id)
+        if operation == CONNECTED_ACTION:
+            actor = canonical_uuid(kwargs.pop('actor_id', None))
+            if kwargs.pop('idempotency_key', None) is not None or set(kwargs) != {'action', 'arguments', 'turn'}:
+                raise BrokerError('invalid_change', 400)
+            return self.connected_actions(profile_id).request(actor, **kwargs, spent=time.monotonic() - started)
+        with self.opening:
+            broker = self.brokers.get(profile_id) or self._create(profile_id)
         return broker.request(operation, organization_id, agent_id, profile_id=profile_id, **kwargs)
 
+    def connected_actions(self, profile_id):
+        """Any action of the apps connected to this profile. The caller has already checked who asks."""
+        with self.opening:
+            if profile_id not in self.brokers:
+                self._create(profile_id)
+            if profile_id not in self.actions:
+                self.actions[profile_id] = ConnectedActions(self.stores[profile_id])
+            return self.actions[profile_id]
+
     def close(self):
+        self.actions.clear()
         for broker in self.brokers.values():
             broker.db.close()
         for store in self.stores.values():

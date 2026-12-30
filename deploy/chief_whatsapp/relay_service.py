@@ -22,6 +22,7 @@ import socket
 import stat
 import struct
 import subprocess
+import threading
 from typing import Any, Callable, Mapping
 from uuid import UUID
 
@@ -40,8 +41,12 @@ SETTINGS_SOCKET = Path(
 BINDING_FILE = Path("/srv/doers/platform/chief-whatsapp-identity/binding.json")
 BINDING_MODE = 0o640
 PRIVATE_SOCKET_MODE = 0o660
-MAX_FRAME = 64 * 1024
+MAX_FRAME = 384 * 1024
+MAX_CONNECTIONS = 8
 DEFAULT_TIMEOUT = 12.0
+# An action waits for the connected app; the service behind it gives up first.
+ACTION_TIMEOUT = 50.0
+ACTION_FIELDS = {"action", "arguments", "text", "shown"}
 
 
 class RelayProtocolError(Exception):
@@ -62,7 +67,7 @@ def _shared_contract():
             import doers_chief_whatsapp as contract
         except ImportError:
             from deploy.chief_whatsapp import doers_chief_whatsapp as contract
-    required = ("CONTEXT", "TOOLS", "READ", "NativeMessage", "direct_route", "native_route",
+    required = ("CONTEXT", "TOOLS", "READ", "CONNECTED_ACTION", "NativeMessage", "direct_route", "native_route",
                 "is_identifier", "request_unix", "RelayError")
     missing = [name for name in required if not hasattr(contract, name)]
     if missing:
@@ -308,6 +313,14 @@ class RelayService:
                     not isinstance(fields["arguments"], dict)):
                 raise RelayProtocolError("invalid_request", 400)
             base.update(fields)
+        elif operation == self.shared.CONNECTED_ACTION:
+            if (set(fields) != ACTION_FIELDS or not isinstance(fields["arguments"], dict)
+                    or not isinstance(fields["action"], (str, type(None))) or not isinstance(fields["text"], str)
+                    or not isinstance(fields["shown"], list)):
+                raise RelayProtocolError("invalid_request", 400)
+            # One conversation: the private chat of the owner. The service checks what they said.
+            base.update(action=fields["action"], arguments=fields["arguments"], turn={
+                "conversation": "whatsapp", "message": message.message, "text": fields["text"][:1000], "shown": fields["shown"]})
         else:
             raise RelayProtocolError("integration_context_unsupported", 403)
         return base
@@ -317,21 +330,22 @@ class RelayService:
         if peer is not None and not peer_checked:
             self.gateway_peer.check_socket(peer)
         if not isinstance(request, dict) or set(request) not in (
-                {"operation", "message"}, {"operation", "message", "tool_name", "arguments"}):
+                {"operation", "message"}, {"operation", "message", "tool_name", "arguments"},
+                {"operation", "message"} | ACTION_FIELDS):
             raise RelayProtocolError("invalid_request", 400)
         operation = request.get("operation")
         if not isinstance(operation, str):
             raise RelayProtocolError("invalid_request", 400)
-        if operation != self.shared.READ and set(request) != {"operation", "message"}:
-            raise RelayProtocolError("invalid_request", 400)
-        if operation == self.shared.READ and set(request) != {"operation", "message", "tool_name", "arguments"}:
+        expected = {self.shared.READ: {"tool_name", "arguments"}, self.shared.CONNECTED_ACTION: ACTION_FIELDS}.get(operation, set())
+        if set(request) != {"operation", "message"} | expected:
             raise RelayProtocolError("invalid_request", 400)
         message = self._validate_message(request.get("message"))
-        fields = {key: request[key] for key in ("tool_name", "arguments") if key in request}
+        fields = {key: request[key] for key in expected}
         wire = self._wire(operation, message, **fields)
         self._validate_private_listener()
         try:
-            result = self.request_unix(self.settings_socket, wire, self.timeout)
+            result = self.request_unix(self.settings_socket, wire,
+                                       ACTION_TIMEOUT if operation == self.shared.CONNECTED_ACTION else self.timeout)
         except Exception as exc:  # transport implementations expose RelayError
             raise _as_error(exc) from None
         if isinstance(result, dict) and set(result) == {"data"} and isinstance(result["data"], dict):
@@ -381,11 +395,21 @@ def serve(*, socket_path: os.PathLike[str] | str = RELAY_SOCKET,
           service: RelayService | None = None) -> None:
     relay = service or RelayService()
     listener = make_listener(socket_path)
-    try:
-        while True:
-            stream, _ = listener.accept()
+    free = threading.BoundedSemaphore(MAX_CONNECTIONS)
+
+    def attend(stream: socket.socket) -> None:
+        try:
             with stream:
                 relay.handle_connection(stream)
+        finally:
+            free.release()
+
+    try:
+        while True:
+            # An action may take most of a minute; a quick reading does not wait behind it.
+            free.acquire()
+            stream, _ = listener.accept()
+            threading.Thread(target=attend, args=(stream,), daemon=True).start()
     finally:
         listener.close()
         try:

@@ -279,8 +279,13 @@ def unconfigured(scope):
     return dict(zip(('organization_id', 'agent_id', 'profile_id'), scope), integrations=[], connection_setup=connection_setup())
 
 
-def connection_guidance(item, permissions, read_actions=()):
-    """Describe current account consent and read actions admitted by the broker."""
+# What `connected_actions` does with any app this person connected. Shown as is on the card.
+AGENT_ACTIONS = ('Ler, criar e editar: o agente faz na hora, quando você pede.',
+                 'Apagar, movimentar dinheiro, enviar para fora da empresa e dar acesso a outras pessoas: só depois do seu “sim”.')
+
+
+def connection_guidance(item, permissions, read_actions=(), someone_else=False):
+    """Describe current account consent and the actions admitted by the broker."""
     state, reason = item['state'], item['reason_code']
     verified = state == 'connected'
     account_state = ('verified' if verified else 'pending' if state == 'connecting'
@@ -303,7 +308,7 @@ def connection_guidance(item, permissions, read_actions=()):
         'account': {'state': account_state, 'verified': verified,
                     'observed_at': item['observed_at'] if verified else None, **permissions},
         'agent_access': {'state': 'available' if read_actions else 'not_verified', 'verified': False,
-                         'capabilities': list(read_actions), 'reason_code': None if read_actions else 'agent_tools_not_verified'},
+                         'capabilities': list(read_actions), 'reason_code': None if read_actions else 'connected_by_someone_else' if someone_else else 'agent_tools_not_verified'},
         'next_step': next_step,
     }
 
@@ -335,7 +340,7 @@ def public_snapshot(data, scope, role, now=None):
     if not isinstance(runtime_setup, dict) or type(runtime_setup.get('available')) is not bool:
         raise BrokerError('integration_response_invalid', 503)
     values = {}
-    permissions_by_id, actions_by_id = {}, {}
+    permissions_by_id, actions_by_id, someone_else = {}, {}, set()
     try:
         for row in rows:
             if (not isinstance(row, dict) or not (row.get('id') in CATALOG or toolkit_id(row.get('id'))) or row['id'] in values or
@@ -412,6 +417,10 @@ def public_snapshot(data, scope, role, now=None):
                 if identifier in GOOGLE_WHATSAPP_LABELS and isinstance(google_actions, list) and len(google_actions) <= 16:
                     labels = GOOGLE_WHATSAPP_LABELS[identifier]
                     actions.extend(labels[name] for name in google_actions if isinstance(name, str) and name in labels)
+                if row.get('agent_actions') is True:
+                    actions = AGENT_ACTIONS
+                elif row.get('agent_actions') is False:
+                    someone_else.add(identifier)
                 actions_by_id[identifier] = list(dict.fromkeys(actions))
                 if identifier == 'clickup' and row.get('clickup_task_creation') == 'available':
                     values[identifier]['clickup_task_creation'] = 'available'
@@ -434,7 +443,7 @@ def public_snapshot(data, scope, role, now=None):
     for item in values.values():
         if item['kind'] == 'composio':
             identifier = item['id']
-            item.update(connection_guidance(item, permissions_by_id.get(identifier, {}), actions_by_id.get(identifier, ())))
+            item.update(connection_guidance(item, permissions_by_id.get(identifier, {}), actions_by_id.get(identifier, ()), identifier in someone_else))
     return dict(expected, role=role, read_only=not writable,
                 integrations=[values[key] for key in CATALOG] + [value for key, value in values.items() if key not in CATALOG],
                 configuration_setup={'available': configuration_setup['available']},
@@ -1882,6 +1891,11 @@ class ComposioConnectStore:
                         actions = self._read_action_names(toolkit, actor_id)
                         if actions:
                             values[toolkit]['agent_read_actions'] = actions
+                        if actor_id is not None and toolkit != 'whatsapp':
+                            values[toolkit]['agent_actions'] = self.db.execute('''
+                                SELECT 1 FROM composio_connections AS c JOIN composio_consent_actors AS p ON p.scope=c.scope AND p.toolkit=c.toolkit
+                                  AND p.account=c.account WHERE c.scope=? AND c.toolkit=? AND p.actor=?''',
+                                (self.scope_key, toolkit, actor_id)).fetchone() is not None
                         if whatsapp_shared_agent and toolkit in GOOGLE_WHATSAPP_LABELS:
                             from backend.connected_google_actions import WRITE_ACTIONS
                             shared = self._read_action_names(toolkit, actor_id, shared=True)

@@ -16,6 +16,7 @@ from threading import Lock
 CONTEXT = 'whatsapp_private'
 TOOLS = 'integration_action_tools'
 READ = 'integration_action_read'
+CONNECTED_ACTION = 'connected_action'
 PREFIX = 'doers_whatsapp_panel_'
 PROFILE = 'default'
 SOCKET = '/run/doers-chief-whatsapp/relay.sock'
@@ -23,6 +24,7 @@ PN = re.compile(r'[1-9][0-9]{6,14}@s\.whatsapp\.net')
 LID = re.compile(r'[0-9]{4,40}@lid')
 ACTION = re.compile(r'[a-z][a-z0-9_]{0,42}')
 MAX_REQUEST = 16384
+MAX_ACTION_REQUEST = 393216
 MAX_RESPONSE = 2 * 1024 * 1024
 UNAVAILABLE = 'Esta consulta do painel está indisponível nesta conversa.'
 
@@ -94,7 +96,7 @@ def request_unix(path, payload, timeout, *, peer_uid=None):
     """One bounded frame in each direction. The service derives claims itself."""
     try:
         frame = json.dumps(payload, separators=(',', ':'), allow_nan=False).encode() + b'\n'
-        if len(frame) > MAX_REQUEST:
+        if len(frame) > (MAX_ACTION_REQUEST if payload.get('operation') == CONNECTED_ACTION else MAX_REQUEST):
             raise RelayError('invalid_change', 400)
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
             connection.settimeout(timeout)
