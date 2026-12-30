@@ -1,6 +1,6 @@
 import {escapeHTML as esc,icon} from './ui.js';
 import {expandIcon,expandLabel,grip} from './side-panel.js';
-import {adjustBody,adjustLimit,isWorking,readTaskWork,taskSituation,taskWorkMarkup} from './task-work.js';
+import {adjustBody,adjustLimit,isWorking,readTaskWork,refusalText,taskSituation,taskWorkMarkup} from './task-work.js';
 import {WORK_NAME,WORK_STATUS,dueText,refOf,splitRef,statusMark,workHash} from './work-cards.js';
 
 const PAGE='.wb-body [contenteditable="true"],.wb-body :is(input,textarea,select),dialog,[role="dialog"],[role="menu"],details[open]';
@@ -10,7 +10,7 @@ const OPEN='Abrir no Work';
 /** A task, a page or a database open beside the conversation, where files also open. Pages and databases are the real ones:
  *  the same editor, the same saving and the same care when two people change them. `scope()` gives what they need to talk to the server. */
 export function createWorkBeside(host,{ask,cards,scope,renderText,canEdit=()=>false,context=()=>'',onOpen=()=>{},stage=null,decide=()=>false,onChanged=()=>{},onDrawn=()=>{}}){
- let pane=null,item=null,trail=[],focused=false,loadedContext='',invoker=null,dead=false,ticket=0;
+ let pane=null,item=null,trail=[],focused=false,loadedContext='',invoker=null,dead=false,ticket=0,reads=0;
  let pages=null,pagesHost=null,task=null,closing=false,busy=false,problem='',operation=null,seen=0,stuck=false,barred=false;
  let work=null,cameTo='',adjusting=false,pulse=null;
  const drawn=new WeakMap();
@@ -83,15 +83,16 @@ export function createWorkBeside(host,{ask,cards,scope,renderText,canEdit=()=>fa
 
  /* A task is read, reviewed and closed here; everything else about it is in the workspace. */
  async function load(){
-  const mine=ticket,{id}=item;let fresh=null;
+  // Of two readings at once only the last one counts, whichever answers first.
+  const mine=ticket,turn=++reads,{id}=item,late=()=>dead||mine!==ticket||turn!==reads;let fresh=null;
   try{
-   const result=await ask('work_get',{work_id:id});if(dead||mine!==ticket)return;task=result?.item||null;seen=task?.revision||0;
+   const result=await ask('work_get',{work_id:id});if(late())return;task=result?.item||null;seen=task?.revision||0;
    // What the task is appears at once; the delivery and the steps follow.
    if(!work)sync();
-   if(task){fresh=await readTaskWork(ask,task).catch(()=>work||{delivery:null,run:null});if(dead||mine!==ticket)return;}
+   if(task){fresh=await readTaskWork(ask,task).catch(()=>work||{delivery:null,run:null});if(late())return;}
    if(fresh){work=fresh;for(const file of fresh.delivery?.attachments||[])reach.set(file.id,{work_id:id,list:fresh.delivery.attachments});}
   }
-  catch(error){if(dead||mine!==ticket)return;if(!task||[401,403,404].includes(error?.status)){task=null;problem=error?.status===404?'Esta tarefa não está mais disponível.':'Não deu para abrir a tarefa agora. Feche e tente de novo.';}}
+  catch(error){if(late())return;if(!task||[401,403,404].includes(error?.status)){task=null;problem=error?.status===404?'Esta tarefa não está mais disponível.':'Não deu para abrir a tarefa agora. Feche e tente de novo.';}}
   sync();if(fresh)onDrawn();
   clearTimeout(pulse);if(isWorking(task))pulse=setTimeout(function again(){if(dead||mine!==ticket)return;if(document.hidden||busy)pulse=setTimeout(again,4000);else void load();},4000);
  }
@@ -99,7 +100,7 @@ export function createWorkBeside(host,{ask,cards,scope,renderText,canEdit=()=>fa
   const same=JSON.stringify([id,values,revision]);if(operation?.same!==same)operation={same,key:crypto.randomUUID()};
   const result=await ask('work_update',{work_id:id,body:{...values,expected_revision:revision,idempotency_key:operation.key}});operation=null;return result;
  }
- const reason=error=>({work_execution_active:'O agente está trabalhando nesta tarefa. Espere ele terminar.',work_revision_conflict:'A tarefa mudou enquanto você olhava. Confira e tente de novo.'})[error?.code]||(error?.status===409?'A tarefa mudou enquanto você olhava. Confira e tente de novo.':error?.message||'Não deu para salvar agora. Tente de novo.');
+ const reason=refusalText;
  async function save(values){
   if(busy||!task)return;
   busy=true;problem='';const mine=ticket,{id}=task;sync();
@@ -228,7 +229,7 @@ export function createWorkBeside(host,{ask,cards,scope,renderText,canEdit=()=>fa
  const submit=event=>{if(!pane?.contains(event.target)||!event.target.matches('.wb-close'))return;event.preventDefault();if(event.target.dataset.form==='adjust'){sendNote();return;}const text=(outcomes.get(current())||'').trim();if(text)void save({status:'completed',outcome:text});};
  const keydown=event=>{
   if(!item||event.key!=='Escape'||host.querySelector('.oa-pick-panel,.ch-menu,.wc-menu'))return;
-  if(pane?.contains(event.target)&&event.target.closest(PAGE))return;
+  if(event.target.closest('.cwa-form')||pane?.contains(event.target)&&event.target.closest(PAGE))return;
   event.preventDefault();event.stopPropagation();
   if(event.target.matches('.wb-outcome,.wb-note')){if(!busy)leaveForm();return;}
   if(stage?stage.wide():focused)expand();else close(true);

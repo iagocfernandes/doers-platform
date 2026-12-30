@@ -27,6 +27,8 @@ export function taskSituation(item,delivery=null,now=Date.now()){
  const run=item?.execution||{},state=run.state||'unscheduled',agent=!!item?.assignee_profile_id;
  if(item.status==='cancelled')return {key:'cancelled',label:'Cancelada',buttons:['open']};
  if(item.status==='completed')return delivery?.approved?{key:'approved',label:delivery.approved_by_you?'Aprovada por você':'Aprovada',buttons:['see']}:{key:'done',label:'Concluída',buttons:[delivery?'see':'open']};
+ // Only whoever asked for the work may answer the agent, and only they see its steps.
+ if(state==='waiting_for_approval'&&run.conversation_private)return {key:'running',label:'Esperando a decisão de quem pediu',buttons:['follow','cancel']};
  if(state==='waiting_for_approval')return {key:'decision',label:'Precisa da sua decisão',lead:true,ends:true,buttons:['decide','cancel']};
  if(state==='pending'&&Date.parse(run.execute_at)>now+6e4)return {key:'scheduled',label:'Começa '+whenText(run.execute_at,new Date(now)),buttons:['run','reschedule','cancel']};
  if(ACTIVE.has(state)){
@@ -38,6 +40,10 @@ export function taskSituation(item,delivery=null,now=Date.now()){
  if(agent&&(state==='cancelled'||['todo','in_progress'].includes(item.status)))return {key:'todo',label:state==='cancelled'?'Execução cancelada':item.status==='todo'?'Por começar':WORK_STATUS[item.status],lead:true,buttons:['run','schedule']};
  return {key:'todo',label:item.status==='todo'?'Por começar':WORK_STATUS[item.status]||'Registrada',buttons:['open']};
 }
+
+/** What a refusal means. Only these say that the task moved on; for any other the server gives the reason. */
+const MOVED=new Set(['work_revision_conflict','work_delivery_stale','work_execution_terminal']);
+export const refusalText=error=>error?.code==='work_execution_active'?'O agente está trabalhando nesta tarefa. Espere ele terminar.':MOVED.has(error?.code)||error?.status===409&&!error.code?'A tarefa mudou. Confira a situação dela e tente de novo.':error?.message||'Não deu para concluir agora. Tente de novo.';
 
 const REASONS={
  member_access_revoked:'Quem fez o pedido não tem mais acesso à empresa. Com o seu acesso, o pedido pode ser feito de novo.',

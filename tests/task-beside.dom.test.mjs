@@ -20,12 +20,12 @@ async function open({readOnly=false,state='waiting'}={}){
  if(state==='decision'){task.status='in_progress';task.execution={state:'waiting_for_approval',run_id:'r2',conversation_id:'c9'};run.approval={request_id:'q1',description:'Publicar <i>agora</i>?'};}
  const open_=()=>task.status==='waiting',summary=()=>({id:delivery.id,version:2,profile_id:'snoop',created_at:DAY,approved:!!server.approval,approved_by_you:!!server.approval,can_approve:open_(),can_adjust:open_(),adjustment:null});
  const said=(id,role,at,run_id)=>({id,role,profile_id:role==='user'?null:'default',run_id,text:'Texto '+id,created_at:at,attachments:[]});
- const chat=()=>({id:'c1',kind:'chat',title:'Conversa',profile_ids:['default'],status:'completed',created_at:DAY,updated_at:DAY,runs:[],messages:[said('m1','user',DAY),said('m2','assistant',DAY,'r0'),said('m3','user',LATER)],work_actions:[{result_id:'r0',action:'run_now',state:task.execution.state,error:null,work_id:TASK,item:structuredClone(task),delivery:summary()}]});
+ const chat=()=>({id:'c1',kind:'chat',title:'Conversa',profile_ids:['default'],status:'completed',created_at:DAY,updated_at:DAY,runs:[],messages:[said('m1','user',DAY),said('m2','assistant',DAY,'r0'),{...said('m3','user',LATER),attachments:[{id:uuid(50),name:'notas.txt',mime_type:'text/plain',size_bytes:9}]}],work_actions:[{result_id:'r0',action:'run_now',state:task.execution.state,error:null,work_id:TASK,item:structuredClone(task),delivery:summary()}]});
  const view=mountConversations(document.querySelector('#page'),{listHost:document.querySelector('#menu'),route:'c1',selectedProfile:'default',readOnly,userName:()=>'Bia',onRoute(){},onOpenArea(){},onRetryTeam(){},onWork:()=>({request:async()=>({})}),
   onAction:async(action,payload={})=>{
    seen.push([action,payload]);if(server.failing===action)throw Object.assign(new Error('Falhou.'),{status:503});
    if(action==='work_cards')return {viewer_id:'me',cards:payload.refs.map(()=>({kind:'task',id:TASK,title:task.title,status:task.status,assignee_profile_id:'snoop',project:'',revision:task.revision}))};
-   if(action==='work_get')return {item:structuredClone(task)};
+   if(action==='work_get'){const answer={item:structuredClone(task)};if(server.slow)await server.slow;return answer;}
    if(action==='work_deliveries')return {deliveries:[delivery],approval:server.approval,capabilities:{approve_delivery:open_(),request_revision:open_()}};
    if(action==='get'&&payload.conversation_id==='c9')return {conversations:[{id:'c9',runs:[structuredClone(run)]}]};
    if(action==='media')return new Blob(['x']);
@@ -62,6 +62,21 @@ test('a file of the delivery is read through the task and goes back to it',async
  const ui=await open();t.after(()=>ui.view.destroy());await ui.click('[data-work-action="see"]');await ui.click('.wb-body [data-media-preview]');
  assert.equal(ui.one('.wb-pane'),null);assert.equal(ui.one('.oa-file-document h2').textContent,'proposta.pdf');assert.equal(ui.one('[data-file-action="ask"]').hidden,true);assert.deepEqual(ui.asked('media')[0],{attachment_id:uuid(40),work_id:TASK});
  await ui.click('[data-file-action="back"]');assert.match(ui.one('.wb-task').textContent,/Segue a proposta/);assert.equal(ui.all('.oa-file-document').length,1);
+});
+test('a file of the conversation opened after one of a delivery is of the conversation again',async t=>{
+ const ui=await open();t.after(()=>ui.view.destroy());await ui.click('[data-work-action="see"]');await ui.click('.wb-body [data-media-preview]');assert.ok(ui.one('[data-file-action="back"]'));
+ await ui.click(`.oa-message [data-media-preview="${uuid(50)}"]`);assert.equal(ui.one('.oa-file-document h2').textContent,'notas.txt');assert.equal(ui.one('[data-file-action="back"]'),null);assert.equal(ui.one('[data-file-action="ask"]').hidden,false);
+});
+test('Esc in the line closes only its field',async t=>{
+ const ui=await open();t.after(()=>ui.view.destroy());await ui.click('[data-work-action="see"]');await ui.click('[data-work-action="adjust"]');
+ ui.one('.cwa-form textarea').dispatchEvent(new window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));assert.equal(ui.one('.cwa-form'),null);assert.ok(ui.one('.wb-task'));
+});
+test('a reading left behind by closing the panel never draws over the next one',async t=>{
+ const ui=await open();t.after(()=>ui.view.destroy());let release;ui.server.slow=new Promise(resolve=>{release=resolve;});
+ await ui.click('[data-work-action="see"]');assert.match(ui.one('.wb-task,.oa-file-notice').textContent,/Abrindo/);
+ // The card of the task says that it changed, so it is read again; the first reading answers only after that.
+ ui.server.slow=null;ui.task.status='completed';ui.task.revision=9;ui.server.approval={delivery_id:uuid(41)};await ui.click('[data-work-beside="close"]');await ui.click('[data-work-action="see"]');assert.deepEqual(ui.foot(),['Reabrir tarefa']);
+ release();await settle(20);assert.deepEqual(ui.foot(),['Reabrir tarefa']);
 });
 test('a change asked beside waits written after a failure, is sent once and shows the work',async t=>{
  const ui=await open();t.after(()=>ui.view.destroy());await ui.click('[data-work-action="see"]');await ui.click('[data-work-beside="adjust"]');assert.equal(document.activeElement,ui.one('.wb-note'));

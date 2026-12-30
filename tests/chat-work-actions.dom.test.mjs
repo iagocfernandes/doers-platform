@@ -133,6 +133,16 @@ test('sem resposta do servidor, o mesmo pedido é repetido uma vez só',async()=
  await ui.press('again');assert.equal(ui.calls[0][1].body.idempotency_key,ui.calls[1][1].body.idempotency_key);assert.equal(ui.calls[0][1].body.action,'run_now');assert.match(ui.line(),/^Na fila/);
 });
 
+test('voltar depois de um envio sem resposta não trava os botões',async()=>{
+ const ui=card(async(kind,payload,count)=>{if(count===1)throw Error('offline');return {item:{...waiting,revision:5,execution:{state:'pending'}}};});ui.show({item:waiting,delivery});await ui.press('adjust');ui.type('note','Troque');await ui.submit();
+ await ui.press('close-form');assert.ok(ui.button('again'),'the same request can still be sent');await ui.press('again');assert.equal(ui.calls[0][1].body.idempotency_key,ui.calls[1][1].body.idempotency_key);assert.match(ui.line(),/^Na fila/);
+});
+
+test('uma recusa que não passa com o tempo diz o motivo, e a decisão de outra pessoa não é pedida aqui',async()=>{
+ const ui=card(async()=>{throw Object.assign(Error('Escolha um agente responsável.'),{status:409,code:'work_execution_profile_required'});});ui.show();await ui.press('run');assert.match(ui.one('[role="alert"]').textContent,/Escolha um agente responsável/);
+ ui.show({item:{...item,revision:2,execution:{state:'waiting_for_approval',conversation_private:true}}});assert.match(ui.line(),/^Esperando a decisão de quem pediu/);assert.deepEqual(ui.buttons(),['Acompanhar','Cancelar']);
+});
+
 test('uma tarefa que mudou enquanto isso explica e mostra a versão nova',async()=>{
  let read=0;const ui=card(async()=>{throw Object.assign(Error('x'),{status:409,code:'work_revision_conflict'});},{onRefresh:()=>read++});ui.show({item:waiting,delivery});await ui.press('approve');
  assert.match(ui.one('[role="alert"]').textContent,/A tarefa mudou/);assert.equal(ui.one('[data-work-action="again"]'),null);assert.equal(read,1);

@@ -1,6 +1,6 @@
 import {escapeHTML as esc,icon} from './ui.js';
 import {refOf,workHash} from './work-cards.js';
-import {adjustBody,adjustLimit,failureText,fieldTime,fromField,isWorking,readTaskWork,taskSituation,taskWorkMarkup} from './task-work.js';
+import {adjustBody,adjustLimit,failureText,fieldTime,fromField,isWorking,readTaskWork,refusalText,taskSituation,taskWorkMarkup} from './task-work.js';
 
 const ZONE='America/Sao_Paulo',EVERY=4000;
 const REFUSED={invalid_work_action:'O agente não conseguiu registrar a tarefa. Peça de novo, com outras palavras.',operator_required:'Seu acesso permite apenas consultar tarefas.',work_revision_conflict:'A tarefa mudou enquanto o agente respondia. Peça de novo.',work_execution_active:'O agente já está trabalhando nesta tarefa.',work_execution_output_missing:'O agente respondeu sem o conteúdo da entrega. Peça de novo.'};
@@ -103,7 +103,7 @@ export function createChatWorkActions({document:doc=document,request,onRefresh=(
    if(sent.kind==='work_comment')entry.note='';
    entry.pending=null;entry.form='';entry.why=false;entry.error='';if(entry.open)void look(entry);follow();onRefresh();
   }catch(error){
-   if(SURE.includes(error?.status)){entry.pending=null;entry.error=error.status===409&&error.code!=='work_execution_active'?'A tarefa mudou. Confira a situação dela e tente de novo.':error.message||'Não deu para concluir.';onRefresh();}
+   if(SURE.includes(error?.status)){entry.pending=null;entry.error=refusalText(error);onRefresh();}
    else entry.error='Não deu para confirmar.';
   }finally{entry.busy=false;if(!dead)draw(entry);}
  }
@@ -118,10 +118,10 @@ export function createChatWorkActions({document:doc=document,request,onRefresh=(
   else if(name==='why'){entry.why=!entry.why;entry.open=false;draw(entry);if(entry.why)reveal(entry);}
   else if(name==='adjust'||name==='schedule'||name==='reschedule'){
    entry.form=name==='adjust'?'adjust':'schedule';entry.error='';entry.why=false;
-   if(name!=='adjust'&&!entry.when)entry.when=fieldTime(name==='reschedule'?entry.item.execution.execute_at:Date.now()+36e5);
+   if(name!=='adjust'&&!(Date.parse(fromField(entry.when))>Date.now()))entry.when=fieldTime(name==='reschedule'?entry.item.execution.execute_at:Date.now()+36e5);
    draw(entry);entry.node.querySelector('[data-field]')?.focus({preventScroll:true});reveal(entry);
   }
-  else if(name==='close-form'){entry.form='';entry.error='';draw(entry);entry.node.querySelector('.cwa-buttons button')?.focus({preventScroll:true});}
+  else if(name==='close-form'){entry.form='';if(!entry.pending)entry.error='';draw(entry);entry.node.querySelector('.cwa-buttons button')?.focus({preventScroll:true});}
   else if(LOOKS.has(name))show(entry,button);
  }
  async function decide(entry,choice){

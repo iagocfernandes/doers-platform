@@ -10,7 +10,7 @@ const notes = list => list.map(text => `<p class="fv-note">${esc(text)}</p>`).jo
 
 /** The files of one conversation, opened beside it. Only attachments already listed in it can be asked for.
  *  A channel is a `stage` of its own: the file stands over the topic, wide or not like it, and goes back to it. */
-export function createChatFilePreview(host, {onAction, context, attachments, renderText, renderControls = () => '', onOpen = () => {}, onAsk = null, canAsk = () => false, stage = null, origin = () => null}) {
+export function createChatFilePreview(host, {onAction, context, attachments, renderText, renderControls = () => '', onOpen = () => {}, onAsk = null, canAsk = () => false, stage = null, origin = () => null, onSwitch = () => {}}) {
  let pane = null, file = null, focused = false, loadedContext = '', generation = 0, dead = false;
  let invoker = null, bodyText = '', view = null;
  const sources = new WeakMap();
@@ -104,6 +104,8 @@ export function createChatFilePreview(host, {onAction, context, attachments, ren
   return null;
  }
  async function open(identifier, button = null) {
+  // Another card touched with a file already open: the new one did not come from where the first did.
+  if (file && button) onSwitch();
   const selected = files(identifier).find(item => item.id === identifier);
   if (!selected || !onAction) return;
   const fresh = !file; release();
@@ -153,7 +155,7 @@ export function createChatFilePreview(host, {onAction, context, attachments, ren
   }
  };
  const keydown = event => {
-  if (!file) return;
+  if (!file || event.target.closest?.('.cwa-form')) return;
   if (event.key === 'Escape' && !host.querySelector('.oa-pick-panel, .ch-menu')) {event.preventDefault(); event.stopPropagation(); if (stage ? stage.wide() : focused) expand(); else close(true); return;}
   const tab = event.target.closest?.('[data-file-tab]'), list = tab && [...pane.querySelectorAll('[data-file-tab]')], to = tab && {ArrowRight: list.indexOf(tab) + 1, ArrowLeft: list.indexOf(tab) - 1, Home: 0, End: list.length - 1}[event.key];
   if (to === undefined || to === null) return;
