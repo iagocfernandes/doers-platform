@@ -159,6 +159,23 @@ usam a imagem da `main` em `f4a4017` desde 20:49:43 UTC, pelos arquivos `96-main
 
 **Não ensaiado:** a conexão de Supabase por MCP.
 
+### Aplicativos conectados, 30/12/2026
+
+Os dois serviços usam a imagem da `main` em `4b90cf2` desde 16:05 UTC, pelos arquivos `97-main-4b90cf2.conf`. O relay do WhatsApp usa a
+release `4f2e13edb4a3021f`, por um arquivo de mesmo nome. A parada foi de cerca de 45 s.
+
+| Medido no servidor, com as contas reais do titular | Painel | WhatsApp |
+| --- | --- | --- |
+| Achar a ação certa | 0,9 a 2,4 s | 0,9 a 2,0 s |
+| Ler um e-mail | 1,4 a 1,7 s | 0,8 a 1,7 s |
+
+- Conferido: consultas antigas iguais, sete aplicativos listados, nada a confirmar sem pedido e recusa para outra pessoa. No ensaio em
+  cópia, um envio ficou esperando o "sim". Nada foi enviado nem apagado.
+- Ao reiniciar, o soquete antigo continua na pasta. Espere uma conexão, não o arquivo.
+- Backup: `/srv/doers/private-backups/antes-dos-aplicativos-4b90cf2-b`, só no servidor.
+- **Voltar:** apagar os três arquivos `97-main-4b90cf2.conf`, rodar `systemctl daemon-reload` e reiniciar o serviço de integrações, o de
+  configurações e o relay, nesta ordem. Volta para `f4a4017`. As tabelas novas podem ficar.
+
 ## Fluxo no painel e ajuda do Steve
 
 Conectar conta inicia o link diretamente no cartão. A autorização abre no provedor,

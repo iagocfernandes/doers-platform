@@ -17,7 +17,7 @@ da seção "Como refazer".
 | WhatsApp do Steve original (`doers-whatsapp-status`, `doers-whatsapp-native-pairing`) | `284ca5e`, 27/11 | branch `release/rotina-fazenda` | — |
 | Runtime do Gustavo (`doers-gustavo-runtime`) | `3a981af`, 04/12 | branches do piloto Gustavo | — |
 | Runtime da Fazenda (`doers-fazenda-runtime`, imagem de 16/12) | `68820fc`, 18/11 | `main` | 0 |
-| Relay do WhatsApp do Chief (`/usr/local/lib/doers-chief-whatsapp/releases/7644f31e…`) | `7644f31` | `deploy/chief_whatsapp/` (de `8e04ba6`). `relay_service.py` e `doers_chief_whatsapp.py` batem byte a byte; os arquivos `gateway/` e `hermes/` são gerados por `deploy/chief_whatsapp_release.py` | igual ao Git |
+| Relay do WhatsApp do Chief (`/usr/local/lib/doers-chief-whatsapp/releases/4f2e13edb4a3021f`, desde 30/12) | `4b90cf2` | `deploy/chief_whatsapp/`: `relay_service.py` e `doers_chief_whatsapp.py`. A release anterior, `7644f31e…`, fica para a volta | igual ao Git |
 
 Consequência: o que entrou na `main` depois de 23/11, incluindo a
 administração dos agentes (#75), não está no ar. O código que está no ar
@@ -48,7 +48,7 @@ fechado em 17/12; o branch `claude/integra-piloto-gustavo` continua no GitHub.
 | `doers-whatsapp-native-pairing` | Pareamento nativo do WhatsApp do Steve original | host, UID 999 | não encontrado | ativo |
 | `doers-whatsapp-native-activation` (timer) | Ativa o pareamento confirmado | host, root | não encontrado | timer ativo, serviço roda e sai |
 | `doers-app-publisher` (timer) | Publicador de apps reutilizáveis | host, root, `/usr/local/libexec/doers-app-publisher.py` | `deploy/publisher/` (cópia, legado) | timer ativo, serviço roda e sai; registro parado em 14/11, recusa pedidos novos. Sai no marco 5 |
-| `doers-guided-integrations-f962982e` | Consentimento hospedado de integrações do Steve | Docker | sim (`deploy/doers-guided-integrations@.service`) | ativo, build de `fix/steve-office-gmail` |
+| `doers-guided-integrations-f962982e` | Consentimento hospedado de integrações do Steve | Docker | sim (`deploy/doers-guided-integrations@.service`) | ativo, imagem da `main` em `4b90cf2` desde 30/12 |
 | `doers-integration-settings-f962982e` e `-0ada9a8a` | Armazém privado de configurações de integração (Doers e outra organização) | Docker, sem rede | parcial | ativos |
 
 Também na máquina:
