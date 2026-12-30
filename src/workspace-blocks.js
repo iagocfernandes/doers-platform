@@ -3,7 +3,7 @@ import {NodeSelection} from '@tiptap/pm/state';
 import {CodeBlock} from '@tiptap/extension-code-block';
 import {Document} from '@tiptap/extension-document';
 import {icon} from '../dist/ui.js';
-import {anyOf, emojiIn, pageEmojis} from '../dist/workspace-appearance.js';
+import {emojiIn} from '../dist/workspace-appearance.js';
 
 /** The blocks beyond text: columns, callout, code, image, bookmark of a site and table of contents.
  *  Names and attributes are the ones of backend/work_document.py. */
@@ -428,18 +428,8 @@ export function workspaceBlocks(doc, {files = () => null, menu = () => null, col
 }
 
 export function openEmoji(menu, anchor, now, pick, restore) {
-  if (!menu) return;
-  const cells = found => ({columns: 9, grid: found.map(([emoji, words]) => ({label: words, text: emoji, run: () => pick(emoji)}))});
-  const items = query => {
-    const typed = emojiIn(query), found = pageEmojis.filter(([, words]) => plain(words).includes(plain(query.trim())));
-    return [
-      ...(typed ? [{label: 'Usar ' + typed, run: () => pick(typed)}] : []),
-      ...(!query ? [{label: 'Ícone ao acaso', glyph: 'refresh', run: () => pick(anyOf(pageEmojis)[0])}] : []),
-      ...(!query && now ? [{label: 'Tirar o ícone', glyph: 'trash', run: () => pick(null)}] : []),
-      ...(found.length ? [cells(found)] : []),
-    ];
-  };
-  menu.open(anchor, {label: 'Ícone do destaque', find: 'Buscar ou colar um emoji…', width: 350, items: items(''), onQuery: items, chosen: true, restore});
+  menu?.icons(anchor, {label: 'Ícone do destaque', now: {emoji: now}, icons: false, pick: ({emoji}) => pick(emoji), restore,
+    remove: now && (() => pick(null)), removeLabel: 'Tirar o ícone'});
 }
 
 /** The image alone, over the page. */

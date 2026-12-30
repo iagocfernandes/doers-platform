@@ -274,6 +274,7 @@ button.workspace-pages__title-icon):hover,
   line-height: 1;
 }
 .workspace-pages .workspace-page-icon .icon {width: 18px;height: 18px}
+.workspace-page-icon .ws-shape {display: block;width: 90%;height: 90%}
 .workspace-page-icon[data-tone="brown"] {color: #9f765a}
 .workspace-page-icon[data-tone="orange"] {color: #d27b2d}
 .workspace-page-icon[data-tone="yellow"] {color: #cb9434}
@@ -681,7 +682,43 @@ button.workspace-pages__title-icon):hover,
 .ws-menu > input::placeholder {color: var(--ws-ink-2);opacity: 1}
 .ws-menu__grid {display: grid;grid-template-columns: repeat(var(--ws-columns), 1fr);padding: 4px}
 .ws-menu__grid:has(.ws-menu__cover) {gap: 6px;padding: 8px}
-.workspace-pages .ws-menu__emoji {justify-content: center;height: 34px;font-size: 22px}
+.ws-icons {display: flex;flex-direction: column;min-height: 0}
+.ws-icons__head {display: flex;justify-content: space-between;padding: 6px 8px 0;border-bottom: 1px solid var(--ws-line-soft)}
+.ws-icons__tabs {display: flex;gap: 2px}
+.workspace-pages .ws-icons button {justify-content: center;border-radius: 6px}
+.workspace-pages .ws-icons button:hover {background: var(--ws-hover)}
+.workspace-pages .ws-icons__head button {height: 28px;margin-bottom: 6px;padding: 0 8px;color: var(--ws-ink-2);white-space: nowrap}
+.workspace-pages .ws-icons__head [aria-pressed="true"] {position: relative;color: var(--ws-ink);font-weight: 500}
+.ws-icons__head [aria-pressed="true"]::after {content: '';position: absolute;right: 8px;bottom: -7px;left: 8px;height: 2px;background: var(--ws-ink)}
+.ws-icons__find {display: flex;gap: 4px;padding: 10px 12px 4px}
+.workspace-pages .ws-icons input {box-sizing: border-box;flex: 1;min-width: 0;height: 28px;padding: 0 8px;border: 0;border-radius: 6px;outline: 0;background: var(--ws-hover);box-shadow: inset 0 0 0 1px var(--ws-line);color: inherit;font: inherit}
+.workspace-pages .ws-icons input:focus {box-shadow: inset 0 0 0 1px var(--ws-blue), 0 0 0 2px #2783de59}
+.ws-icons input::placeholder {color: var(--ws-ink-2);opacity: 1}
+.workspace-pages .ws-icons__find button {flex: none;width: 28px;height: 28px;padding: 0;font-size: 18px}
+.workspace-pages .ws-icons__find .icon {width: 18px;height: 18px;color: var(--ws-icon)}
+.ws-icons__tones {display: flex;gap: 2px;padding: 4px 10px 2px}
+.workspace-pages .ws-icons__tones button {flex: 1;height: 26px;padding: 0}
+.ws-icons__tones span {width: 16px;height: 16px;border-radius: 50%;background: var(--ws-shape)}
+.ws-icons__tones [aria-pressed="true"] span {box-shadow: 0 0 0 2px var(--ws-pop), 0 0 0 4px var(--ws-shape)}
+.ws-icons, .ws-icons [data-tone] {--ws-shape: var(--ws-text-gray)}
+.ws-icons[data-tone="brown"], .ws-icons [data-tone="brown"] {--ws-shape: var(--ws-text-brown)}
+.ws-icons[data-tone="orange"], .ws-icons [data-tone="orange"] {--ws-shape: var(--ws-text-orange)}
+.ws-icons[data-tone="yellow"], .ws-icons [data-tone="yellow"] {--ws-shape: var(--ws-text-yellow)}
+.ws-icons[data-tone="green"], .ws-icons [data-tone="green"] {--ws-shape: var(--ws-text-green)}
+.ws-icons[data-tone="blue"], .ws-icons [data-tone="blue"] {--ws-shape: var(--ws-text-blue)}
+.ws-icons[data-tone="purple"], .ws-icons [data-tone="purple"] {--ws-shape: var(--ws-text-purple)}
+.ws-icons[data-tone="pink"], .ws-icons [data-tone="pink"] {--ws-shape: var(--ws-text-pink)}
+.ws-icons[data-tone="red"], .ws-icons [data-tone="red"] {--ws-shape: var(--ws-text-red)}
+.ws-icons__list {position: relative;height: 300px;overflow: auto;overscroll-behavior: contain;padding: 0 8px;scrollbar-width: thin}
+.ws-icons__grid {display: grid;grid-template-columns: repeat(12, 1fr)}
+.workspace-pages .ws-icons__grid button {min-width: 0;height: 32px;padding: 0;color: var(--ws-shape);font-size: 22px;line-height: 1}
+.workspace-pages .ws-icons__grid button.is-active {background: var(--ws-hover);box-shadow: inset 0 0 0 1px var(--ws-line)}
+.ws-icons__grid .ws-shape {width: 22px;height: 22px}
+.ws-icons__places {display: flex;gap: 1px;padding: 4px 8px;border-top: 1px solid var(--ws-line-soft)}
+.workspace-pages .ws-icons__places button {flex: 1;min-width: 0;height: 28px;padding: 0;color: var(--ws-icon);font-size: 16px;filter: grayscale(1);opacity: .75}
+.workspace-pages .ws-icons__places button:hover {opacity: 1}
+.ws-icons__places .ws-shape {width: 16px;height: 16px}
+.ws-icons [hidden] {display: none !important}
 .workspace-pages .ws-menu .ws-menu__cover, .workspace-pages .ws-menu .ws-menu__cover.is-active {height: 56px;background: var(--ws-cover)}
 .workspace-pages .ws-menu .ws-menu__cover.is-active {box-shadow: 0 0 0 2px var(--ws-pop), 0 0 0 4px var(--ws-blue)}
 .workspace-pages__toast {
@@ -1046,6 +1083,13 @@ body:has(.wk-pages-surface:not([hidden]) [data-workspace-pages-host]:not([hidden
 .ws-trash li > button:hover {background: var(--ws-hover);color: var(--ws-ink)}
 @media (max-width: 760px) {
   .workspace-pages .ws-menu.is-panel {max-height: 82vh !important}
+  .ws-icons__list {height: 44vh}
+  .workspace-pages .ws-icons input {height: 40px;font-size: 16px}
+  .workspace-pages :is(.ws-icons__head, .ws-icons__find) button {min-width: 36px;height: 40px}
+  .workspace-pages .ws-icons__places button {height: 40px}
+  .workspace-pages .ws-icons__tones button {height: 36px}
+  .ws-icons__grid {grid-template-columns: repeat(auto-fill, minmax(40px, 1fr))}
+  .workspace-pages .ws-icons__grid button {height: 40px;font-size: 26px}
   .ws-share__people select, .ws-trash > input {height: 40px;font-size: 16px}
   .workspace-pages :is(.ws-share__effect button, .ws-share__foot button) {height: 40px}
   .workspace-pages .ws-trash li > button {width: 44px;height: 44px}

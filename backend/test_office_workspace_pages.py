@@ -161,7 +161,8 @@ class WorkspacePagesTests(unittest.TestCase):
         self.assertEqual(edited['appearance'], style)
         self.assertEqual(self.pages('list')['pages'][0]['appearance'], style)
         for invalid in [{'notion_icon': '../icon_gray'}, {'notion_cover': 'https://unrelated.test/image.jpg'},
-                        {'cover': 'desconhecida'}, {'cover': ['mar']}, {'cover': 'mar', 'notion_cover': 'stock-image.jpg'}]:
+                        {'icon': 'rocket'}, {'icon': 'rocket_teal'}, {'icon': '../rocket_blue'}, {'icon': ['rocket_blue']}, {'icon': 'rocket_blue', 'emoji': '📘'},
+                        {'emoji': '\U000e0067'}, {'cover': 'desconhecida'}, {'cover': ['mar']}, {'cover': 'mar', 'notion_cover': 'stock-image.jpg'}]:
             self.error('invalid_change', self.update, edited, appearance=invalid)
 
     def test_page_takes_a_cover_from_our_gallery_and_drops_the_appearance_when_emptied(self):
@@ -169,6 +170,14 @@ class WorkspacePagesTests(unittest.TestCase):
         saved = self.update(page, appearance={'emoji': '📘', 'cover': 'mar'})
         self.assertEqual(saved['appearance'], {'emoji': '📘', 'cover': 'mar'})
         self.assertNotIn('appearance', self.update(saved, appearance={}))
+
+    def test_page_takes_an_icon_of_the_inventory_and_any_emoji(self):
+        page = self.create('Central')
+        # The flag of England ends in letters that do not print.
+        for style in ({'icon': 'rocket-launch_blue'}, {'emoji': '\U0001f3f4\U000e0067\U000e0062\U000e0065\U000e006e\U000e0067\U000e007f'},
+                      {'emoji': '\U0001f469\U0001f3fb\u200d\u2764\ufe0f\u200d\U0001f48b\u200d\U0001f468\U0001f3ff'}):
+            page = self.update(page, appearance=style)
+            self.assertEqual(page['appearance'], style)
 
     def test_database_page_metadata_is_explicit_revisioned_and_scoped(self):
         database = self.request('workspace_databases_create', body={'name': 'Catálogo', 'idempotency_key': str(uuid4())})['item']

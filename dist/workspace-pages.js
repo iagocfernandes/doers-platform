@@ -9,6 +9,7 @@ import {mountWorkspaceDatabases} from './workspace-databases.js';
 import {createPageHead} from './workspace-head.js';
 import {createImageStore, fitImage, pickImage} from './workspace-images.js';
 import {createWorkspaceMenu} from './workspace-menu.js';
+import {drawIcon} from './workspace-icons.js';
 import {openWorkspaceSearch} from './workspace-search.js';
 import {openShare} from './workspace-share.js';
 import {createWorkspaceSidebar} from './workspace-sidebar.js';
@@ -476,9 +477,10 @@ export function mountWorkspacePages(host, options = {}) {
   function pageIcon(page) {
     const known = iconOf(page?.appearance);
     if (!known) return null;
-    const mark = known.tone ? glyphMark('document') : el('span', 'workspace-page-icon', known.emoji || '');
+    const mark = known.tone && !known.icon ? glyphMark('document') : el('span', 'workspace-page-icon', known.emoji || '');
     mark.setAttribute('aria-hidden', 'true');
     if (known.file) mark.append(images.draw(doc, page.id, known.file, {soon: true}));
+    if (known.icon) drawIcon(mark, known.icon, icon('document'));
     if (known.tone) mark.dataset.tone = known.tone;
     return mark;
   }
