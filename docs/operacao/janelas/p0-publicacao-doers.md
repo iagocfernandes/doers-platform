@@ -796,3 +796,17 @@ Ensaio P0 no commit exato: [52603501942](https://github.com/iagocfernandes/doers
 **Depois da troca:** o provedor desligou e religou o servidor às 21:44 e às 23:33 UTC (desligamento pedido pelo hipervisor, sem relação identificada com a release). O painel voltou sozinho na mesma versão.
 
 **Ainda não comprovado nesta release:** as telas com a conta do titular, a home real, duas pessoas reais com acessos diferentes; celular físico, Safari e leitor de tela.
+
+## Trigésima quarta publicação, 29/12/2026
+
+Release `c6e74301a87d6c0218f43131650072835b36bc5c`, entre 00:11:35 e 00:12:47 UTC de 30/12 (21:11 de 29/12 em Brasília), no painel de teste da Doers. Substitui `30d77b8`. Um problema em um arquivo entregue deixa de parar as outras conversas, a conferência de arquivos gasta menos memória e o agente principal sabe quais colegas entregam só texto. Leva também o código da [sala de trabalho](../../decisoes/28-sala-de-trabalho-do-agente.md) (PR #191), **que não foi criada nem ligada**: ela exige o Hermes 1.0.8 e outro ok do titular. Nenhuma migration no Supabase.
+
+Ensaio P0 no commit exato: [52642019540](https://github.com/iagocfernandes/doers-platform/actions/runs/52642019540), aprovado.
+
+**A troca:** concluída, sem volta automática. Dos contêineres do servidor, só o do painel de teste mudou. Conversas, modelos e Skills iguais; base local íntegra; os três serviços ativos, sem reinício, com o código do commit. Os 181 arquivos conferidos da tela têm o mesmo SHA-256 do commit.
+
+**Volta:** só para `30d77b8`. Uma versão anterior a ela não entende a capa e o ícone da página inicial e mostra de novo páginas que estão na lixeira.
+
+**Ao ligar a primeira sala:** pôr `rooms_root` na configuração do Office, instalar o `doers-office.service` atualizado e conferir memória, espaço em disco e se o Office em execução enxerga o disco da sala.
+
+**Ainda não comprovado nesta release:** uma conversa real com arquivos depois da troca; a sala no servidor.
