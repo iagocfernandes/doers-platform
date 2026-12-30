@@ -305,7 +305,6 @@ class OfficialRuleTests(unittest.TestCase):
                     'action': 'publish', 'skill': 'proposta', 'version': 1, 'content': 'ç' * (MAX_CONTENT - 1), 'idempotency_key': key()})
             finally:
                 server.shutdown()
-        os.unlink(path)
         self.assertEqual(result['rules'][0]['version'], 2)
         self.refused('invalid_change', self.detail, version=10 ** 30)
 

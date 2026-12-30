@@ -501,7 +501,7 @@ def main():
     broker = IntegrationConfigurationService(entries, args.data_directory,
                                              agent_bindings_file=args.agent_bindings)
     try:
-        serve(broker, str(socket), args.peer_uid)
+        serve(broker, str(socket), args.peer_uid, container=True)
     finally:
         broker.close()
 
