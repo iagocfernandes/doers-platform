@@ -344,6 +344,8 @@
 
 /* The block that is picked, as the one a link points to. */
 .workspace-pages .has-gestures .tiptap .ProseMirror-selectednode {position: relative;outline: none}
+/* Among tabs, the tools of a view stand beside them: their place is counted from the whole group, picked or not. */
+.workspace-pages .has-gestures .tiptap .workspace-view-tabs .task-linked-view.ProseMirror-selectednode {position: static}
 .workspace-pages .has-gestures:not(.is-untouched) .tiptap .ProseMirror-selectednode::after {
   content: "";
   position: absolute;

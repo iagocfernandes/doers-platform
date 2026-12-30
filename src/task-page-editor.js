@@ -157,12 +157,38 @@ export function mountTaskEditor(host, { document = null, description = '', readO
   });
   // The editor starts with its first block picked; that only shows after somebody picks one.
   container.classList.add('is-untouched');
+  // Who goes on to use a base that was picked is no longer choosing the block: its mark goes away.
+  // The editor still holds it, so it gives the keyboard away: no key and no shortcut reaches a block that does not look picked.
+  // What gets there all the same, as a cut or a paste, only shows the mark again.
+  const guard = (view, event) => {
+    if (!container.classList.contains('is-untouched') || !view.state.selection.node) return false;
+    if (event.type === 'keydown' && !['Backspace', 'Delete', 'Enter'].includes(event.key) && (event.metaKey || event.ctrlKey || event.key.length > 1 && event.key !== 'Tab')) return false;
+    event.preventDefault();
+    container.classList.remove('is-untouched');
+    return true;
+  };
+  const inBase = event => Boolean(event.target.closest?.('.task-linked-view, .workspace-view-tabs'));
+  const letGo = () => {
+    if (destroyed || !editor.state.selection.node || !editor.view.hasFocus()) return;
+    container.classList.add('is-untouched');
+    editor.view.dom.blur();
+    // Without a place in the text left behind, that the browser would still edit by its own shortcuts.
+    host.ownerDocument.getSelection()?.removeAllRanges();
+  };
+  container.addEventListener('pointerdown', event => {
+    if (!inBase(event)) return;
+    container.classList.add('is-untouched');
+    // After the press gave the focus to whom it is for, even when it ends somewhere else.
+    host.ownerDocument.defaultView.setTimeout(letGo);
+  }, true);
+  container.addEventListener('mouseup', event => {if (inBase(event)) letGo();}, true);
   editor = new Editor({
     element: surface,
     extensions: [PageBlockIdentity, WorkspaceToggle, WorkspaceViewTabs, ...(fileAttachments ? [TaskFile] : []), linkedWorkViewNode(host,()=>linkedViews), ...(workspacePages ? [workspacePageLinkNode(host.ownerDocument,()=>workspacePages)] : []), ...pageFormats({authoring: Boolean(gestures), openLink: workspacePages?.open}), ...workspaceBlocks(host.ownerDocument, {files: () => files, menu: () => gestures?.menu || null}), StarterKit.configure({ document: false, link: false, underline: false, code: false, codeBlock: false, heading: { levels: [1, 2, 3, 4] } }), TaskList, TaskItem.configure({ nested: true }), TableKit.configure({table: {allowTableNodeSelection: Boolean(gestures)}})],
     content: identifyBlocks(document || textDocument(description)),
     editable: !readOnly,
-    editorProps: { attributes: { 'aria-label': 'Conteúdo da página', 'aria-multiline': 'true', role: 'textbox' } },
+    editorProps: { attributes: { 'aria-label': 'Conteúdo da página', 'aria-multiline': 'true', role: 'textbox' },
+      handleDOMEvents: {keydown: guard, beforeinput: guard, cut: guard, paste: guard} },
     onUpdate: ({ editor: updated }) => onChange(storedDocument(updated.getJSON()), updated.getText({ blockSeparator: '\n' })),
     onFocus: () => container.classList.remove('is-untouched'),
     onSelectionUpdate: () => updateToolbar(),

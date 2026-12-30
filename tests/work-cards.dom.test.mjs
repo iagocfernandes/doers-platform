@@ -265,7 +265,7 @@ async function twoScreens(work=workspace()){
  const make=()=>{const host=document.createElement('div');document.body.append(host);const scope=work.scope();
   const pages=mountWorkspacePages(host,{...scope,request:async(path,options)=>{if(options?.method==='PATCH'){if(state.hold)await state.hold;if(state.fail)throw Object.assign(new Error('x'),{status:state.fail});}return scope.request(path,options);}});
   return {pages,host,title:()=>host.querySelector('.workspace-pages__title'),status:()=>host.querySelector('[data-state]')?.dataset.state,
-   async show(id){pages.setVisible(true);pages.openPage(id);await settle(20);},async leave({page=true}={}){pages.setVisible(false);if(page)pages.openPage(null);await settle(20);},
+   async show(id){pages.setVisible(true);pages.show({kind:'page',id});await settle(20);},async leave({page=true}={}){pages.setVisible(false);if(page)pages.show({kind:'home'});await settle(20);},
    type(value){this.title().value=value;this.title().dispatchEvent(new window.Event('input',{bubbles:true}));},end(){pages.destroy();host.remove();}};};
  const drafts=()=>Object.keys(localStorage).filter(key=>key.startsWith('doers.work.autosave')).flatMap(key=>JSON.parse(localStorage.getItem(key)).entries.map(entry=>entry.form.title)).sort();
  const full=make(),side=make();return {work,state,full,side,make,drafts,end(){full.end();side.end();localStorage.clear();}};

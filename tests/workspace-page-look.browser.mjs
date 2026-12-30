@@ -135,7 +135,7 @@ try {
   await title.hover();
   // A first icon comes at once, with the others open to choose from.
   await button('Adicionar ícone').click();
-  await workspace.getByRole('option', {name: 'Foguete, lançamento', exact: true}).click();
+  await workspace.locator('.ws-icons__grid button').filter({hasText: '🚀'}).first().click();
   await title.hover();
   await button('Adicionar capa').click();
   await workspace.locator('.workspace-pages__cover').hover({position: {x: 40, y: 40}});

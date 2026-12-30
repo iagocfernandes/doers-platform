@@ -1,9 +1,10 @@
 import {icon} from './ui.js';
+import {openIconPicker} from './workspace-icon-picker.js';
 
 const plain = text => String(text || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
 /** The floating menus of the workspace. One at a time, above everything, whole by keyboard, and a sheet from below on a phone.
- *  Items: {label, glyph | mark, detail, text, hint, danger, checked, disabled, tone, stay, also, run | sub}, {heading}, {line} or {grid: [{label, text | cover, run}], columns}.
+ *  Items: {label, glyph | mark, detail, text, hint, danger, checked, disabled, tone, stay, also, run | sub}, {heading}, {line} or {grid: [{label, cover, run}], columns}.
  *  `sub` gives the items of the next menu, `hint` is the shortcut at the right, `text` is a second line, `tone` draws the name as an option,
  *  `also` has other words that find the item and `stay` leaves the menu open after it.
  *  With `content`, a node of the caller takes the place of the items: a small panel, placed and closed as the menus are.
@@ -175,8 +176,8 @@ export function createWorkspaceMenu(host) {
         grid.setAttribute('role', 'presentation');
         grid.style.setProperty('--ws-columns', item.columns);
         for (const cell of item.grid) {
-          const node = act(cell, el('button', cell.cover ? 'ws-menu__cover' : 'ws-menu__emoji', cell.text));
-          if (cell.cover) node.dataset.cover = cell.cover;
+          const node = act(cell, el('button', 'ws-menu__cover'));
+          node.dataset.cover = cell.cover;
           node.dataset.columns = item.columns;
           node.setAttribute('aria-label', cell.label);
           node.title = cell.label;
@@ -368,8 +369,9 @@ export function createWorkspaceMenu(host) {
     close(same);
     if (same) return;
     const rectNow = typeof anchor === 'function' ? anchor : null;
-    const panel = show({align: 'start', ...options, opener, rectNow, rect: opener || rectNow ? null : anchor});
+    // Before the measures: the buttons of a line only take their place while the pointer is there or their menu is open.
     opener?.setAttribute('aria-expanded', 'true');
+    const panel = show({align: 'start', ...options, opener, rectNow, rect: opener || rectNow ? null : anchor});
     const {input, inline, content} = panel;
     if (content) (content.querySelector('[autofocus]') || content.querySelector('button, input, select') || content).focus({preventScroll: true});
     else if (!input && !inline) panel.acts[0]?.node.focus({preventScroll: true});
@@ -381,8 +383,10 @@ export function createWorkspaceMenu(host) {
     win.addEventListener('resize', follow);
   }
 
-  return {
+  const menus = {
     open, close, refresh,
+    /** The inventory of icons, also for who writes the text (src/workspace-blocks.js). */
+    icons: (anchor, options) => openIconPicker(menus, anchor, {doc, ...options}),
     key: event => panels[0]?.inline ? press(top(), event) : false,
     filter: query => panels[0] && filter(panels[0], query),
     /** A panel that changed its size goes back to its place. */
@@ -391,4 +395,5 @@ export function createWorkspaceMenu(host) {
     get opener() {return panels[0]?.opener || null;},
     get count() {return panels[0]?.acts.length || 0;},
   };
+  return menus;
 }

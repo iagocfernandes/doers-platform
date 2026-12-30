@@ -21,7 +21,9 @@ COVERS = {'mar', 'areia', 'noite', 'mata', 'ceu', 'uva', 'cinza', 'sol'}
 PAGE_LINK = re.compile('"pageId": ?"([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"')
 
 
-ICONS, PICTURES = ('emoji', 'icon_file', 'notion_icon'), ('cover', 'cover_file', 'notion_cover')
+# An icon of our inventory and its colour: "rocket_blue" (dist/workspace-icons.js).
+ICON = re.compile('[a-z0-9-]{1,48}_(?:gray|brown|orange|yellow|green|blue|purple|pink|red)')
+ICONS, PICTURES = ('emoji', 'icon', 'icon_file', 'notion_icon'), ('cover', 'cover_file', 'notion_cover')
 
 
 def appearance(value, require_images):
@@ -30,6 +32,8 @@ def appearance(value, require_images):
             or any(sum(key in value for key in keys) > 1 for keys in (ICONS, PICTURES))):
         raise BrokerError('invalid_change', 400)
     if 'emoji' in value and not valid_emoji(value['emoji']):
+        raise BrokerError('invalid_change', 400)
+    if 'icon' in value and (not isinstance(value['icon'], str) or not ICON.fullmatch(value['icon'])):
         raise BrokerError('invalid_change', 400)
     if 'cover' in value and (not isinstance(value['cover'], str) or value['cover'] not in COVERS):
         raise BrokerError('invalid_change', 400)

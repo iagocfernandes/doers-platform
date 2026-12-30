@@ -21,11 +21,13 @@ function png(width, height, color) {
 
 const app = await openWork({args: ['--records', '498']});
 const {page, workspace, sidebar, button, title, titled, saved, shot, errors, elsewhere, failed} = app;
-const option = name => workspace.getByRole('option', {name, exact: true}).or(workspace.getByRole('menuitem', {name, exact: true}));
+const option = name => workspace.getByRole('option', {name, exact: true}).or(workspace.getByRole('menuitem', {name, exact: true})).or(workspace.locator('.ws-icons__head').getByRole('button', {name, exact: true}));
 const send = async (name, color, width = 1200, height = 600) => {
   const [chooser] = await Promise.all([page.waitForEvent('filechooser'), option('Enviar imagem').click()]);
   await chooser.setFiles({name, mimeType: 'image/png', buffer: png(width, height, color)});
 };
+// One of the inventory; what was used last comes twice.
+const emoji = face => workspace.locator('.ws-icons__grid button').filter({hasText: face}).first();
 const loaded = selector => page.waitForFunction(selector => {
   const image = document.querySelector(selector);
   return image?.complete && image.naturalWidth > 0;
@@ -83,9 +85,9 @@ const lineIcon = name => sidebar.locator('.workspace-pages__tree-row').filter({h
 await more('Projetos');
 await shot('menu-da-barra');
 await option('Adicionar ícone').click();
-await workspace.getByRole('combobox', {name: 'Buscar ou colar um emoji…'}).or(workspace.getByPlaceholder('Buscar ou colar um emoji…')).first().waitFor();
+await workspace.getByPlaceholder('Buscar ou colar um emoji…').waitFor();
 await shot('icone-pela-barra');
-await option('Alvo, meta').click();
+await emoji('🎯').click();
 await lineIcon('Projetos').filter({hasText: '🎯'}).waitFor();
 assert.equal(await title.inputValue(), 'Início da equipe');
 await more('Áreas');
@@ -94,7 +96,7 @@ await send('area.png', [60, 140, 90], 200, 200);
 await page.waitForFunction(() => [...document.querySelectorAll('.workspace-pages__tree-row')].find(row => row.innerText.trim() === 'Áreas')?.querySelector('img')?.naturalWidth > 0);
 await more('Início da equipe');
 await option('Trocar ícone').click();
-await option('Casa, início').click();
+await emoji('🏠').click();
 await workspace.locator('.workspace-pages__title-icon').filter({hasText: '🏠'}).first().waitFor();
 await saved();
 await page.reload();
@@ -111,14 +113,14 @@ await gallery.getByText('Conferir fechamento operacional', {exact: true}).click(
 await button('Adicionar aos favoritos', beside).click();
 const kept = () => sidebar.locator('.workspace-pages__tree-row', {has: page.locator('[data-workspace-favorite]')});
 await kept().first().waitFor();
-for (const [name, emoji] of [['Foguete, lançamento', '🚀'], ['Estrela', '⭐️']]) {
+for (const face of ['🚀', '⭐']) {
   await kept().first().hover();
   await kept().first().locator('[data-workspace-actions]').click();
-  await option(emoji === '🚀' ? 'Adicionar ícone' : 'Trocar ícone').click();
-  await option(name).click();
-  await kept().first().locator('.workspace-page-icon').filter({hasText: emoji}).waitFor();
-  if (emoji === '🚀') {
-    await beside.locator('.workspace-pages__title-icon').filter({hasText: emoji}).first().waitFor();
+  await option(face === '🚀' ? 'Adicionar ícone' : 'Trocar ícone').click();
+  await emoji(face).click();
+  await kept().first().locator('.workspace-page-icon').filter({hasText: face}).waitFor();
+  if (face === '🚀') {
+    await beside.locator('.workspace-pages__title-icon').filter({hasText: face}).first().waitFor();
     await button('Fechar', beside).click();
   }
 }
@@ -130,7 +132,7 @@ const keptMenu = async () => {
 };
 await gallery.getByText('Conferir fechamento operacional', {exact: true}).click();
 await beside.locator('.workspace-pages__title-icon').first().click();
-await option('Foguete, lançamento').click();
+await emoji('🚀').click();
 await beside.getByRole('textbox', {name: 'Título da página'}).fill('Fechamento conferido');
 await kept().filter({hasText: 'Fechamento conferido'}).locator('.workspace-page-icon').filter({hasText: '🚀'}).waitFor();
 // While the icon goes, the record beside is already being written: neither is lost.
@@ -141,15 +143,15 @@ const slowly = async route => {
 await page.route('**/work/**', slowly);
 await keptMenu();
 await option('Trocar ícone').click();
-await option('Estrela').click();
+await emoji('⭐').click();
 await beside.getByRole('textbox', {name: 'Título da página'}).fill('Conferir fechamento operacional');
-await kept().filter({hasText: 'Conferir fechamento operacional'}).locator('.workspace-page-icon').filter({hasText: '⭐️'}).waitFor();
+await kept().filter({hasText: 'Conferir fechamento operacional'}).locator('.workspace-page-icon').filter({hasText: '⭐'}).waitFor();
 await beside.locator('.workspace-pages__save-status').filter({hasText: /^Editado agora$/}).waitFor();
 await button('Fechar', beside).click();
 // A page opened while its icon is being saved opens with it, and goes on without a conflict.
 await more('Projetos');
 await option('Adicionar ícone').click();
-await option('Alvo, meta').click();
+await emoji('🎯').click();
 await sidebar.locator('.workspace-pages__tree-row').filter({hasText: 'Projetos'}).first().locator('.workspace-pages__tree-link').click();
 await titled('Projetos');
 await workspace.locator('.workspace-pages__title-icon').filter({hasText: '🎯'}).first().waitFor();

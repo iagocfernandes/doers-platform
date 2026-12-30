@@ -40,7 +40,9 @@ def safe_link(value):
 
 
 def valid_emoji(value):
-    return isinstance(value, str) and 1 <= len(value) <= 16 and all(char.isprintable() or char == '\u200d' for char in value)
+    # The flags of England, Scotland and Wales are written with letters that do not print.
+    return isinstance(value, str) and 1 <= len(value) <= 16 and all(
+        char.isprintable() or char == '\u200d' or '\U000e0020' <= char <= '\U000e007f' for char in value) and not '\U000e0020' <= value[0] <= '\U000e007f'
 
 
 def valid_mark(mark):

@@ -1,4 +1,5 @@
-import {anyOf, coverNames, coverOf, emojiIn, iconOf, pageEmojis} from './workspace-appearance.js';
+import {anyOf, coverNames, coverOf, firstEmojis, iconOf} from './workspace-appearance.js';
+import {openIconPicker} from './workspace-icon-picker.js';
 import {fitImage, pickImage} from './workspace-images.js';
 
 /** The top of a page: its cover, its icon and the controls that change them.
@@ -34,22 +35,8 @@ export function createPageHead({host, el, button, menus, images, mark, dress, up
 
   /** The choice of an icon, from the top of the page or from the menu of any page. `change` saves it and `sendImage` asks for a file. */
   function chooseIcon(opener, {appearance, change, sendImage, align, returnTo}) {
-    const pick = emoji => change({emoji});
-    const cells = found => ({columns: 9, grid: found.map(([emoji, words]) => ({label: words, text: emoji, run: () => pick(emoji)}))});
-    const plain = text => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-    const items = query => {
-      const typed = emojiIn(query), found = pageEmojis.filter(([, words]) => plain(words).includes(plain(query.trim())));
-      if (typed) return [{label: 'Usar ' + typed, glyph: 'smile', run: () => pick(typed)}];
-      return [...(found.length ? [cells(found)] : []), ...(query ? [] : [
-        {line: true},
-        {label: 'Enviar imagem', glyph: 'image', run: sendImage},
-        {label: 'Sortear um ícone', glyph: 'smile', run: () => pick(anyOf(pageEmojis)[0])},
-        ...(iconOf(appearance) ? [{label: 'Remover ícone', glyph: 'trash', danger: true, run: () => pick(null)}] : []),
-      ])];
-    };
-    menus.open(opener, {
-      label: 'Ícone da página', find: 'Buscar ou colar um emoji…', width: 350, items: items(''), onQuery: items, chosen: true, align, returnTo,
-    });
+    openIconPicker(menus, opener, {doc, label: 'Ícone da página', now: appearance, pick: change, sendImage, align, returnTo,
+      remove: iconOf(appearance) && (() => change({emoji: null}))});
   }
 
   function openIcons(opener, {align, returnTo = () => icon.querySelector('button') || controls.querySelector('button')} = {}) {
@@ -68,6 +55,26 @@ export function createPageHead({host, el, button, menus, images, mark, dress, up
       ],
     });
   }
+
+  // Without a mouse, the first tap on the cover only brings its buttons into sight, wherever it falls; a tap elsewhere puts them away.
+  // Older Safari does not say in the click what made it: the press before it does.
+  let pressed = '';
+  cover.addEventListener('pointerdown', event => {pressed = event.pointerType;}, true);
+  const wake = event => {
+    const by = event.pointerType || (event.detail ? pressed : ''), mouse = by === 'mouse' && doc.defaultView.matchMedia('(hover: hover)').matches;
+    if (mouse || !by || placing || !cover.querySelector(':scope > div')) return;
+    if (cover.classList.contains('is-awake') && event.target.closest('button')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!cover.classList.toggle('is-awake')) return;
+    const away = next => {
+      if (cover.contains(next.target) && cover.isConnected) return;
+      cover.classList.remove('is-awake');
+      doc.removeEventListener('pointerdown', away, true);
+    };
+    doc.addEventListener('pointerdown', away, true);
+  };
+  cover.addEventListener('click', wake, true);
 
   /** A tall image shows the part the person drags into sight, or finds with the arrows. */
   function place() {
@@ -169,7 +176,7 @@ export function createPageHead({host, el, button, menus, images, mark, dress, up
     controls.hidden = !edit;
     if (!edit) return;
     if (!wears) controls.append(button('Adicionar ícone', () => {
-      dress(entry, {emoji: anyOf(pageEmojis)[0]});
+      dress(entry, {emoji: anyOf(firstEmojis)});
       const first = icon.querySelector('button');
       first?.focus({preventScroll: true});
       if (first) openIcons(first);
