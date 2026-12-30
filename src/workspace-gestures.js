@@ -378,8 +378,11 @@ export function mountGestures(editor, container, ways) {
       if (now) run(now);
       view.focus();
     };
-    const extra = ownItems(row), canSend = Boolean(ways.targets?.().length);
     pick(row);
+    // The first pick may bring a line of text to the end of the page: the block is read again where it is now.
+    row = find(id);
+    if (!row) return;
+    const extra = ownItems(row), canSend = Boolean(ways.targets?.().length);
     ways.menu.open(anchor, {
       label: 'Ações do bloco', find: 'Buscar ações…', foot: ways.edited ? [ways.edited()] : [], restore: () => view.focus(),
       items: [
