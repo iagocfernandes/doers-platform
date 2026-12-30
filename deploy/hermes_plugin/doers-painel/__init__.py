@@ -93,6 +93,8 @@ APPS_SCHEMA = {
 }
 # O serviço marca assim o pedido de confirmação. Escrito pelo agente, não vale: sai da resposta.
 CODE = re.compile(r'\(\s*confirmação\s+[A-Z0-9]{6}\s*\)', re.I)
+# O painel tira as entregas de arquivo da resposta. Sem elas, o que sobra também não pode formar um código.
+MEDIA = re.compile(r'''MEDIA:\s*(?:"[^"\n]*"|'[^'\n]*'|[^\s<>]+)''')
 ASK = 'Responda **sim** para eu fazer, ou diga o que mudar.'
 MAX_FILE = 25 * 1024 * 1024
 
@@ -345,6 +347,8 @@ class Panel:
         text, previous = response_text, None
         while text != previous:  # Tirar um código de dentro de outro pode formar um terceiro.
             text, previous = CODE.sub('', text), text
+        while CODE.search(bare := MEDIA.sub('', text)):
+            text = CODE.sub('', bare)
         if entry:
             text = '\n\n'.join([text.rstrip(), *entry.values(), ASK])
         return text if text != response_text else None

@@ -6,8 +6,9 @@ opening something to people outside the company. An action the provider did not 
 import re
 import unicodedata
 
-from backend.memory_view import SECRET
+from backend.processes import clean
 
+CODES = re.compile(r'\(confirmação ([A-HJ-NP-Z2-9]{6})\)')  # The mark of a request, in the answer the person reads.
 READ, CREATE, UPDATE, DESTROY = 'readOnlyHint', 'createHint', 'updateHint', 'destructiveHint'
 DELETE, PAY, SEND, ACCESS, UNKNOWN = 'apagar', 'pagar', 'enviar', 'acesso', 'desconhecida'
 LABELS = {DELETE: 'apagar', PAY: 'movimentar dinheiro', SEND: 'enviar para outras pessoas',
@@ -146,7 +147,7 @@ def classify(tool, arguments):
 def _plain(value, limit=MAX_VALUE):
     """One line of text that cannot end the item, start a link or pass for the words of the panel."""
     text = ('sim' if value else 'não') if isinstance(value, bool) else str(value)
-    text = ''.join(' ' if ord(char) < 32 or unicodedata.category(char) in ('Cf', 'Zl', 'Zp') else char for char in text)
+    text = ''.join(' ' if ord(char) < 32 or unicodedata.category(char) in ('Cc', 'Cf', 'Zl', 'Zp') else char for char in text)
     text = ' '.join(re.sub(r'[*_`<>\[\]|#~\\]', ' ', text).split()).replace('MEDIA:', 'MEDIA ')
     # Nor for the mark of a request, which is how a later yes finds what it is about.
     text = re.sub(r'\([(\s]*(?=confirmação)', '', text, flags=re.I)
@@ -197,8 +198,10 @@ def wording(kind, app, tool, arguments, note, code):
     if note:
         lines.append(f'- O agente explica: “{_plain(note, 200)}”')
     # The panel hides a whole line with a password or key in it. The person is told so instead of approving with a piece missing.
+    # A field called MEDIA would leave as if it were a file of the answer.
+    lines = [line.replace('MEDIA:', 'MEDIA ') for line in lines]
     for index, line in enumerate(lines):
-        if index and SECRET.search(line):
+        if index and clean(line) != line:
             told = f'{line.split(":")[0]}: contém o que parece ser uma senha ou chave, que não é mostrada aqui.'
-            lines[index] = '- Um campo contém o que parece ser uma senha ou chave, que não é mostrada aqui.' if SECRET.search(told) else told
+            lines[index] = '- Um campo contém o que parece ser uma senha ou chave, que não é mostrada aqui.' if clean(told) != told else told
     return '\n'.join(lines)

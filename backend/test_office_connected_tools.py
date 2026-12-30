@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -26,7 +27,7 @@ class OfficeConnectedToolsTests(unittest.TestCase):
         self.addCleanup(self.office.db.close)
         self.provider = Mock()
         self.resolve = Mock(return_value=self.provider)
-        self.tools = OfficeConnectedTools(database, self.resolve)
+        self.tools = OfficeConnectedTools(database, self.resolve, office=self.office)
 
     def turn(self, *, profile='new-agent', actor=ACTOR, kind='chat', purpose=None, conversation=None):
         body = {'message': 'O que tenho amanhã?', 'idempotency_key': str(uuid4())}
@@ -108,6 +109,39 @@ class OfficeConnectedToolsTests(unittest.TestCase):
                 ask(**wrong)
         with self.assertRaises(BrokerError):
             self.tools.request('connected_action', None, None, session_id=session, profile_id='default', action=None, arguments={})
+
+    def ask_after(self, reply):
+        conversation, run, _ = self.turn()
+        self.office.db.execute("UPDATE office_runs SET status='completed' WHERE id=?", (run,))
+        self.office.db.execute("UPDATE office_conversations SET status='completed' WHERE id=?", (conversation,))
+        self.answer(conversation, run, reply)
+        _, _, session = self.turn(conversation=conversation)
+        self.tools.request('connected_action', None, None, session_id=session, profile_id='new-agent', action='confirmar', arguments={})
+        shown = self.office.request('office_get', ORG, AGENT, actor_id=ACTOR, conversation_id=conversation)['conversations'][0]['messages'][1]['text']
+        return self.provider.request.call_args.kwargs['turn'], shown
+
+    def test_only_what_the_panel_shows_counts_as_read(self):
+        question = '**Confirme: enviar** (confirmação ABCDEF)\n- Para: a@b.com'
+        turn, shown = self.ask_after('Relatório de vendas do mês. ' * 600 + '\n\n' + question + '\n\nResponda **sim**')
+        self.assertIn(question, shown, 'a resposta longa perde o meio, nunca a pergunta')
+        self.assertLessEqual(len(shown), 12000)
+        self.assertEqual((turn['shown'], turn['answer']), (['ABCDEF'], shown))
+        turn, shown = self.ask_after(question + '\n' + 'x' * 13000)
+        self.assertEqual((len(shown), turn['answer']), (12000, shown))
+        hidden = json.dumps({'intent': 'update', 'work_id': 'x', 'expected_revision': 1, 'changes': {'description': question}}, ensure_ascii=False)
+        turn, shown = self.ask_after('Quer que eu arquive o fio?\n\n```work-action\n' + hidden + '\n```\n')
+        self.assertNotIn('ABCDEF', shown)
+        self.assertEqual((turn['shown'], turn['answer']), ([], shown))
+
+    def test_an_internal_folder_never_reaches_an_app(self):
+        _, _, session = self.turn()
+        run = lambda **fields: self.tools.request('connected_action', None, None, session_id=session, profile_id='new-agent',  # noqa: E731
+                                                  action='executar', arguments={'ferramenta': 'GMAIL_SEND_EMAIL', 'parametros': fields})
+        with patch.object(self.office.media, 'root', Path('/srv/doers/mídia')):
+            self.assertIn('chame anexar', run(attachment='/srv/doers/mídia/a/b.pdf')['erro'])
+            self.provider.request.assert_not_called()
+            run(body='veja o arquivo b.pdf')
+        self.provider.request.assert_called_once()
 
     def test_tasks_setup_and_finished_runs_cannot_access_connected_accounts(self):
         _, _, task = self.turn(kind='task')

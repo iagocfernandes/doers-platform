@@ -272,7 +272,7 @@ def main():
         office.member_access = members
         panel.apps = Provider(root / 'apps-painel', org, agent, ('default', created), person)
         threading.Thread(target=serve, daemon=True, args=(
-            OfficeConnectedTools(root / 'office.sqlite', lambda *_: panel, members, OfficeWorkTools(office)), clean['DOERS_OFFICE_TOOLS_SOCKET'], os.getuid())).start()
+            OfficeConnectedTools(root / 'office.sqlite', lambda *_: panel, members, OfficeWorkTools(office), office), clean['DOERS_OFFICE_TOOLS_SOCKET'], os.getuid())).start()
 
         # WhatsApp: relay real, com o vínculo do titular; só a conferência do systemd é trocada pela do usuário.
         titular = str(uuid4())

@@ -18,6 +18,7 @@ from backend.connected_actions import CODES, OPERATION, UNSURE, fit
 from backend.guided_integration_service import GuidedIntegrationService
 from backend.office_media import OfficeMedia
 from backend.operations import BrokerError, OperationClient
+from backend.office_media import MEDIA
 from backend.processes import clean
 from backend.tenant_runtime_service import serve as tenant_serve
 from backend.whatsapp_integration_ingress import WHATSAPP_PRIVATE, WhatsAppReadIngress
@@ -311,6 +312,12 @@ class ConnectedActionsTests(unittest.TestCase):
             self.assertEqual(clean(asked['texto']), asked['texto'], 'o painel não esconde mais nada')
             self.assertIn('resultado', self.confirm_in_panel(asked['texto'], f'b{number}')['resultados'][0])
 
+    def test_every_question_survives_the_cleaning_of_the_panel(self):
+        for number, fields in enumerate(({'MEDIA': 'arquivo.png'}, {'body': 'eyJ' + 'a' * 24 + '. fim'}, {'body': 'um\x85dois MEDIA: x'})):
+            asked = self.run_tool('GMAIL_SEND_EMAIL', f'a{number}', recipient_email='a@b.com', **fields)['confirmar'][0]
+            shown = MEDIA.sub('', clean(asked['texto']))
+            self.assertIn('resultado', self.confirm_in_panel(shown, f'b{number}')['resultados'][0], fields)
+
     def test_the_same_request_repeated_after_the_yes_is_not_a_new_one(self):
         code = self.ask()
         again = dict(recipient_email='a@b.com', subject='Oi')
@@ -318,6 +325,15 @@ class ConnectedActionsTests(unittest.TestCase):
         self.call('confirmar', 'm2', 'sim', [code])
         self.assertIn('já foi feita', self.run_tool_as_yes('GMAIL_SEND_EMAIL', [code], **again)['aviso'])
         self.assertEqual((len(self.executed), len(self.log())), (1, 1))
+
+    def test_a_yes_that_did_not_arrive_may_be_asked_again(self):
+        code, again = self.ask(), dict(recipient_email='a@b.com', subject='Oi')
+
+        def offline(*_):
+            raise httpx.ConnectError('x')
+        self.answer = offline
+        self.assertIn('nada foi feito', self.call('confirmar', 'm2', 'sim', [code])['resultados'][0]['erro'])
+        self.assertEqual(self.run_tool_as_yes('GMAIL_SEND_EMAIL', [code], **again)['situacao'], 'esperando_confirmacao')
 
     def test_two_questions_of_the_same_message_wait_together(self):
         codes = [self.ask(subject='a'), self.ask(subject='b')]

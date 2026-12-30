@@ -17,14 +17,13 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from backend.connected_action_risk import CREATE, DELETE, DESTROY, READ, UPDATE, agreed, classify, wording
+from backend.connected_action_risk import CODES, CREATE, DELETE, DESTROY, READ, UPDATE, agreed, classify, wording
 from backend.operations import BrokerError
 
 OPERATION = 'connected_action'
 SLUG = re.compile(r'[A-Z0-9][A-Z0-9_]{2,159}\Z')
 VERSION = re.compile(r'[0-9]{8}_[0-9]{2}\Z')
 CODE = re.compile(r'[A-HJ-NP-Z2-9]{6}\Z')
-CODES = re.compile(r'\(confirmação ([A-HJ-NP-Z2-9]{6})\)')
 # WhatsApp is only the native channel of the agent, as in the catalog.
 CLOSED = frozenset(('whatsapp',))
 # The next service waits 50 s. After the budget there may still be the end of a body and the note of what happened.
@@ -419,7 +418,7 @@ class ConnectedActions:
         if kind and agreed(turn['text'], {DELETE}):
             for asked in self._sql('SELECT * FROM connected_action_log WHERE scope=? AND actor=? AND conversation=? AND digest=? AND message<>? ORDER BY created DESC',
                                    self.store.scope_key, actor, turn['conversation'], digest, turn['message']):
-                if asked['code'] in turn['shown'] and asked['state'] != 'expired':  # The yes was to this same action.
+                if asked['code'] in turn['shown'] and asked['state'] not in ('failed', 'expired'):  # The yes was to this same action.
                     if asked['state'] == 'waiting':
                         raise Refused('A pessoa acabou de responder a este mesmo pedido. Chame confirmar.')
                     return self._known(asked)
@@ -515,7 +514,7 @@ class ConnectedActions:
         if row['state'] == 'done':
             return {'resultado': json.loads(row['result']) if row['result'] else None, 'aviso': 'Esta ação já foi feita para este mesmo pedido. Nada foi repetido.'}
         if row['state'] == 'failed':
-            return {'erro': 'Esta ação foi recusada pelo aplicativo e não foi feita. Corrija os parâmetros e chame executar.'}
+            return {'erro': 'Esta ação não foi feita. Se ainda fizer sentido, chame executar; se o aplicativo recusou, corrija antes o que ele apontou.'}
         if row['state'] == 'expired':
             return {'erro': 'Este pedido foi trocado por outro ou venceu, e não foi feito. Se a pessoa ainda quiser, chame executar de novo.'}
         return {'erro': UNSURE}

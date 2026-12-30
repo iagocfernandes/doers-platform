@@ -22,6 +22,7 @@ from uuid import UUID, uuid4
 
 from backend.broker import serve
 from backend.agent_profiles import appearance as profile_appearance, references as profile_references, text as profile_text
+from backend.connected_action_risk import CODES
 from backend.integration_configurations import public_url as integration_public_url, text as integration_text
 from backend.office_view import PROFILE_ID, iso
 from backend.member_access import MemberAccessClient, OfficeMemberAccess, OPERATORS, REVOKED, UNAVAILABLE as ACCESS_UNAVAILABLE
@@ -59,6 +60,7 @@ MAX_ACTIVITY_RESPONSE = 512 * 1024
 # Hermes keeps the last 1000 events, and each piece of text is one of them.
 MAX_ACTIVITY_EVENTS = 1000
 SHOWN_ACTIVITY = 40
+MAX_VISIBLE, CUT = 12000, '\n\n(…)\n\n'
 ACTIVITY_TOTAL_SECONDS = .3
 ACTIVITY_READ_SLICE_SECONDS = .05
 MAX_ACTIVITY_SEQ = 2 ** 63 - 1
@@ -1087,7 +1089,13 @@ class OfficeActions:
             value = (agent_proposal if row['purpose'] == 'agent_setup' else panel_proposal)(value)[0]
         if completed and ordinary_chat(row):
             value = work_action(work_proposal(value, self.bindings.get((row['organization'], row['agent']), ()))[0])[0]
-        return clean(value)[:12000]
+        value = clean(value)
+        if len(value) > MAX_VISIBLE and (question := CODES.search(value)):
+            # The question at the end is what the person answers, so the cut falls on the text before it.
+            start = value.rfind('\n', 0, question.start()) + 1
+            if (room := MAX_VISIBLE - len(value) + start - len(CUT)) > 0:
+                return value[:room] + CUT + value[start:]
+        return value[:MAX_VISIBLE]
 
     def _entry(self, row, before=None):
         scope = 'messages:' + row['id']
@@ -1824,7 +1832,7 @@ def main():
             def resolve_client(organization, agent):
                 return direct if (organization, agent) in office.bindings else None
 
-        tools = OfficeConnectedTools(args.database, resolve_client, office.member_access, OfficeWorkTools(office))
+        tools = OfficeConnectedTools(args.database, resolve_client, office.member_access, OfficeWorkTools(office), office)
         threading.Thread(target=serve, args=(tools, args.connected_tools_socket, args.connected_tools_peer_uid),
                          daemon=True, name='office-connected-tools').start()
     threading.Thread(target=office.work, daemon=True, name='office-runs').start()

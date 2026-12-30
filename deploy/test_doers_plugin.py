@@ -236,6 +236,8 @@ class DoersPluginTests(unittest.TestCase):
         self.assertEqual(text, 'Preparei.\n\n**Confirme: enviar** (confirmação ABCDEF)\n- Para: a@b.com\n\n' + plugin.ASK)
         self.assertIsNone(self.panel.finish('Pronto.', session_id=OFFICE))
         self.assertEqual(self.panel.finish('Ok (confirmação(confirmação AAAAAA) ABCDEF)', session_id=OFFICE), 'Ok ', 'um código dentro do outro')
+        self.assertEqual(self.panel.finish('Ok (MEDIA:"x"confirmação ABCDEF)', session_id=OFFICE), 'Ok ', 'um código escondido numa entrega')
+        self.assertIsNone(self.panel.finish('Pronto. MEDIA:/a/b.pdf', session_id=OFFICE), 'a entrega comum continua')
         self.assertEqual(self.panel.shown, {})
 
     def test_whatsapp_carries_the_words_and_what_was_shown_only_to_the_next_message(self):

@@ -43,7 +43,7 @@ O "sim" vale para o que apareceu na resposta logo antes dele, na mesma conversa,
 tiver aparecido, não apenas o código. Um pedido
 novo toma o lugar do anterior que ficou sem resposta. Rascunho não é enviado direto: o agente usa a ação de envio completa, para a pessoa ver o
 que sai. A aprovação nativa do Hermes não serve
-aqui: ela some com `approvals.mode: off` e, no modo inteligente, quem responde pode ser outro modelo.
+aqui: ela some com `approvals.mode: off` e, no modo inteligente, quem responde pode ser outro modelo. O que conta é o texto que o painel mostra, não o que está guardado. Uma resposta longa demais perde o meio, nunca a pergunta.
 
 ## Registro
 
