@@ -61,16 +61,19 @@ try {
     assert.equal(await group.count(), 1);
     // Where nothing takes the focus the editor still holds the base: what would erase it only shows the mark again.
     const below = await group.boundingBox(), names = await tabs.boundingBox();
+    const document = () => workspace.locator('.tiptap').evaluate(node => JSON.stringify(node.editor.getJSON()));
     const spots = {fundo: [below.x + below.width / 2, below.y + below.height - 3], faixa: [names.x + names.width / 2 + 60, names.y + names.height / 2]};
-    for (const [where, spot] of Object.entries(spots)) for (const key of ['Backspace', 'Delete', 'ControlOrMeta+x', 'a']) {
+    for (const [where, spot] of Object.entries(spots)) for (const key of ['Backspace', 'Delete', 'Enter', 'ControlOrMeta+x', 'ControlOrMeta+v', 'ControlOrMeta+Backspace', 'ControlOrMeta+Delete', 'ControlOrMeta+Enter', 'Control+h', 'Control+d', 'ControlOrMeta+Shift+b', 'a']) {
       await tabs.hover();
       await handle.click();
       await page.keyboard.press('Escape');
       assert.equal(await marked(), true);
       await page.mouse.click(...spot);
       const seen = await marked();
+      const before = await document();
       await page.keyboard.press(key);
       await page.waitForTimeout(60);
+      assert.equal(await document(), before, `${width}: ${key} no ${where} não muda a página`);
       assert.equal(await group.count(), 1, `${width}: ${key} no ${where} não apaga a base (marca à vista: ${seen})`);
     }
     // With the mark in sight it is a choice, as before.
