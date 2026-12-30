@@ -842,7 +842,7 @@ class ControlBroker:
         return result | {'command': {'id': change['idempotency_key'], 'status': 'applied', 'replayed': False}}
 
 
-LAST_ANSWERS = 6  # Seconds for each address. A service has at most two, and `docker stop` waits 15 s.
+LAST_ANSWERS = 11  # Seconds, for all the addresses of a service together. `docker stop` waits 15 s.
 
 
 class SideServer(socketserver.ThreadingUnixStreamServer):
@@ -918,17 +918,23 @@ def broker_listener(broker, socket_path, peer_uid, *, whatsapp_relay=False):
         path.unlink()
     with server_class(str(path), Handler) as server:
         path.chmod(0o660)
-        mine = path.stat().st_ino
+        mine, end = path.stat().st_ino, []
+
+        def leave():
+            """Nobody else gets in. An address that stays behind looks like a service that is ready."""
+            if not end:
+                end.append(time.monotonic() + LAST_ANSWERS)
+                with contextlib.suppress(OSError):
+                    if path.stat().st_ino == mine:
+                        path.unlink()
+                server.server_close()
+        server.leave = leave
         try:
             yield server
         finally:
-            # An address that stays behind looks like a service that is ready. And what was being done gets to answer.
-            with contextlib.suppress(OSError):
-                if path.stat().st_ino == mine:
-                    path.unlink()
-            end = time.monotonic() + LAST_ANSWERS
-            for thread in working - {threading.current_thread()}:
-                thread.join(max(0, end - time.monotonic()))
+            leave()
+            for thread in working - {threading.current_thread()}:  # What was being done gets to answer.
+                thread.join(max(0, end[0] - time.monotonic()))
 
 
 def stop_when_asked(server):

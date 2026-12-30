@@ -63,8 +63,9 @@ Use só `deploy/ops/trocar-integracoes.py`, como root, a partir da árvore da re
 Em 30/12/2026 a primeira troca voltou sozinha. Os dois serviços ignoravam o pedido de parada: eram derrubados depois de 15 s e deixavam
 o arquivo do soquete na pasta. O roteiro viu esse arquivo e conferiu antes de o serviço novo abrir. Desde então:
 
-- o serviço para quando recebe o pedido, responde ao que estava fazendo (até 6 s por porta) e apaga o próprio soquete;
-- o roteiro espera uma conexão aceita, nunca a presença do arquivo.
+- o serviço para quando recebe o pedido, responde ao que estava fazendo (até 11 s) e apaga o próprio soquete;
+- o roteiro espera uma conexão aceita, nunca a presença do arquivo, e confere qual imagem ficou no ar;
+- a volta tenta todos os serviços, mesmo que um falhe, e pode ser repetida com `voltar`.
 
 Não há serviço antigo para excluir: o contêiner anterior é removido ao parar. Ficam a imagem e a cópia do estado, para a volta.
 

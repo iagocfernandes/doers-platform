@@ -60,6 +60,20 @@ class ServiceStopTests(unittest.TestCase):
                 self.assertFalse(path.exists())
                 self.assertEqual(process.stdout.read(), 'closed\n')
 
+    def test_nobody_gets_in_while_the_last_answer_is_on_its_way(self):
+        process, path = self.start('free')
+        answers = []
+        asking = threading.Thread(target=lambda: answers.append(OperationClient(path).request('connected_action', '2.5', 'x')))
+        asking.start()
+        time.sleep(.3)
+        process.send_signal(signal.SIGTERM)
+        time.sleep(1.2)
+        self.assertIsNone(process.poll())
+        self.assertFalse(path.exists())
+        self.assertEqual(process.wait(8), 0)
+        asking.join(5)
+        self.assertEqual(answers, [{'done': 'connected_action'}])
+
     @unittest.skipUnless(hasattr(socket, 'SO_PEERCRED'), 'Linux kernel peer credentials required')
     def test_the_service_with_two_addresses_closes_both(self):
         with TemporaryDirectory(prefix='stop-', dir='/tmp') as directory:

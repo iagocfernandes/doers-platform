@@ -81,5 +81,7 @@ def serve_guided(guided, general_path, general_uid, relay, owner_membership=None
         try:
             general.serve_forever()
         finally:
+            general.leave()
             private.shutdown()
             worker.join()
+            private.leave()

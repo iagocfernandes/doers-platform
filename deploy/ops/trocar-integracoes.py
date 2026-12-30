@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import socket
 import sqlite3
 import subprocess
@@ -45,6 +46,14 @@ def need(value, reason):
     return value
 
 
+def tell(*words, stream='stdout'):
+    """Fala com quem opera. Se a conexão dessa pessoa caiu, o trabalho continua."""
+    try:
+        print(*words, file=getattr(sys, stream), flush=True)
+    except OSError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), getattr(sys, stream).fileno())
+
+
 def run(*command, check=True):
     done = subprocess.run([str(part) for part in command], capture_output=True, text=True)
     need(done.returncode == 0 or not check, f'{" ".join(map(str, command[:3]))}: {done.stderr[-400:]}')
@@ -67,10 +76,11 @@ def with_image(line, image):
 
 def drop_in(names, commit):
     """Nome que vence os arquivos que já existem."""
+    names = [name for name in names if name.endswith('.conf')]
     numbers = [int(match[1]) for name in names if (match := re.match(r'([0-9]{2})-', name))]
-    number = max(numbers, default=0) + 1
-    need(number < 100, 'não há número livre para o arquivo da troca')
-    return f'{number:02d}-main-{commit[:7]}.conf'
+    chosen = f'{max(numbers, default=0) + 1:02d}-main-{commit[:7]}.conf'
+    need(all(name < chosen for name in names) and len(chosen) == 20, 'outro arquivo venceria o da troca')
+    return chosen
 
 
 def rehearsal(line, unit, state, sockets):
@@ -79,7 +89,15 @@ def rehearsal(line, unit, state, sockets):
     for real, copy in ((STATE, state), (RUN, sockets)):
         for name, path in real.items():
             command = command.replace(f'src={path},', f'src={copy[name]},')
-    need(not any(f'src={path},' in command for path in (*STATE.values(), *RUN.values())) and f'--name ensaio-{unit} ' in command, 'o ensaio usaria o serviço real')
+    copies = {str(path) for path in (*state.values(), *sockets.values())}
+    good = f'--name ensaio-{unit} ' in command and not re.search(r'\s(-v|--volume)', command)
+    for mount in re.findall(r'--mount[ =](\S+)', command):
+        source = re.findall(r'(?:^|,)(?:src|source)=([^,]+)', mount)
+        good = good and (len(source) == 1 or 'type=tmpfs' in mount)
+        for path in source:
+            good = good and (path in copies or 'readonly' in mount.split(','))
+            good = good and not any(real == Path(path) or real in Path(path).parents or Path(path) in real.parents for real in (*STATE.values(), *RUN.values()))
+    need(good, 'o ensaio usaria o serviço real')
     return command.split()
 
 
@@ -99,7 +117,7 @@ def wait(path, limit=60):
 
 def copy_state(source, target):
     """Cópia consistente dos bancos, com o mesmo dono e a mesma permissão."""
-    shutil.copytree(source, target, ignore=shutil.ignore_patterns('*-wal', '*-shm'))
+    shutil.copytree(source, target, ignore=shutil.ignore_patterns('*-wal', '*-shm', '*-journal'))
     for path in [source, *source.rglob('*')]:
         copy = target / path.relative_to(source)
         if not copy.exists():
@@ -137,7 +155,7 @@ def check(kind, path, actor, waiting):
                    turn={'conversation': 'conferencia-' + kind, 'message': uuid.uuid4().hex, 'text': text, 'shown': []})
 
     def say(name, good, *more):
-        print('ok  ' if good else 'ERRO', kind, name, *more, flush=True)
+        tell('ok  ' if good else 'ERRO', kind, name, *more)
         if not good:
             failed.append(name)
 
@@ -183,15 +201,16 @@ class Switch:
         self.relay = RELAYS / hashlib.sha256(b''.join(path.read_bytes() for path in self.files.values())).hexdigest()[:16]
 
     def mine(self):
-        return [path for unit in (GUIDED, SETTINGS, RELAY) for path in (UNITS / f'{unit}.service.d').glob(f'[0-9][0-9]-main-{self.commit[:7]}.conf')]
+        """Os arquivos desta troca. Um que termina em `.voltando` não vale mais, mas a volta ainda não foi confirmada."""
+        return [path for unit in (GUIDED, SETTINGS, RELAY) for end in ('', '.voltando')
+                for path in (UNITS / f'{unit}.service.d').glob(f'[0-9][0-9]-main-{self.commit[:7]}.conf{end}')]
 
     def rehearse(self):
         lines = {unit: with_image(current(run('systemctl', 'cat', unit)), self.image) for unit in (GUIDED, SETTINGS)}
         base, sockets = BACKUPS / f'ensaio-integracoes-{self.commit[:7]}', Path(f'/run/doers-ensaio-{self.commit[:7]}')
         need(not base.exists() and not sockets.exists(), 'há sobra de um ensaio anterior')
         try:
-            base.mkdir(mode=0o711)
-            os.chmod(base, 0o711)
+            base.mkdir(mode=0o700)
             sockets.mkdir()
             os.chmod(sockets, 0o755)
             states, places = {unit: base / unit for unit in STATE}, {unit: sockets / unit for unit in RUN}
@@ -210,23 +229,33 @@ class Switch:
                 run('docker', 'rm', '-f', f'ensaio-{unit}', check=False)
             shutil.rmtree(sockets, ignore_errors=True)
             shutil.rmtree(base, ignore_errors=True)
-        print('ENSAIO ok; cópias apagadas')
+            need(not base.exists() and not sockets.exists() and not run('docker', 'ps', '-aq', '--filter', 'name=^ensaio-doers-', check=False).strip(),
+                 f'sobrou algo do ensaio: apague {base}, {sockets} e os contêineres ensaio-doers-*')
+        tell('ENSAIO ok; cópias apagadas')
 
     def restart(self, relay):
+        """Reinicia cada serviço, mesmo que outro falhe, e devolve o que falhou."""
+        failed = []
         run('systemctl', 'daemon-reload')
-        run('systemctl', 'restart', GUIDED)
-        wait(RUN[GUIDED] / PANEL)
-        wait(RUN[GUIDED] / WHATSAPP)
-        run('systemctl', 'restart', SETTINGS)
-        wait(RUN[SETTINGS] / PANEL)
-        if relay:
-            run('systemctl', 'restart', RELAY)
-        wait(GATEWAY)
+        for unit, doors in ((GUIDED, (RUN[GUIDED] / PANEL, RUN[GUIDED] / WHATSAPP)), (SETTINGS, (RUN[SETTINGS] / PANEL,)), (RELAY, (GATEWAY,))):
+            try:
+                if unit != RELAY or relay:
+                    run('systemctl', 'restart', unit)
+                for door in doors:
+                    wait(door)
+            except Exception as error:  # noqa: BLE001 - the next service still has to restart
+                failed.append(f'{unit}: {error}')
+        return failed
+
+    def running(self):
+        return [run('docker', 'inspect', '-f', '{{.Config.Image}}', unit).strip() for unit in (GUIDED, SETTINGS)]
 
     def switch(self):
-        need(not self.mine(), 'esta release já foi trocada')
+        need(not self.mine(), 'esta release já foi trocada, ou a volta dela não terminou: use voltar')
+        need(run('docker', 'image', 'ls', '-q', '--no-trunc', self.image, check=False).strip(), 'a imagem nova não está no servidor: rode ensaiar antes')
         lines = {unit: with_image(current(run('systemctl', 'cat', unit)), self.image) for unit in (GUIDED, SETTINGS)}
-        texts = {unit: f'[Service]\nExecStart=\n{line}\n' for unit, line in lines.items()}
+        # O serviço agora termina sem erro quando alguém o para; `always` faz o sistema religar nesse caso também.
+        texts = {unit: f'[Service]\nRestart=always\nExecStart=\n{line}\n' for unit, line in lines.items()}
         relay = str(self.relay) not in run('systemctl', 'show', RELAY, '-p', 'ExecStart')
         backup = BACKUPS / time.strftime(f'integracoes-antes-de-{self.commit[:7]}-%Y%m%dT%H%M%S')
         backup.mkdir(mode=0o700)
@@ -235,6 +264,8 @@ class Switch:
         if relay:
             for name, source in self.files.items():
                 (self.relay / name).parent.mkdir(parents=True, exist_ok=True)
+                for folder in (self.relay, (self.relay / name).parent):
+                    os.chmod(folder, 0o755)
                 shutil.copyfile(source, self.relay / name)
                 os.chmod(self.relay / name, 0o644)
             texts[RELAY] = (f'[Service]\nWorkingDirectory={self.relay}\nEnvironment=PYTHONPATH={self.relay}/python\nExecStart=\n'
@@ -243,26 +274,48 @@ class Switch:
             for unit, text in texts.items():
                 folder = UNITS / f'{unit}.service.d'
                 folder.mkdir(exist_ok=True)
+                os.chmod(folder, 0o755)
                 path = folder / drop_in([item.name for item in folder.iterdir()], self.commit)
                 path.write_text(text)
                 os.chmod(path, 0o644)
             started = time.monotonic()
-            self.restart(relay)
-            print(f'no ar em {time.monotonic() - started:.0f} s')
+            failed = self.restart(relay)
+            need(not failed, '; '.join(failed))
+            tell(f'no ar em {time.monotonic() - started:.0f} s')
+            need(self.running() == [self.image] * 2, 'a imagem no ar não é a da release')
             need(checked(RUN[GUIDED], RUN[SETTINGS]), 'a conferência falhou')
         except BaseException as error:
-            print(f'falhou, desfazendo: {error}', file=sys.stderr)
-            self.undo()
+            if self.mine():
+                calm()
+                tell(f'falhou, desfazendo: {error}', stream='stderr')
+                self.undo()
             raise
-        print('TROCA ok; cópia em', backup)
+        tell('TROCA ok; cópia em', backup)
 
     def undo(self):
+        """Pode ser repetida: os arquivos só somem quando a versão anterior estiver confirmada no ar."""
         paths = need(self.mine(), 'não há troca desta release para desfazer')
-        relay = any(RELAY in str(path) for path in paths)
+        calm()
         for path in paths:
+            if path.suffix == '.conf':
+                path.rename(path.with_name(path.name + '.voltando'))
+        failed = self.restart(any(RELAY in str(path) for path in paths))
+        if not failed and self.image in self.running():
+            failed = ['a imagem desta release continua no ar']
+        need(not failed, 'a volta não terminou; rode voltar de novo. ' + '; '.join(failed))
+        for path in self.mine():
             path.unlink()
-        self.restart(relay)
-        print('VOLTA ok: a versão anterior está no ar')
+        tell('VOLTA ok: a versão anterior está no ar')
+
+
+def calm():
+    """A volta não é interrompida no meio."""
+    for number in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, signal.SIG_IGN)
+
+
+def stop(number, _frame):
+    raise Stop(f'pediram para parar (sinal {number})')
 
 
 def main(argv=None):
@@ -276,11 +329,15 @@ def main(argv=None):
     options = parser.parse_args(argv)
     if options.acao == 'conferir':
         raise SystemExit(0 if check(options.porta, options.caminho, options.pessoa, options.ensaio) else 1)
+    os.umask(0o077)  # As cópias têm credenciais.
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)  # Cair a conexão de quem opera não para a troca.
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, stop)
     try:
         need(options.release, 'diga a release com --release')
         switch = Switch(options.release)
         {'ensaiar': switch.rehearse, 'trocar': switch.switch, 'voltar': switch.undo}[options.acao]()
-    except (Stop, OSError, subprocess.TimeoutExpired) as error:
+    except (Stop, OSError, sqlite3.Error, subprocess.TimeoutExpired) as error:
         raise SystemExit(f'parei: {error}') from None
 
 
