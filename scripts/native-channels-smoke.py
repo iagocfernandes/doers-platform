@@ -273,7 +273,12 @@ def main():
             'platform_toolsets': {'whatsapp': ['hermes-whatsapp'], 'slack': ['hermes-slack']},
             'mcp_servers': {'valida': remote('valida'), 'vencida': remote('vencida'),
                             'filtrada': remote('filtrada', tools={'include': ['buscar'], 'resources': False, 'prompts': False})}}
-        (home / 'config.yaml').write_text(json.dumps(config))
+        try:  # O painel só edita YAML em blocos, como o do Steve.
+            from backend.whatsapp_native_policy import yaml_module
+            text = yaml_module().safe_dump(config, sort_keys=False)
+        except ImportError:
+            text = json.dumps(config)
+        (home / 'config.yaml').write_text(text)
         (home / '.env').write_text(f'API_SERVER_KEY={secrets.token_urlsafe(32)}\nWHATSAPP_ENABLED=true\nWHATSAPP_MODE=bot\nWHATSAPP_ALLOW_ALL_USERS=true\n'
                                    f'WHATSAPP_DM_POLICY=pairing\nSLACK_BOT_TOKEN=xoxb-ficticio\nSLACK_APP_TOKEN=xapp-ficticio\nSLACK_ALLOWED_USERS={PERSON}\n')
         (home / '.env').chmod(0o600)

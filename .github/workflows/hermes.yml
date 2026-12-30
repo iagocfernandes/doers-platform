@@ -12,8 +12,10 @@ on:
       - "deploy/hermes_patches/**"
       - "deploy/agent-room/**"
       - "deploy/ops/sala-do-agente.py"
+      - "deploy/ops/trocar-hermes.sh"
       - "scripts/check_hermes_contract.py"
       - "scripts/native-*.py"
+      - "scripts/hermes-swap-rehearsal.sh"
       - ".github/workflows/hermes.yml"
   workflow_dispatch:
     inputs:
@@ -104,3 +106,15 @@ jobs:
       - name: An agent's work room through the real gateway and a real container
         if: ${{ !cancelled() }}
         run: '"$PY" scripts/native-agent-room-smoke.py "$HERMES"'
+
+  swap:
+    name: troca e volta da 0.23.1 para a 1.0.8
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Swap, roll back and swap again with the real installer
+        run: sudo ENSAIO_DESCARTAVEL=sim scripts/hermes-swap-rehearsal.sh
