@@ -842,3 +842,31 @@ Ensaio P0 no commit exato: [52785805153](https://github.com/iagocfernandes/doers
 **Volta:** na ordem inversa. Plugin com `plugin-doers.py voltar-atualizacao` e o gateway parado; painel para `c6c3346`; integrações pelos arquivos `97-main-4b90cf2.conf`.
 
 **Ainda não comprovado nesta release:** um pedido de verdade ao agente, pelo painel e pelo WhatsApp, e uma ação que espera o "sim" com conta real. O navegador com a conta do titular não estava disponível.
+
+## Trigésima sétima publicação, 30/12/2026
+
+Release `3a2a9a15310fa39f349a66e5e6806906f87b9b43`, entre 16:32:57 e 16:33:30 UTC (13:33 em Brasília), no painel de teste da Doers. Substitui `4b90cf2`. Work (PR #198): 1.898 emojis e 1.434 ícones de uma cor com busca em português, botões da capa só quando a pessoa precisa deles, e a barra de filtro, ordem e "Novo" de uma base com abas deixa de cobrir o cabeçalho da tabela. Nenhuma migration no Supabase.
+
+Ensaio P0 no commit exato: [52791263168](https://github.com/iagocfernandes/doers-platform/actions/runs/52791263168), aprovado. Mesclagem e publicação autorizadas pelo titular ("Pode publicar").
+
+**A troca:** concluída, sem volta automática. Dos contêineres do servidor, só o do painel de teste mudou; os agentes do Gustavo e da Fazenda não foram tocados. Conversas, modelos e Skills iguais; os três serviços ativos com o código do commit. Os 211 arquivos conferidos da tela têm o mesmo SHA-256 do commit. Os três serviços do WhatsApp desligados na janela do Hermes 1.0.8 continuam parados e desabilitados.
+
+**Volta:** para `4b90cf2`. Ela mostra o ícone comum no lugar de um ícone do inventário novo e recusa salvar a aparência dessa página; o conteúdo não se perde. Vale a regra da 33ª para versões anteriores a ela.
+
+**No painel:** o titular conferiu depois da troca e respondeu que está tudo certo, sem detalhar cada item. O Claude não viu as telas no painel real, porque o navegador pedia login.
+
+**Ainda não comprovado nesta release:** iPhone e Safari físicos, Windows e leitor de tela.
+
+## Trigésima oitava publicação, 30/12/2026
+
+Release `56ccd9507109cda65daeca4790894d3ced2f624d`, entre 18:15:45 e 18:16:20 UTC (15:16 em Brasília), no painel de teste da Doers. Substitui `3a2a9a1`. A tarefa na conversa ocupa uma linha, com os botões da situação, e abre ao lado (PR #202, [decisão 27](../../decisoes/27-conversa-direta-com-o-agente.md#tarefa-na-conversa)). Nenhuma migration no Supabase.
+
+Ensaio P0 no commit exato: [52809319445](https://github.com/iagocfernandes/doers-platform/actions/runs/52809319445), aprovado. Mesclagem e publicação autorizadas pelo titular ("Pode publicar").
+
+**A troca:** concluída, sem volta automática. Dos contêineres do servidor, só o do painel de teste mudou; os agentes do Gustavo e da Fazenda não foram tocados. Conversas, modelos e Skills iguais; os três serviços ativos com o código do commit. Os 212 arquivos conferidos da tela têm o mesmo SHA-256 do commit.
+
+**Ficou de fora:** os serviços de integrações, de configurações e o relay do WhatsApp continuam em `4b90cf2`. A parada limpa deles (PR #201) entra com `deploy/ops/trocar-integracoes.py`, em outra janela.
+
+**Volta:** para `3a2a9a1`, sem perda. Nenhum formato de dado mudou.
+
+**Ainda não comprovado nesta release:** a linha da tarefa com um agente de verdade, no painel real. O navegador do titular não estava conectado e o outro pedia login. Celular físico, Safari e leitor de tela também não foram testados.

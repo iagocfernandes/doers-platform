@@ -92,7 +92,7 @@ Pedido do titular em 28/12/2026. O primeiro desenho tinha moldura e botão em to
 
 ## Tarefa na conversa
 
-Decidido pelo titular em 30/12/2026, a partir de um protótipo. Implementado; ainda não publicado.
+Decidido pelo titular em 30/12/2026, a partir de um protótipo. Publicado no painel de teste na [38ª publicação](../operacao/janelas/p0-publicacao-doers.md).
 
 Uma tarefa criada ou entregue na conversa ocupa **uma linha**: nome, situação, responsável e só os botões que servem agora.
 
