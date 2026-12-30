@@ -71,6 +71,10 @@ antes=$(find "$HERMES_BASE/source" "$HERMES_BASE/tools" "$(cat /tmp/chave-antiga
 inicio=$SECONDS; bash "$ops" trocar; echo "TROCA em $((SECONDS - inicio)) s"
 inicio=$SECONDS; hermes -m hermes_cli.post_update --scope home; echo "ROTINA DE ATUALIZAÇÃO em $((SECONDS - inicio)) s"
 subir 1.0.8
+# Os serviços da plataforma leem o código pelo nome antigo e com o disco protegido, como em deploy/doers-office.service.
+systemd-run --quiet --wait --pipe --uid=ensaio -p ProtectSystem=strict -p ProtectHome=yes -p NoNewPrivileges=yes -p ReadOnlyPaths="$HERMES_BASE/source" \
+  -p ReadWritePaths="$HERMES_CASA" -p WorkingDirectory="$HERMES_BASE/source" -E HERMES_HOME="$HERMES_CASA" -E HERMES_RUNTIME_DIR="$HERMES_BASE/tools" \
+  -E PYTHONDONTWRITEBYTECODE=1 sh -c 'exec "$(/usr/bin/python3 -c "from pathlib import Path; from pm.environments import project_python; print(project_python(Path.cwd()))")" -c "import hermes_bootstrap, hermes_state, mcp; print(\"servico-ok\", hermes_state.__file__)"' | grep servico-ok
 rotina 'import hermes_bootstrap' | tee /tmp/rotina; grep -q rotina-ok /tmp/rotina
 rotina '' | tail -1  # Só registra: sem a primeira linha, a importação pode falhar.
 inicio=$SECONDS; bash "$ops" voltar; echo "VOLTA em $((SECONDS - inicio)) s"

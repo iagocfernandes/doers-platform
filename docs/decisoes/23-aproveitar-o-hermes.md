@@ -58,6 +58,8 @@ O código do Steve no servidor é a 0.23.1 pública mais esses três arquivos al
 
 **Não medido:** WhatsApp, Slack, tela do computador, conexões MCP e modelos reais na 1.0.8; imagens dos clientes.
 
+**Atualização de 29/12/2026:** WhatsApp, Slack, contas conectadas e a troca de versão foram provados fora do servidor, com contas falsas. O [roteiro da janela](../operacao/janelas/atualizacao-hermes-1.0.8.md) separa o que está provado do que só a janela mostra. Dois pontos novos: a tela inteira do WhatsApp no painel fica indisponível até ser atualizada, e não só as de grupos e contatos; e o ajuste do Steve na ponte, agora [no repositório](../../deploy/hermes_patches/whatsapp-reacoes/README.md), também conserta uma falha de envio que continua na 1.0.8.
+
 ### Atualização e volta com uma cópia dos dados do Steve, 23/12/2026
 
 Cópia no próprio servidor, em contêiner sem rede, com modelo falso e as senhas e chaves dos arquivos de configuração trocadas por valores falsos. Conversas e memórias foram copiadas como são. A cópia foi apagada no fim; o Steve real não parou nem mudou.
