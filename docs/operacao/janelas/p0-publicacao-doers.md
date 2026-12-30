@@ -803,7 +803,7 @@ Release `c6e74301a87d6c0218f43131650072835b36bc5c`, entre 00:11:35 e 00:12:47 UT
 
 Ensaio P0 no commit exato: [52642019540](https://github.com/iagocfernandes/doers-platform/actions/runs/52642019540), aprovado.
 
-**A troca:** concluída, sem volta automática. Dos contêineres do servidor, só o do painel de teste mudou. Conversas, modelos e Skills iguais; base local íntegra; os três serviços ativos, sem reinício, com o código do commit. Os 181 arquivos conferidos da tela têm o mesmo SHA-256 do commit.
+**A troca:** concluída, sem volta automática. Dos contêineres do servidor, só o do painel de teste mudou. Conversas, modelos e Skills iguais; base local íntegra; os três serviços ativos com o código do commit e sem reinício inesperado depois da troca. Os 181 arquivos conferidos da tela têm o mesmo SHA-256 do commit.
 
 **Volta:** só para `30d77b8`. Uma versão anterior a ela não entende a capa e o ícone da página inicial e mostra de novo páginas que estão na lixeira.
 
