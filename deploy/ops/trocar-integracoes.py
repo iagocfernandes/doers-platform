@@ -77,15 +77,14 @@ def with_image(line, image):
 def drop_in(names, commit):
     """Nome que vence os arquivos que já existem."""
     names = [name for name in names if name.endswith('.conf')]
-    numbers = [int(match[1]) for name in names if (match := re.match(r'([0-9]{2})-', name))]
-    chosen = f'{max(numbers, default=0) + 1:02d}-main-{commit[:7]}.conf'
-    need(all(name < chosen for name in names) and len(chosen) == 20, 'outro arquivo venceria o da troca')
+    chosen = f'99-{time.strftime("%Y%m%dT%H%M%S", time.gmtime())}-main-{commit[:7]}.conf'
+    need(all(name < chosen for name in names), 'outro arquivo venceria o da troca')
     return chosen
 
 
 def rehearsal(line, unit, state, sockets):
     """O mesmo comando, em cópias: nada aponta para o estado nem para as portas de verdade."""
-    command = line.removeprefix('ExecStart=').replace(f'--name {unit}', f'--name ensaio-{unit}').replace('--rm ', '--rm -d ')
+    command = ' '.join(line.removeprefix('ExecStart=').split()).replace(f'--name {unit}', f'--name ensaio-{unit}').replace('--rm ', '--rm -d ')
     for real, copy in ((STATE, state), (RUN, sockets)):
         for name, path in real.items():
             command = command.replace(f'src={path},', f'src={copy[name]},')
@@ -203,7 +202,7 @@ class Switch:
     def mine(self):
         """Os arquivos desta troca. Um que termina em `.voltando` não vale mais, mas a volta ainda não foi confirmada."""
         return [path for unit in (GUIDED, SETTINGS, RELAY) for end in ('', '.voltando')
-                for path in (UNITS / f'{unit}.service.d').glob(f'[0-9][0-9]-main-{self.commit[:7]}.conf{end}')]
+                for path in (UNITS / f'{unit}.service.d').glob(f'99-*-main-{self.commit[:7]}.conf{end}')]
 
     def rehearse(self):
         lines = {unit: with_image(current(run('systemctl', 'cat', unit)), self.image) for unit in (GUIDED, SETTINGS)}
@@ -252,7 +251,7 @@ class Switch:
 
     def switch(self):
         need(not self.mine(), 'esta release já foi trocada, ou a volta dela não terminou: use voltar')
-        need(run('docker', 'image', 'ls', '-q', '--no-trunc', self.image, check=False).strip(), 'a imagem nova não está no servidor: rode ensaiar antes')
+        need(run('docker', 'image', 'inspect', '-f', '{{.Id}}', self.image, check=False).strip(), 'a imagem nova não está no servidor: rode ensaiar antes')
         lines = {unit: with_image(current(run('systemctl', 'cat', unit)), self.image) for unit in (GUIDED, SETTINGS)}
         # O serviço agora termina sem erro quando alguém o para; `always` faz o sistema religar nesse caso também.
         texts = {unit: f'[Service]\nRestart=always\nExecStart=\n{line}\n' for unit, line in lines.items()}
@@ -270,12 +269,14 @@ class Switch:
                 os.chmod(self.relay / name, 0o644)
             texts[RELAY] = (f'[Service]\nWorkingDirectory={self.relay}\nEnvironment=PYTHONPATH={self.relay}/python\nExecStart=\n'
                             f'ExecStart=/usr/bin/python3 -B -s {self.relay}/relay/relay_service.py\n')
+        files = {}
+        for unit, text in texts.items():  # Todos os nomes antes de gravar o primeiro.
+            folder = UNITS / f'{unit}.service.d'
+            folder.mkdir(exist_ok=True)
+            os.chmod(folder, 0o755)
+            files[folder / drop_in([item.name for item in folder.iterdir()], self.commit)] = text
         try:
-            for unit, text in texts.items():
-                folder = UNITS / f'{unit}.service.d'
-                folder.mkdir(exist_ok=True)
-                os.chmod(folder, 0o755)
-                path = folder / drop_in([item.name for item in folder.iterdir()], self.commit)
+            for path, text in files.items():
                 path.write_text(text)
                 os.chmod(path, 0o644)
             started = time.monotonic()

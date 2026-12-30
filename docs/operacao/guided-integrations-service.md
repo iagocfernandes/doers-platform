@@ -58,7 +58,7 @@ Use só `deploy/ops/trocar-integracoes.py`, como root, a partir da árvore da re
 
 1. `ensaiar`: sobe a versão nova em cópias, confere e apaga as cópias. Os serviços no ar não mudam.
 2. `trocar`: guarda uma cópia do estado, troca os dois serviços e o relay e confere. Se algo falhar, volta sozinho.
-3. `voltar`: desfaz a troca daquela release.
+3. `voltar`: desfaz a troca daquela release. O arquivo da troca se chama `99-<data>-main-<commit>.conf`, para vencer os anteriores.
 
 Em 30/12/2026 a primeira troca voltou sozinha. Os dois serviços ignoravam o pedido de parada: eram derrubados depois de 15 s e deixavam
 o arquivo do soquete na pasta. O roteiro viu esse arquivo e conferiu antes de o serviço novo abrir. Desde então:

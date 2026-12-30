@@ -33,10 +33,12 @@ class SwitchTests(unittest.TestCase):
             ops.current('ExecStart=/usr/bin/docker run antigo python -m backend.x\n')
 
     def test_the_new_file_wins_over_the_ones_already_there(self):
-        self.assertEqual(ops.drop_in(['80-x.conf', '96-main-f4a4017.conf', '97-main-4b90cf2.conf'], 'c' * 40), '98-main-ccccccc.conf')
-        self.assertEqual(ops.drop_in([], 'c' * 40), '01-main-ccccccc.conf')
-        self.assertEqual(ops.drop_in(['97-main-4b90cf2.conf', '98-main-ccccccc.conf.voltando'], 'd' * 40), '98-main-ddddddd.conf')
-        for names in (['99-x.conf'], ['97-x.conf', 'override.conf'], ['100-x.conf', '05-x.conf', '9-x.conf']):
+        for names in ([], ['80-x.conf', '97-main-4b90cf2.conf'], ['99-20261230T160500-main-4b90cf2.conf', '99-z.conf.voltando']):
+            with patch.object(ops.time, 'gmtime', return_value=time.gmtime(1798900000)):
+                chosen = ops.drop_in(names, 'c' * 40)
+            self.assertRegex(chosen, r'^99-2027[0-9]{4}T[0-9]{6}-main-ccccccc\.conf$')
+            self.assertEqual(max([*(name for name in names if name.endswith('.conf')), chosen]), chosen)
+        for names in (['99-x.conf'], ['97-x.conf', 'override.conf']):
             with self.subTest(names), self.assertRaises(ops.Stop):
                 ops.drop_in(names, 'c' * 40)
 
@@ -48,7 +50,7 @@ class SwitchTests(unittest.TestCase):
             for real in (*ops.STATE.values(), *ops.RUN.values()):
                 self.assertNotIn(f'src={real},', command)
         real, run = ops.STATE[ops.GUIDED], ops.RUN[ops.GUIDED]
-        for extra in (f'-v {real}:/x', f'--volume={real}:/x', f'--mount type=bind,source={real},dst=/x', f'--mount type=bind,dst=/x,src={real}',
+        for extra in (f'--mount  type=bind,source={real},dst=/x', f'-v {real}:/x', f'--volume={real}:/x', f'--mount type=bind,source={real},dst=/x', f'--mount type=bind,dst=/x,src={real}',
                       f'--mount type=bind,src={real}/vault,dst=/x', f'--mount type=bind,src={run}/broker.sock,dst=/x,readonly',
                       f'--mount type=bind,src={real.parent},dst=/x,readonly', '--mount type=bind,src=/outra,dst=/x', '--mount type=bind,dst=/x'):
             with self.subTest(extra), self.assertRaises(ops.Stop):
@@ -129,7 +131,7 @@ class SwitchTests(unittest.TestCase):
                     raise ops.Stop('não reiniciou')
                 files = sorted((root / 'units' / f'{command[2]}.service.d').glob('*.conf'))
                 up[command[2]] = NEW if files and NEW in files[-1].read_text() else OLD
-            if command[1] == 'inspect':
+            if command[:2] == ('docker', 'inspect'):
                 return up[command[4]]
             return 'sha256:x' if command[1] == 'image' else ''
         patcher = patch.multiple(ops, UNITS=root / 'units', BACKUPS=root / 'backups', RELAYS=root / 'relays', STATE=state, run=run,
@@ -174,6 +176,13 @@ class SwitchTests(unittest.TestCase):
         broken.clear()
         switch.undo()
         self.assertEqual((switch.mine(), up[ops.GUIDED]), ([], OLD))
+
+    def test_a_refused_name_restarts_nothing(self):
+        switch, calls, _, _, root = self.server()
+        (root / 'units' / f'{ops.SETTINGS}.service.d' / 'override.conf').write_text('')
+        with self.assertRaisesRegex(ops.Stop, 'venceria'):
+            switch.switch()
+        self.assertEqual((switch.mine(), [call for call in calls if call[1] == 'restart']), ([], []))
 
     def test_the_image_in_use_must_be_the_one_of_the_release(self):
         switch, _, _, _, _ = self.server()
