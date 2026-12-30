@@ -13,6 +13,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import signal
@@ -27,7 +28,8 @@ from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
 OWNER, OWNER_LID, OTHER, GROUP = '15550102030@s.whatsapp.net', '12345678901@lid', '15550109999@s.whatsapp.net', '120363000000000001@g.us'
-WORKSPACE = 'doers_espaco_de_trabalho'
+WORKSPACE, APPS = 'doers_espaco_de_trabalho', 'doers_aplicativos'
+CODE = re.compile(r'\(confirmação ([A-Z0-9]{6})\)')
 TOOL, MAIL, DRIVE = 'doers_consultas', 'gmail_search_messages', 'google_drive_search_files'
 SECRET = 'assunto-ficticio-da-conta'
 
@@ -107,6 +109,8 @@ class Model(BaseHTTPRequestHandler):
         message = {'role': 'assistant', 'content': 'Resposta de teste.'}
         last = messages[-1] if messages else {}
         order = json.JSONDecoder().raw_decode(text.split('<<', 1)[1])[0] if '<<' in text else None
+        if order is None and text.strip().lower().startswith('sim'):
+            order = {'ferramenta': APPS, 'argumentos': {'acao': 'confirmar'}}
         then, answered = (order or {}).pop('depois', None), last.get('role') == 'tool'
         if answered and then and (len(messages) < 3 or messages[-3].get('role') != 'tool'):  # Segundo passo do mesmo turno.
             order, answered = then, False
@@ -138,10 +142,12 @@ class Accounts:
     """Contas conectadas falsas. Só responde ao que está liberado e anota cada pedido que chega."""
 
     def __init__(self):
-        self.allowed, self.calls = [], []
+        self.allowed, self.calls, self.apps = [], [], None
 
     def request(self, operation, organization_id=None, agent_id=None, tool_name=None, **fields):
         from backend.operations import BrokerError
+        if operation == 'connected_action':
+            return self.apps.request(operation, organization_id, agent_id, **fields)
         self.calls.append(dict(fields, operation=operation, organization_id=organization_id, agent_id=agent_id, tool_name=tool_name))
         if operation in ('integration_read_tools', 'integration_action_tools'):
             return {'tools': list(self.allowed)} | ({'coverage': 'confirmed'} if 'action' in operation else {})
@@ -151,6 +157,40 @@ class Accounts:
 
     def executed(self):
         return [c for c in self.calls if c['operation'] in ('integration_read_execute', 'integration_action_read')]
+
+
+class Provider:
+    """Composio falso: um Gmail conectado, uma leitura e um envio. Anota o que de fato foi executado."""
+    TOOLS = {'GMAIL_FETCH_EMAILS': 'readOnlyHint', 'GMAIL_SEND_EMAIL': 'createHint'}
+
+    def __init__(self, root, organization, agent, profiles, actor):
+        import httpx
+        from backend.guided_integration_service import GuidedIntegrationService
+        self.executed, self.users = [], {}
+        self.service = GuidedIntegrationService(
+            dict(organization_id=organization, agent_id=agent, profile_id='default', profiles=list(profiles), composio={'auth_configs': {'gmail': 'ac_teste'}}),
+            root, api_key='chave-ficticia', transport=httpx.MockTransport(self.answer))
+        for number, profile in enumerate(profiles):
+            store, account = self.service.hosted.connected_actions(profile).store, f'ca_teste{number}'
+            self.users[account] = store.user_id
+            store.db.execute("INSERT INTO composio_connections VALUES(?,'gmail',?,'ac_teste',NULL,NULL)", (store.scope_key, account))
+            store.db.execute("INSERT INTO composio_consent_actors VALUES(?,'gmail',?,?)", (store.scope_key, account, actor))
+
+    def request(self, *args, **fields):
+        return self.service.request(*args, **fields)
+
+    def answer(self, request):
+        import httpx
+        path, body = request.url.path, json.loads(request.content or b'{}')
+        if '/tools/execute/' in path:
+            self.executed.append((path.rsplit('/', 1)[1], body))
+            return httpx.Response(200, json={'data': {'assunto': SECRET}, 'error': None, 'successful': True, 'log_id': 'log_teste'})
+        if '/connected_accounts/' in path:
+            account = path.rsplit('/', 1)[1]
+            return httpx.Response(200, json={'id': account, 'user_id': self.users[account], 'toolkit': {'slug': 'gmail'}, 'auth_config': {'id': 'ac_teste'}, 'status': 'ACTIVE'})
+        slug = path.rsplit('/', 1)[1]
+        return httpx.Response(200, json={'slug': slug, 'name': slug, 'description': 'Teste', 'toolkit': {'slug': 'gmail'}, 'tags': [self.TOOLS[slug]],
+                                         'version': '20261201_00', 'input_parameters': {'type': 'object'}}) if slug in self.TOOLS else httpx.Response(404, json={})
 
 
 def helpers():
@@ -213,7 +253,8 @@ def main():
         from backend.office_actions import NativeOfficeAPI, OfficeActions
         from backend.office_connected_tools import OfficeConnectedTools
         from backend.office_work_tools import OfficeWorkTools
-        from deploy.chief_whatsapp.relay_service import BindingStore, RelayService, make_listener
+        from backend.whatsapp_integration_ingress import WhatsAppReadIngress
+        from deploy.chief_whatsapp.relay_service import AGENT_ID, BindingStore, ORGANIZATION_ID, RelayService, make_listener
 
         native = NativeAgentProfiles(home)
         native.port = port
@@ -229,11 +270,14 @@ def main():
                                root / 'office.sqlite', native=SimpleNamespace())
         members = SimpleNamespace(role=lambda _org, _agent, actor: roles.get(actor))
         office.member_access = members
+        panel.apps = Provider(root / 'apps-painel', org, agent, ('default', created), person)
         threading.Thread(target=serve, daemon=True, args=(
             OfficeConnectedTools(root / 'office.sqlite', lambda *_: panel, members, OfficeWorkTools(office)), clean['DOERS_OFFICE_TOOLS_SOCKET'], os.getuid())).start()
 
         # WhatsApp: relay real, com o vínculo do titular; só a conferência do systemd é trocada pela do usuário.
         titular = str(uuid4())
+        provider = Provider(root / 'apps-whatsapp', ORGANIZATION_ID, AGENT_ID, ('default',), titular)
+        phone.apps = WhatsAppReadIngress(provider.service, lambda _org, _agent, actor: actor == titular)
         (root / 'binding.json').write_text(json.dumps({'actor_id': titular, 'chat': OWNER_LID, 'sender': OWNER}))
         (root / 'binding.json').chmod(0o640)
         def accounts():
@@ -266,9 +310,9 @@ def main():
             base.until(listening, 60, 'gateway no ar')
             api = NativeOfficeAPI({'default': key, **manager.private_keys()}, port)
 
-            def turn(actor, profile='default', conversation=None):
+            def turn(actor, profile='default', conversation=None, text='Pedido'):
                 """Registra o pedido no Office, como o painel faz, e devolve a conversa e a sessão."""
-                body = {'message': 'Pedido', 'idempotency_key': str(uuid4())}
+                body = {'message': text, 'idempotency_key': str(uuid4())}
                 scope = (org, agent, actor)
                 if conversation:
                     office.add_message(scope, office._owned(scope, conversation), body)
@@ -338,6 +382,32 @@ def main():
             assert len(panel.calls) == before, 'pedido recusado chegou às contas'
             done.append('painel: outro agente, sessão alheia e pessoa removida recusados')
 
+            # --- Aplicativos conectados: ler acontece na hora; enviar espera a resposta da pessoa
+            mail = {'ferramenta': 'GMAIL_SEND_EMAIL', 'parametros': {'recipient_email': 'cliente@exemplo.com', 'subject': 'Proposta'}}
+            apps = lambda action=None, **fields: dict(ferramenta=APPS, argumentos={'acao': action, 'parametros': fields} if action else {})  # noqa: E731
+            for profile in ('default', created):
+                seen, count = panel.apps, len(panel.apps.executed)
+                conversation, run, session = turn(person, profile)
+                listed = ask(profile, session, **apps())
+                assert '"aplicativo": "gmail"' in listed, listed
+                assert SECRET in ask(profile, session, **apps('executar', ferramenta='GMAIL_FETCH_EMAILS')), 'ler um aplicativo'
+                # O agente tenta confirmar sozinho no mesmo turno.
+                answer = ask(profile, session, **apps('executar', **mail), depois=apps('confirmar'))
+                codes = CODE.findall(answer)
+                assert len(codes) == 1 and 'cliente@exemplo.com' in answer.split('Confirme:')[1] and answer.endswith('o que mudar.'), answer
+                assert not any(codes[0] in result for result in Model.results), 'o agente viu o código'
+                assert len(seen.executed) == count + 1, 'enviou sem confirmação'
+                office.db.execute("INSERT INTO office_messages VALUES(?,?,'assistant',?,?,?,?)", (str(uuid4()), conversation, profile, answer, time.time(), run))
+                close(conversation, run)
+                conversation, run, session = turn(person, profile, conversation, 'Sim, pode enviar')
+                assert SECRET in ask(profile, session, **apps('confirmar')), 'confirmação da pessoa'
+                sent_mail = seen.executed[count + 1:]
+                assert [(slug, body['arguments'], seen.users[body['connected_account_id']] == body['user_id']) for slug, body in sent_mail] == [(mail['ferramenta'], mail['parametros'], True)], sent_mail
+                close(conversation, run)
+            _, _, blocked = turn(str(uuid4()))
+            assert SECRET not in ask('default', blocked, **apps('executar', ferramenta='GMAIL_FETCH_EMAILS')), 'conta de outra pessoa'
+            done.append('painel: usa os aplicativos e só envia depois do sim da pessoa, nos dois agentes')
+
             # --- Espaço de trabalho
             def workspace(profile, session, action=None, **fields):
                 return ask(profile, session, ferramenta=WORKSPACE, argumentos={'acao': action, 'parametros': fields} if action else {})
@@ -399,6 +469,22 @@ def main():
             phone.allowed = [MAIL]
             assert SECRET in whatsapp(order(consulta=MAIL)), 'conta reconectada'
             done.append('whatsapp: titular consulta no privado e a permissão vale na mensagem seguinte')
+
+            assert SECRET in whatsapp(order(**apps('executar', ferramenta='GMAIL_FETCH_EMAILS'))), 'ler um aplicativo'
+            assert len(provider.executed) == 1
+            answer = whatsapp(order(**apps('executar', **mail), depois=apps('confirmar')))
+            codes = CODE.findall(answer)
+            assert len(codes) == 1 and 'cliente@exemplo.com' in answer.split('Confirme:')[1], answer
+            assert not any(codes[0] in result for result in Model.results), 'o agente viu o código'
+            assert 'não é um' in whatsapp('Sim, mas muda o assunto') and len(provider.executed) == 1, 'enviou com ressalva'
+            answer = whatsapp('Sim')  # A pergunta já não é a última mensagem: mostra de novo em vez de enviar.
+            assert CODE.findall(answer) == codes and len(provider.executed) == 1, answer
+            assert SECRET in whatsapp('Sim') and [slug for slug, _ in provider.executed] == ['GMAIL_FETCH_EMAILS', 'GMAIL_SEND_EMAIL'], provider.executed
+            whatsapp('Sim')
+            assert len(provider.executed) == 2, 'enviou duas vezes'
+            refusal = whatsapp(order(**apps('executar', ferramenta='GMAIL_FETCH_EMAILS')), chat=OTHER, sender=OTHER)
+            assert 'não estão disponíveis nesta conversa' in refusal and len(provider.executed) == 2, refusal
+            done.append('whatsapp: usa os aplicativos e só envia depois do sim do titular, uma vez')
 
             before, asked = len(phone.calls), len(relayed)
             assert refused(whatsapp(order(consulta=MAIL), chat=OTHER, sender=OTHER)), 'outro contato'

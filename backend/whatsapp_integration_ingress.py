@@ -1,9 +1,11 @@
-"""Dedicated Unix ingress for reads from the authenticated WhatsApp relay."""
+"""Dedicated Unix ingress for the authenticated WhatsApp relay."""
 from pathlib import Path
 import os
 import re
+from contextlib import nullcontext
 from threading import Lock, Thread
 
+from backend.connected_actions import OPERATION as CONNECTED_ACTION
 from backend.operations import BrokerError
 
 WHATSAPP_PRIVATE = 'whatsapp_private'
@@ -12,9 +14,10 @@ READ = 'integration_action_read'
 
 
 def validate_whatsapp_read(operation, context, key, fields):
-    if context != WHATSAPP_PRIVATE or operation not in (TOOLS, READ):
+    if context != WHATSAPP_PRIVATE or operation not in (TOOLS, READ, CONNECTED_ACTION):
         raise BrokerError('integration_context_unsupported', 403)
-    expected = set() if operation == TOOLS else {'tool_name', 'arguments'}
+    # The shape of `turn` is checked where it is used.
+    expected = {TOOLS: set(), READ: {'tool_name', 'arguments'}, CONNECTED_ACTION: {'action', 'arguments', 'turn'}}[operation]
     if key is not None or set(fields) != expected or (operation == READ and (
             not isinstance(fields['tool_name'], str) or not isinstance(fields['arguments'], dict))):
         raise BrokerError('invalid_change', 400)
@@ -60,11 +63,13 @@ def serve_guided(guided, general_path, general_uid, relay, owner_membership=None
     lock = Lock()
 
     class Serialized:
+        free_operations = frozenset((CONNECTED_ACTION,))
+
         def __init__(self, endpoint):
             self.endpoint = endpoint
 
         def request(self, **request):
-            with lock:
+            with nullcontext() if request.get('operation') in self.free_operations else lock:
                 return self.endpoint.request(**request)
 
     with (broker_listener(Serialized(guided), general_path, general_uid) as general,

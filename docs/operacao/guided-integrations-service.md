@@ -5,7 +5,9 @@ organização/agente/perfil `default`. Reutiliza ComposioConnectStore e Integrat
 com DisabledBridge. Não abre home Hermes, não inicia WhatsApp, não carrega executor
 API/MCP e não registra ferramentas no agente. Inicialização não consulta o provedor.
 
-O serviço aceita somente status, catálogo, conectar e revogar conta Composio. O socket
+O serviço atende status, catálogo, conectar e revogar conta Composio, as consultas de leitura e a operação
+`connected_action`, que executa qualquer ação dos aplicativos conectados
+([decisão 29](../decisoes/29-aplicativos-conectados.md)). O socket
 Unix usa a verificação de UID existente em `backend.broker.serve`. Perfil ausente,
 perfil nomeado e outra organização/agente são recusados antes de qualquer chamada.
 Credencial de serviço vem exclusivamente de `DOERS_COMPOSIO_API_KEY` no ambiente;
@@ -48,8 +50,7 @@ esse ator recebe novamente o link em POST/replay/GET, inclusive após reinício.
 Outro operador vê a autorização pendente, sem URL; sua tentativa reutiliza a conta
 pendente sem transferir o link ou criar outra. Registros antigos sem iniciador
 conhecido não expõem links. Após ACTIVE, o estado da conta é compartilhado na
-organização, mas nenhuma ferramenta é habilitada. Execução continua desativada até
-revisão específica da prova de identidade e do fluxo de callback/consentimento.
+organização, mas só quem conectou a usa pelo agente.
 
 ## Evidência pública
 
@@ -59,9 +60,9 @@ fresco; o broker somente produz esse estado após GET confirmar conta, usuário,
 auth config, toolkit e estado ACTIVE. Link/callback não confirmam autenticação.
 O horário conserva a observação original; status vencido perde a prova.
 
-`agent_access` permanece `not_verified`, `verified:false`, `capabilities:[]`.
-Isso significa que este caminho não verificou ferramentas do agente; não afirma
-ausência de ferramentas em outros serviços. `runtime_setup.available` do executor
+`agent_access` fica `available` para quem conectou a conta, com o que o agente faz na hora e o que espera o "sim".
+Para as outras pessoas fica `not_verified`, com `reason_code: connected_by_someone_else`. `verified` continua `false`: a tela não
+afirma que uma ação já foi executada. `runtime_setup.available` do executor
 genérico, catálogo, nomes de serviços e campos recebidos do provedor não concedem
 capacidades a uma conta Composio. Email, IDs remotos, credenciais e objetos nativos
 da conta não são projetados. Campos fornecidos pelo broker para anunciar capacidades

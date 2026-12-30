@@ -1,4 +1,4 @@
-"""Contas conectadas e Espaço de trabalho do painel da Doers, como plugin nativo do Hermes.
+"""Aplicativos conectados e Espaço de trabalho do painel da Doers, como plugin nativo do Hermes.
 
 O plugin não decide quem pode consultar. Ele só leva o pedido, com a identidade da
 conversa dada pelo Hermes, ao serviço da Doers, que confere a pessoa e a conexão a
@@ -6,18 +6,26 @@ cada chamada. Na conversa do painel esse serviço é o Office; no privado do Wha
 o relay do Steve. Em qualquer outro lugar a ferramenta recusa.
 
 O Espaço de trabalho só existe no painel, em conversas e canais. As ações, os parâmetros e as
-mensagens dele vêm do serviço: uma ação nova não exige trocar o plugin no agente.
+mensagens dele vêm do serviço: uma ação nova não exige trocar o plugin no agente. O mesmo vale
+para os aplicativos conectados.
+
+Apagar, movimentar dinheiro e enviar para fora esperam um "sim". O serviço escreve o que será
+feito e devolve um código. O plugin não entrega nenhum dos dois ao agente: põe o texto no fim da
+resposta, onde a pessoa lê, e só na mensagem seguinte dela o código vale.
 """
 from collections import OrderedDict
+import hashlib
 import inspect
 import json
+import mimetypes
 import os
 from pathlib import Path
 import re
 import socket
 from threading import Lock
+import urllib.request
 
-NAME, WORKSPACE = 'doers_consultas', 'doers_espaco_de_trabalho'
+NAME, WORKSPACE, APPS = 'doers_consultas', 'doers_espaco_de_trabalho', 'doers_aplicativos'
 TOOLSET = 'doers_painel'
 PLATFORMS = ('api_server', 'whatsapp')
 PANEL_SOCKET, WHATSAPP_SOCKET = 'DOERS_OFFICE_TOOLS_SOCKET', 'DOERS_CHIEF_WHATSAPP_SOCKET'
@@ -61,6 +69,32 @@ WORKSPACE_SCHEMA = {
         'acao': {'type': 'string', 'description': 'Nome de uma ação, como procurar, ler ou criar_pagina. Omita para ver todas.'},
         'parametros': {'type': 'object', 'description': 'Campos da ação, como descritos na lista.'}}},
 }
+
+APPS_UNAVAILABLE = 'Os aplicativos conectados não estão disponíveis nesta conversa. Eles funcionam nas conversas diretas do painel da Doers e no WhatsApp do titular.'
+APPS_NO_ANSWER = 'O serviço não respondeu a tempo. Se era uma mudança, ela pode ter sido feita: confira no aplicativo antes de repetir e conte isso à pessoa.'
+APPS_ERRORS = {
+    'invalid_change': 'O pedido não foi aceito e nada foi feito. Confira "acao" e "parametros".',
+    'too_large': 'O pedido é grande demais. Divida em partes.', 'no_answer': APPS_NO_ANSWER, 'broker_unavailable': APPS_NO_ANSWER,
+    'integration_upstream_unavailable': APPS_NO_ANSWER, 'integration_response_invalid': APPS_NO_ANSWER, 'response_too_large': APPS_NO_ANSWER,
+    'member_access_revoked': ERRORS['member_access_revoked'], 'member_access_unavailable': ERRORS['member_access_unavailable'],
+    'integration_unavailable': 'As integrações deste agente não estão configuradas.',
+    'file': 'Este arquivo não pode ser enviado. Use o caminho completo de um arquivo de até 25 MB que você criou ou recebeu nesta conversa.',
+    'upload': 'O envio do arquivo falhou. Tente de novo em instantes.',
+}
+APPS_SCHEMA = {
+    'name': APPS,
+    'description': (
+        'Usa os aplicativos que a pessoa conectou no painel da Doers, como Gmail, Google Agenda, Drive, Planilhas, Slack, Notion, HubSpot, ClickUp, GitHub '
+        'e centenas de outros: ler, criar, editar, enviar e apagar. Chame sem parâmetros para ver o que está conectado. Depois use "acao": procurar acha a '
+        'ação certa, executar faz, confirmar conclui o que esperava o sim da pessoa. Use sempre que o pedido envolver um aplicativo externo.'),
+    'parameters': {'type': 'object', 'additionalProperties': False, 'properties': {
+        'acao': {'type': 'string', 'description': 'procurar, detalhes, executar, confirmar ou anexar. Omita para ver os aplicativos e os campos de cada ação.'},
+        'parametros': {'type': 'object', 'description': 'Campos da ação, como descritos na lista.'}}},
+}
+# O serviço marca assim o pedido de confirmação. Escrito pelo agente, não vale: sai da resposta.
+CODE = re.compile(r'\(\s*confirmação\s+[A-Z0-9]{6}\s*\)', re.I)
+ASK = 'Responda **sim** para eu fazer, ou diga o que mudar.'
+MAX_FILE = 25 * 1024 * 1024
 
 
 class Refused(Exception):
@@ -129,6 +163,10 @@ class Panel:
 
     def __init__(self, catalog):
         self.catalog, self.messages, self.lock = catalog, OrderedDict(), Lock()
+        # Pedidos de confirmação: os que faltam mostrar, por sessão, e os já mostrados no WhatsApp, por conversa.
+        self.waiting, self.shown = OrderedDict(), {}
+        # A última mensagem de cada conversa do WhatsApp, para saber se chegou outra durante o turno.
+        self.latest = OrderedDict()
 
     def admit(self, event=None, **_):
         """Guarda a prova da mensagem na entrada, porque o Hermes recria o evento sem ela antes do turno.
@@ -143,8 +181,14 @@ class Panel:
             return
         found, chat = attested(event), getattr(getattr(event, 'source', None), 'chat_id', None)
         with self.lock:
+            # A confirmação vale só para a mensagem logo depois da resposta que a mostrou.
+            shown = self.shown.pop(chat, ())
+            self.latest.pop(chat, None)
+            self.latest[chat] = getattr(event, 'message_id', None), (getattr(event, 'text', None) or '').strip()
+            while len(self.latest) > MAX_MESSAGES:
+                self.latest.popitem(last=False)
             if found:
-                self.messages[found] = True
+                self.messages[found] = shown
                 while len(self.messages) > MAX_MESSAGES:
                     self.messages.popitem(last=False)
             else:
@@ -172,6 +216,14 @@ class Panel:
             return None
         return found
 
+    def _still_latest(self):
+        """Nenhuma mensagem chegou depois das que este turno responde. As que o Hermes juntou fazem parte do texto dele."""
+        from gateway.session_context import _SESSION_TURN_EVENT
+        found = self.turn_message()
+        message, text = self.latest.get(found[0], (None, '')) if found else (None, '')
+        whole = (getattr(_SESSION_TURN_EVENT.get(), 'text', None) or '').strip()
+        return message is not None and (message == found[2] or bool(text) and whole.endswith('\n' + text))
+
     def end_turn(self, session_id=None, **_):
         """Fim do turno: a mensagem deixa de autorizar, também para o que ficou em segundo plano."""
         from gateway.session_context import get_session_env
@@ -189,6 +241,113 @@ class Panel:
             raise Refused('unavailable')
         return dict(organization_id=None, agent_id=None, session_id=session,
                     profile_id=get_session_env('HERMES_SESSION_PROFILE', '') or 'default')
+
+    def apps(self, args, *, session_id=None, task_id=None, **_):
+        args = args if isinstance(args, dict) else {}
+        try:
+            action, fields = args.get('acao') or None, args.get('parametros') or {}
+            if not isinstance(action, (str, type(None))) or not isinstance(fields, dict):
+                raise Refused('invalid_change')
+            send = self._apps_channel(session_id, task_id)
+            result = self._attach(send, fields) if action == 'anexar' else send(action, fields)
+            asked, gone = result.pop('confirmar', None), result.pop('retirar', None)
+            if isinstance(asked, list):
+                self._wait(asked, {session_id, task_id} - {None}, gone if isinstance(gone, list) else ())
+        except Refused as error:
+            result = {'erro': APPS_ERRORS.get(str(error), APPS_UNAVAILABLE)}
+        return json.dumps(result, ensure_ascii=False)
+
+    def _apps_channel(self, session_id, task_id):
+        """Função que leva uma ação ao serviço desta conversa, ou recusa."""
+        from agent.delegation_context import is_delegated_child_context
+        from gateway.session_context import _SESSION_TURN_EVENT, get_session_env
+        platform = get_session_env('HERMES_SESSION_PLATFORM', '') or ''
+        if is_delegated_child_context():  # A pessoa pediu ao agente dela, não a um ajudante.
+            raise Refused('unavailable')
+        if platform == 'api_server' and (path := os.environ.get(PANEL_SOCKET)):
+            base = dict(self._panel_turn(session_id, task_id), operation='connected_action')
+            return lambda action, arguments: _request(path, dict(base, action=action, arguments=arguments), 58, MAX_WORKSPACE_REQUEST)
+        if platform == 'whatsapp' and (path := os.environ.get(WHATSAPP_SOCKET)):
+            found, session = self.turn_message(), get_session_env('HERMES_SESSION_ID', '')
+            if found is None or not _text(session) or session_id not in (None, session):
+                raise Refused('unavailable')
+            # O texto do turno, com todas as mensagens que o Hermes juntou: "sim" seguido de "espera" não é um sim.
+            text = (getattr(_SESSION_TURN_EVENT.get(), 'text', None) or '')[:1000]
+            with self.lock:
+                shown = self.messages.get(found, ())
+            message = dict(zip(('chat', 'sender', 'message'), found), profile='default', session=session)
+
+            def send(action, arguments):
+                result = _request(path, dict(operation='connected_action', message=message, action=action, arguments=arguments,
+                                             text=text, shown=list(shown)), 58, MAX_WORKSPACE_REQUEST)
+                if self.turn_message() != found:  # O turno terminou enquanto a ação corria.
+                    raise Refused('no_answer')
+                return result
+            return send
+        raise Refused('unavailable')
+
+    @staticmethod
+    def _attach(send, fields):
+        """Leva um arquivo do agente direto ao depósito do serviço de integrações. Quem decide se ele pode sair é o Hermes."""
+        from gateway.platforms.base import validate_media_delivery_path
+        path = validate_media_delivery_path(fields.get('caminho')) if isinstance(fields.get('caminho'), str) else None
+        try:
+            if not path or not 0 < os.path.getsize(path) <= MAX_FILE:
+                raise Refused('file')
+            data = Path(path).read_bytes()
+        except OSError:
+            raise Refused('file') from None
+        kind = mimetypes.guess_type(path)[0] or 'application/octet-stream'
+        result = send('anexar', {'ferramenta': fields.get('ferramenta'), 'nome': Path(path).name, 'tipo': kind,
+                                 'md5': hashlib.md5(data, usedforsecurity=False).hexdigest()})
+        target = result.pop('envio', None)
+        if not isinstance(target, dict):
+            return result
+        address = target.get('endereco')
+        if not isinstance(address, str) or not address.startswith('https://'):
+            raise Refused('upload')
+        headers = {'Content-Type': kind} | ({'x-ms-blob-type': 'BlockBlob'} if target.get('azure') else {})
+        try:
+            with urllib.request.urlopen(urllib.request.Request(address, data=data, headers=headers, method='PUT'), timeout=50) as answer:
+                if answer.status not in (200, 201):
+                    raise Refused('upload')
+        except (OSError, ValueError):
+            raise Refused('upload') from None
+        return result | {'aviso': 'Use o valor de "arquivo" no parâmetro de arquivo da ação.'}
+
+    def _wait(self, asked, sessions, gone=()):
+        """Guarda o que a pessoa precisa ler antes do sim, até a resposta deste turno. O que deixou de valer sai."""
+        rows = {row['codigo']: row['texto'] for row in asked if isinstance(row, dict) and all(isinstance(row.get(k), str) for k in ('codigo', 'texto'))}
+        with self.lock:
+            entry = next((self.waiting[s] for s in sessions if s in self.waiting), {})
+            for code in [known for known in entry if known in gone]:
+                del entry[code]
+            entry.update(rows)
+            for session in sessions:
+                self.waiting[session] = entry
+            while len(self.waiting) > MAX_MESSAGES:
+                self.waiting.popitem(last=False)
+
+    def finish(self, response_text=None, session_id=None, platform=None, **_):
+        """Fim da resposta: tira qualquer código escrito pelo agente e acrescenta os pedidos verdadeiros."""
+        from agent.delegation_context import is_delegated_child_context
+        from gateway.session_context import get_session_env
+        if not isinstance(response_text, str) or is_delegated_child_context():
+            return None
+        latest = get_session_env('HERMES_SESSION_PLATFORM', '') == 'whatsapp' and self._still_latest()
+        with self.lock:
+            entry = self.waiting.pop(session_id, None)
+            for session in [s for s, known in self.waiting.items() if known is entry]:
+                del self.waiting[session]
+            # Com outra mensagem já na fila, o próximo "sim" pode ser sobre ela: o serviço pergunta de novo.
+            if entry and latest:
+                self.shown[get_session_env('HERMES_SESSION_CHAT_ID', '')] = tuple(entry)
+        text, previous = response_text, None
+        while text != previous:  # Tirar um código de dentro de outro pode formar um terceiro.
+            text, previous = CODE.sub('', text), text
+        if entry:
+            text = '\n\n'.join([text.rstrip(), *entry.values(), ASK])
+        return text if text != response_text else None
 
     def workspace(self, args, *, session_id=None, task_id=None, **_):
         args = args if isinstance(args, dict) else {}
@@ -260,6 +419,8 @@ def register(ctx):
     # A partir da 1.0 o Hermes permite limitar a ferramenta aos canais em que ela funciona.
     scoped = {'default_platforms': PLATFORMS} if 'default_platforms' in inspect.signature(ctx.register_tool).parameters else {}
     ctx.register_tool(name=NAME, toolset=TOOLSET, schema=SCHEMA, handler=panel.handle, check_fn=available, **scoped)
+    ctx.register_tool(name=APPS, toolset=TOOLSET, schema=APPS_SCHEMA, handler=panel.apps, check_fn=available, **scoped)
     ctx.register_tool(name=WORKSPACE, toolset=TOOLSET, schema=WORKSPACE_SCHEMA, handler=panel.workspace, check_fn=panel_available, **scoped)
     ctx.register_hook('pre_gateway_dispatch', panel.admit)
+    ctx.register_hook('transform_llm_output', panel.finish)
     ctx.register_hook('on_session_end', panel.end_turn)

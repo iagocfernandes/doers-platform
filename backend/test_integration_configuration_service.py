@@ -102,7 +102,7 @@ class ConfigurationServiceTests(unittest.TestCase):
                 service.request('whatsapp_native_policy', self.org, self.agent, actor_id=self.actor)
             stream.settimeout.assert_called_once_with(2)
         # Other application sockets retain their existing timeout behavior.
-        self.assertEqual(OperationClient.operation_timeouts, {})
+        self.assertEqual(OperationClient.operation_timeouts, {'connected_action': 53})
 
     def assert_error(self, code, operation='integration_configurations', **kwargs):
         with self.assertRaises(BrokerError) as error:

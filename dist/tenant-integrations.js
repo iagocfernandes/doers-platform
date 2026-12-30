@@ -61,7 +61,8 @@ const availableAgentActions=row=>{
  return access.capabilities.filter(label=>typeof label==='string'&&label.trim()&&label.trim().length<=200).map(label=>label.trim()).slice(0,20);
 };
 const agentAccessNext=row=>availableAgentActions(row).length&&row?.next_step==='ask_agent'
- ? 'Peça ao agente para usar uma das ações disponíveis. A conclusão será confirmada na conversa.' : '';
+ ? 'Peça ao agente o que precisa, na conversa direta com ele. A conclusão será confirmada ali.' : '';
+const agentAccessMissing=row=>row?.agent_access?.reason_code==='connected_by_someone_else'?'Outra pessoa conectou esta conta. O agente só a usa a pedido dela.':'';
 const observedTime=new Intl.DateTimeFormat('pt-BR',{hour:'2-digit',minute:'2-digit',second:'2-digit',timeZone:'America/Sao_Paulo'});
 const observedLabel=row=>row.observed_at&&Number.isFinite(Date.parse(row.observed_at))?observedTime.format(new Date(row.observed_at)):'';
 const apiKeyOnly=row=>Array.isArray(row.auth_schemes)&&row.auth_schemes.includes('API_KEY')&&
@@ -141,6 +142,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   if(!writable())step='Peça a um operador para conduzir a conexão.';
   else if(setupRequired(row))step=setupMessage;
   else if(availableAgentActions(row).length)step=agentAccessNext(row);
+  else if(verified&&agentAccessMissing(row))step=agentAccessMissing(row);
   else if(verified)step='A conta está autorizada. A Doers ainda precisa verificar as operações disponíveis para este agente.';
   else if(authLink(row))step=apiKeyOnly(row)?'Use Continuar autorização e informe a chave na página de autorização.':'Use Continuar autorização. Escolha a conta e revise as permissões quando forem solicitadas.';
   else if(pending(row))step='Aguarde a confirmação do serviço ou use Atualizar.';
@@ -149,7 +151,7 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
   const name=row.name;
   return {
    title:name,sourceLabel:'Integração',source:{kind:'integration',id:row.id},
-   excerpt:[`Serviço: ${name}`,`Estado da conta: ${verified?'Conta autorizada':labels[row.state]||'Disponível no catálogo'}`,availableAgentActions(row).length?`Ações disponíveis para o agente no Doers: ${availableAgentActions(row).join(', ')}.`:'Acesso do agente a este serviço: ainda não verificado por esta conexão.',`Próximo passo: ${step}`].join('\n'),
+   excerpt:[`Serviço: ${name}`,`Estado da conta: ${verified?'Conta autorizada':labels[row.state]||'Disponível no catálogo'}`,availableAgentActions(row).length?`O que o agente pode fazer no Doers: ${availableAgentActions(row).join(' ')}`:'Acesso do agente a este serviço: ainda não verificado por esta conexão.',`Próximo passo: ${step}`].join('\n'),
    suggestions:[`Me guie pelo próximo passo da conexão com ${name}.`,`O que o agente pode fazer com ${name} agora?`],
   };
  }
@@ -280,8 +282,8 @@ export function mountTenantIntegrations(root,{api,url,organizationId,agentId,pro
    ${resources?`<div><dt>Recursos do serviço</dt><dd>${esc(resources)}</dd></div>`:''}
    <div><dt>Permissões da conta</dt><dd>${permissions.length?`<ul>${permissions.map(label=>`<li>${esc(label)}</li>`).join('')}</ul>`:esc(permissionStatus)}
     ${permissions.length&&partial?`<p>Algumas permissões não foram detalhadas.</p>`:''}</dd></div>
-   <div><dt>Acesso do agente no Doers</dt><dd>${actions.length?`<p>Ações disponíveis nesta integração. Isso não confirma uma execução.</p><ul>${actions.map(action=>`<li>${esc(action)}</li>`).join('')}</ul>${agentNext?`<p>${esc(agentNext)}</p>`:''}
-    ${typeof onAskAgent==='function'?`<div class="tenant-integration-actions"><button class="btn btn-secondary" type="button" data-ask-agent="${esc(row.id)}" data-focus="ask-agent-${esc(row.id)}">Consultar com este agente</button></div>`:''}`:'Ações ainda não verificadas.'}</dd></div>
+   <div><dt>Acesso do agente no Doers</dt><dd>${actions.length?`<ul>${actions.map(action=>`<li>${esc(action)}</li>`).join('')}</ul>${agentNext?`<p>${esc(agentNext)}</p>`:''}
+    ${typeof onAskAgent==='function'?`<div class="tenant-integration-actions"><button class="btn btn-secondary" type="button" data-ask-agent="${esc(row.id)}" data-focus="ask-agent-${esc(row.id)}">Pedir a este agente</button></div>`:''}`:esc(agentAccessMissing(row)||'Ações ainda não verificadas.')}</dd></div>
    ${next?`<div><dt>Próximo passo</dt><dd>${esc(next)}${showCountdown?'<p data-authorization-countdown></p>':''}</dd></div>`:''}
    ${clickUpTaskDetails(row)}
    <div hidden data-details-observed><dt>Última verificação</dt><dd><time></time></dd></div>

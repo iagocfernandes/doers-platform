@@ -1,3 +1,4 @@
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -5,11 +6,14 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from deploy.chief_whatsapp import doers_chief_whatsapp as shared
+from deploy.chief_whatsapp import relay_service
 from deploy.chief_whatsapp.relay_service import (
     AGENT_ID,
     ORGANIZATION_ID,
@@ -99,6 +103,21 @@ class RelayTests(unittest.TestCase):
             "tool_name", "arguments",
         })
 
+    def test_an_action_carries_the_attested_message_and_a_longer_wait(self):
+        ask = {"operation": shared.CONNECTED_ACTION, "message": MESSAGE, "action": "confirmar", "arguments": {}, "text": "sim", "shown": ["ABCDEF"]}
+        self.relay.handle(ask)
+        _, wire, timeout = self.sent[-1]
+        self.assertEqual({k: wire[k] for k in ("actor_id", "action", "arguments", "turn")}, dict(
+            actor_id=OWNER_ONE, action="confirmar", arguments={},
+            turn=dict(conversation="whatsapp", message=MESSAGE["message"], text="sim", shown=["ABCDEF"])))
+        self.assertNotIn("text", wire)
+        self.assertGreater(timeout, 44)
+        for wrong in ({"actor_id": OWNER_TWO}, {"turn": {}}, {"arguments": []}, {"action": 7}, {"text": None}, {"shown": "ABCDEF"},
+                      {"message": {**MESSAGE, "sender": "15550102031@s.whatsapp.net"}}):
+            with self.assertRaises(RelayProtocolError, msg=wrong):
+                self.relay.handle(ask | wrong)
+        self.assertEqual(len(self.sent), 1)
+
     def test_shape_route_and_binding_mismatch_are_denied_before_c(self):
         bad = {
             "operation": shared.TOOLS,
@@ -145,6 +164,35 @@ class RelayTests(unittest.TestCase):
         with right:
             left.close()
             self.relay.handle_connection(right)
+
+    def test_a_quick_reading_does_not_wait_behind_a_slow_action(self):
+        listener, ends = socket.socket(socket.AF_UNIX), threading.Event()
+        directory = tempfile.TemporaryDirectory(dir='/tmp')
+        self.addCleanup(directory.cleanup)
+        path = directory.name + '/relay'
+        listener.bind(path)
+        listener.listen()
+
+        class Relay:
+            def handle_connection(self, stream):
+                if stream.recv(1) == b's':
+                    ends.wait(5)
+                stream.sendall(b'x')
+
+        def run():
+            with contextlib.suppress(OSError):
+                relay_service.serve(socket_path=path, service=Relay())
+        with patch.object(relay_service, 'make_listener', return_value=listener):
+            threading.Thread(target=run, daemon=True).start()
+            with socket.socket(socket.AF_UNIX) as slow, socket.socket(socket.AF_UNIX) as quick:
+                slow.connect(path)
+                slow.sendall(b's')
+                quick.settimeout(2)
+                quick.connect(path)
+                quick.sendall(b'q')
+                self.assertEqual(quick.recv(1), b'x')
+                ends.set()
+                self.assertEqual(slow.recv(1), b'x')
 
 
 @unittest.skipUnless(hasattr(socket, 'SO_PEERCRED'), 'Linux kernel peer credentials')

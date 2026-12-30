@@ -1,10 +1,12 @@
 name: doers-painel
-version: "1.1.0"
-description: "Consultas somente leitura às contas conectadas no painel da Doers e uso do Espaço de trabalho do painel."
+version: "1.2.0"
+description: "Uso dos aplicativos conectados no painel da Doers e do Espaço de trabalho do painel."
 author: "Doers"
 provides_tools:
+  - doers_aplicativos
   - doers_consultas
   - doers_espaco_de_trabalho
 provides_hooks:
   - pre_gateway_dispatch
+  - transform_llm_output
   - on_session_end

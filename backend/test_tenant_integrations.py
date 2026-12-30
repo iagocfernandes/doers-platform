@@ -809,6 +809,8 @@ class ComposioCatalogTests(unittest.TestCase):
                       if row['id'] == 'clickup')
         self.assertEqual(status['clickup_task_creation'], 'available')
         self.assertFalse(status['clickup_task_creation_verified'])
+        self.assertIs(status['agent_actions'], False)
+        self.assertIs(next(row for row in self.store.snapshot(actor_id=USER_A) if row['id'] == 'clickup')['agent_actions'], True)
         self.assertNotIn('agent_read_actions', status)  # WhatsApp availability follows the agent, not the panel viewer.
 
         key = str(uuid4())

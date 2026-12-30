@@ -6,6 +6,7 @@ from pathlib import Path
 import sqlite3
 
 from backend.office_calendar_tool import OFFICE_SESSION, add_calendar_toolset
+from backend.connected_actions import CODES, MAX_SHOWN, OPERATION as ACTION
 from backend.member_access import OPERATORS, REVOKED, UNAVAILABLE as ACCESS_UNAVAILABLE
 from backend.operations import BrokerError, OperationClient
 
@@ -23,6 +24,7 @@ def descriptors():
 class OfficeConnectedTools:
     # A consultation may wait for an outside service; the workspace is here and does not wait behind it.
     side_operations = frozenset(('workspace_tool',))
+    free_operations = frozenset((ACTION,))
 
     def __init__(self, database, resolve_client, member_access=None, workspace=None):
         self.workspace = workspace
@@ -36,7 +38,7 @@ class OfficeConnectedTools:
         db = sqlite3.connect(self.database, uri=True, timeout=0.5)
         try:
             rows = db.execute("""
-                SELECT c.organization, c.agent, c.actor, r.profile FROM office_runs AS r
+                SELECT c.organization, c.agent, c.actor, r.profile, c.id, r.round FROM office_runs AS r
                 JOIN office_conversations AS c ON c.id = r.conversation
                 WHERE r.native_session = ? AND r.attempts > 0 AND r.status IN ('queued','running')
                   AND c.kind = 'chat' AND (c.purpose IS NULL OR c.purpose = 'panel_assistant')
@@ -48,11 +50,43 @@ class OfficeConnectedTools:
             raise BrokerError('not_found', 404)
         return rows[0]
 
+    def _turn(self, conversation, message, session_id, action):
+        """What the person wrote in this request and which confirmations the answer right before it showed them.
+
+        Both come from the panel's own records. The agent does not take part. Guidance given while the agent works is part
+        of what the person wrote: "sim" followed by "espera" is not a yes.
+        """
+        db = sqlite3.connect(self.database, uri=True, timeout=0.5)
+        try:
+            asked = db.execute("SELECT text,created FROM office_messages WHERE id=? AND conversation=? AND role='user'",
+                               (message, conversation)).fetchone()
+            if asked is None:
+                raise BrokerError('not_found', 404)
+            guided = []
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='office_run_steers'").fetchone():
+                guided = db.execute('''SELECT s.text FROM office_run_steers AS s JOIN office_runs AS r ON r.id=s.run
+                                       WHERE r.native_session=? AND r.status IN ('queued','running') ORDER BY s.created,s.rowid''', (session_id,)).fetchall()
+            answer = db.execute("""SELECT text FROM office_messages WHERE conversation=? AND id<>? AND created<=?
+                                   ORDER BY created DESC,rowid DESC LIMIT 1""", (conversation, message, asked[1])).fetchone()
+        finally:
+            db.close()
+        return {'conversation': conversation, 'message': message, 'text': '\n'.join([asked[0], *(row[0] for row in guided)])[:1000],
+                'shown': list(dict.fromkeys(CODES.findall(answer[0]))) if answer else [],
+                # The whole question has to be there, not only its code.
+                **({'answer': answer[0][-MAX_SHOWN:] if answer else ''} if action == 'confirmar' else {})}
+
     def request(self, operation, organization_id, agent_id, *, session_id, profile_id=None, **kwargs):
         if operation == 'workspace_tool' and self.workspace is not None:
             if set(kwargs) != {'action', 'arguments'}:
                 raise BrokerError('invalid_change', 400)
             return self.workspace.request(organization_id, agent_id, session_id=session_id, profile_id=profile_id, **kwargs)
+        if operation == ACTION:
+            if (organization_id is not None or agent_id is not None or profile_id is None or set(kwargs) != {'action', 'arguments'}
+                    or not isinstance(kwargs['arguments'], dict)):
+                raise BrokerError('invalid_change', 400)
+            organization, agent, actor, profile, conversation, message = self._context(session_id, profile_id)
+            broker = self._authorized(organization, agent, actor)
+            return broker.request(ACTION, organization, agent, actor_id=actor, profile_id=profile, turn=self._turn(conversation, message, session_id, kwargs['action']), **kwargs)
         execute = operation == 'integration_read_execute'
         if (organization_id is not None or agent_id is not None or
                 operation not in ('integration_read_tools', 'integration_read_execute') or
@@ -61,13 +95,17 @@ class OfficeConnectedTools:
         if execute and (profile_id is None or not isinstance(kwargs['tool_name'], str) or
                         kwargs['tool_name'] not in descriptors() or not isinstance(kwargs['arguments'], dict)):
             raise BrokerError('invalid_change', 400)
-        organization, agent, actor, profile = self._context(session_id, profile_id)
+        organization, agent, actor, profile, _, _ = self._context(session_id, profile_id)
+        broker = self._authorized(organization, agent, actor)
+        return broker.request(operation, organization, agent, actor_id=actor, profile_id=profile, **kwargs)
+
+    def _authorized(self, organization, agent, actor):
         if self.member_access is not None and self.member_access.role(organization, agent, actor) not in OPERATORS:
             raise BrokerError(REVOKED, 403)
         broker = self.resolve_client(organization, agent)
         if broker is None:
             raise BrokerError('integration_unavailable', 503)
-        return broker.request(operation, organization, agent, actor_id=actor, profile_id=profile, **kwargs)
+        return broker
 
 
 class OfficeToolClient(OperationClient):
