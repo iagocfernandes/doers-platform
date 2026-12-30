@@ -53,10 +53,10 @@ def relay_settings(environ, general_path, general_uid):
 
 
 def serve_guided(guided, general_path, general_uid, relay, owner_membership=None):
-    from backend.broker import broker_listener, serve
+    from backend.broker import broker_listener, serve, stop_when_asked
 
     if relay is None:
-        return serve(guided, str(general_path), general_uid)
+        return serve(guided, str(general_path), general_uid, container=True)
     relay_path, relay_uid = relay
     # One shared authority and SQLite store. Serialize the two dispatch paths
     # just as the existing single listener serialized panel calls.
@@ -77,8 +77,11 @@ def serve_guided(guided, general_path, general_uid, relay, owner_membership=None
                           whatsapp_relay=True) as private):
         worker = Thread(target=private.serve_forever, name='whatsapp-relay-broker', daemon=True)
         worker.start()
+        stop_when_asked(general)
         try:
             general.serve_forever()
         finally:
+            general.leave()
             private.shutdown()
             worker.join()
+            private.leave()

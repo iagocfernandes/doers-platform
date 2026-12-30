@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import socket
 import socketserver
 import sqlite3
@@ -841,6 +842,9 @@ class ControlBroker:
         return result | {'command': {'id': change['idempotency_key'], 'status': 'applied', 'replayed': False}}
 
 
+LAST_ANSWERS = 11  # Seconds, for all the addresses of a service together. `docker stop` waits 15 s.
+
+
 class SideServer(socketserver.ThreadingUnixStreamServer):
     daemon_threads = True
 
@@ -865,6 +869,7 @@ def broker_listener(broker, socket_path, peer_uid, *, whatsapp_relay=False):
     if whatsapp_relay and not hasattr(socket, 'SO_PEERCRED'):
         raise ValueError('Dedicated WhatsApp relay requires Unix peer credentials')
     server_class, turn = turns(broker, socketserver.UnixStreamServer)
+    working = set()
 
     class Handler(socketserver.StreamRequestHandler):
         def handle(self):
@@ -890,6 +895,7 @@ def broker_listener(broker, socket_path, peer_uid, *, whatsapp_relay=False):
                                     'rule_action', 'office_channel_post', 'workspace_tool', 'connected_action', *ROUTINE_TEXT)
                 if len(raw) > 16384 and body.get('operation') not in large_operations:
                     raise BrokerError('invalid_change', 400)
+                working.add(threading.current_thread())
                 with turn(body.get('operation')):
                     result = {'data': broker.request(**body)}
             except SourceError as exc:
@@ -900,6 +906,11 @@ def broker_listener(broker, socket_path, peer_uid, *, whatsapp_relay=False):
             if len(encoded) > MAX_MESSAGE - 1:
                 encoded = b'{"error":{"code":"response_too_large","status":503}}'
             self.wfile.write(encoded + b'\n')
+
+        def finish(self):
+            working.discard(threading.current_thread())
+            super().finish()
+
     path = Path(socket_path)
     if path.exists():
         if not path.is_socket():
@@ -907,11 +918,34 @@ def broker_listener(broker, socket_path, peer_uid, *, whatsapp_relay=False):
         path.unlink()
     with server_class(str(path), Handler) as server:
         path.chmod(0o660)
-        yield server
+        mine, end = path.stat().st_ino, []
+
+        def leave():
+            """Nobody else gets in. An address that stays behind looks like a service that is ready."""
+            if not end:
+                end.append(time.monotonic() + LAST_ANSWERS)
+                with contextlib.suppress(OSError):
+                    if path.stat().st_ino == mine:
+                        path.unlink()
+                server.server_close()
+        server.leave = leave
+        try:
+            yield server
+        finally:
+            leave()
+            for thread in working - {threading.current_thread()}:  # What was being done gets to answer.
+                thread.join(max(0, end[0] - time.monotonic()))
 
 
-def serve(broker, socket_path, peer_uid):
+def stop_when_asked(server):
+    """Ends the service when the system asks. The first process of a container ignores the request unless it answers it."""
+    signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())
+
+
+def serve(broker, socket_path, peer_uid, *, container=False):
     with broker_listener(broker, socket_path, peer_uid) as server:
+        if container:
+            stop_when_asked(server)
         server.serve_forever()
 
 
