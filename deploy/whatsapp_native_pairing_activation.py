@@ -19,7 +19,7 @@ from deploy.whatsapp_activation_removal import removed_at
 from deploy.whatsapp_activation_workload import BINDING, STEVE_HOME, Workload, timestamp
 
 NATIVE_SOURCE = Path('/srv/doers/steve-runtime/source')
-NATIVE_NODE = Path('/srv/doers/steve-runtime/tools/node-26.12.1-linux-x64/bin/node')
+NATIVE_NODE = Path('/srv/doers/steve-runtime/tools/node-26.15.1-linux-x64/bin/node')
 STATE = Path('/var/lib/doers-whatsapp-native-activation')
 TOKEN = re.compile('[a-f0-9]{32}')
 PREFIX = '.doers-whatsapp-ready-'

@@ -40,9 +40,12 @@ e expõe o horário da leitura. Falha remove a observação antiga da tela. O PU
 continua reservado à política gerenciada.
 
 O leitor confere sessão conectada, PID/UID/parentesco/cmdline/executável do bridge,
-sete hashes do código auditado e configuração/fontes anteriores ao processo.
-Lê somente campos de política do ambiente do filho (o ambiente inicial do pai
-não contém o dotenv carregado depois). A consulta básica retorna contagens e
+os hashes de uma das duas versões auditadas do Hermes (0.23.1 e 1.0.8) e
+configuração/fontes anteriores ao processo. Lê os campos de política do ambiente
+do filho. Na 1.0.8, o filho não recebe mais `WHATSAPP_ALLOW_ALL_USERS`: esse campo
+vem do ambiente inicial do gateway, dos dotenvs e do YAML, e fontes que discordam
+saem como não confirmadas. A ponte 1.0.8 exige a senha da sessão também no
+`/health`; o observador só a envia depois que a ponte prova que já a conhece. A consulta básica retorna contagens e
 modos, com os dados de processo restritos ao host. YAML é parseado como dados com PyYAML já disponível
 no sistema, sem importar inicializadores Hermes. Alterações de fonte, processo,
 layout não suportado ou configuração posterior ao início tornam a consulta não

@@ -43,7 +43,8 @@ import sys
 import time
 
 from backend.whatsapp_account import paired_number
-from backend.whatsapp_status_service import ExistingWhatsAppStatus
+from backend.operations import BrokerError
+from backend.whatsapp_status_service import ExistingWhatsAppStatus, bridge_health
 
 
 MANIFEST = Path('/etc/doers/whatsapp-native-pairing-cutover.json')
@@ -236,14 +237,8 @@ class GatewayProbe:
     def health(self):
         connection = self.connection_factory('127.0.0.1', self.config.port, timeout=1.5)
         try:
-            connection.request('GET', '/health')
-            response = connection.getresponse()
-            raw = response.read(16_385)
-            if response.status != 200 or len(raw) > 16_384:
-                return None
-            value = json.loads(raw)
-            return value if isinstance(value, dict) else None
-        except (OSError, ValueError, TypeError, http.client.HTTPException):
+            return bridge_health(connection, self.config.session, self.service_uid)
+        except (BrokerError, OSError, ValueError, TypeError, http.client.HTTPException):
             return None
         finally:
             connection.close()

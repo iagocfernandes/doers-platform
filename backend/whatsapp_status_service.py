@@ -5,11 +5,14 @@ The Unix caller cannot select a URL, port, file, profile, command or credential.
 """
 import argparse
 from datetime import datetime, timezone
+import hashlib
+import hmac
 import http.client
 import json
 import math
 import os
 from pathlib import Path
+import secrets
 import socket
 import socketserver
 import stat
@@ -21,6 +24,7 @@ from backend.operations import BrokerError
 from backend.whatsapp_account import paired_number
 from backend.whatsapp_native_contacts import NativeContactRules
 from backend.whatsapp_native_groups import NativeGroupRules
+from backend.whatsapp_native_policy import read_regular
 from backend import whatsapp_pairing_contract as pairing
 
 
@@ -31,6 +35,42 @@ def identifier(value):
     except (ValueError, TypeError, AttributeError):
         raise BrokerError('invalid_change', 400) from None
     return value
+
+
+def bridge_token(session, uid):
+    """The secret Hermes 1.0 and later keeps beside this session; None for an earlier bridge."""
+    path = Path(session) / '.bridge-token'
+    if not os.path.lexists(path):
+        return None
+    raw, _ = read_regular(path, 512, uid)
+    token = raw.decode('ascii').strip()
+    if path.lstat().st_mode & 0o077 or len(token) < 32 or not token.isprintable() or ' ' in token:
+        raise ValueError('Invalid bridge token')
+    return token
+
+
+def bridge_health(connection, session, uid):
+    """GET /health. The listener proves it already holds the session's secret before receiving it."""
+    def get(path, headers):
+        connection.request('GET', path, headers=headers)
+        response = connection.getresponse()
+        raw = response.read(16385)
+        return response.status, json.loads(raw) if response.status == 200 and len(raw) <= 16384 else None
+
+    headers, token = {}, bridge_token(session, uid)
+    if token is not None:
+        challenge = secrets.token_urlsafe(24)
+        status, answer = get('/auth-proof', {'X-Hermes-Bridge-Challenge': challenge})
+        if status == 200:
+            proof = answer.get('authProof') if isinstance(answer, dict) else None
+            expected = hmac.new(token.encode(), challenge.encode(), hashlib.sha256).hexdigest()
+            if not isinstance(proof, str) or not hmac.compare_digest(proof.encode(), expected.encode()):
+                return None
+            headers = {'Authorization': 'Bearer ' + token}
+        elif status != 404:  # After a rollback the file stays, but the earlier bridge has no such route.
+            return None
+    _, data = get('/health', headers)
+    return data if isinstance(data, dict) else None
 
 
 class ExistingWhatsAppStatus:
@@ -85,13 +125,8 @@ class ExistingWhatsAppStatus:
     def connected_health(self):
         connection = self.connection_factory('127.0.0.1', self.port, timeout=1.5)
         try:
-            connection.request('GET', '/health')
-            response = connection.getresponse()
-            raw = response.read(16385)
-            if response.status != 200 or len(raw) > 16384:
-                return None
-            data = json.loads(raw)
-            if (isinstance(data, dict) and data.get('session') == self.expected_session and
+            data = bridge_health(connection, self.expected_session, self.state_uid)
+            if (data is not None and data.get('session') == self.expected_session and
                     data.get('status') == 'connected' and
                     (self.bridge_hash is None or data.get('scriptHash') == self.bridge_hash) and
                     ('authenticated' not in data or data['authenticated'] is True)):
@@ -114,7 +149,7 @@ class ExistingWhatsAppStatus:
             elif native == 'connected':
                 try:
                     connected = self.bridge_connected()
-                except (OSError, ValueError, TypeError, http.client.HTTPException):
+                except (BrokerError, OSError, ValueError, TypeError, http.client.HTTPException):
                     connected = False
                 state, reason = ('connected', None) if connected else ('error', 'bridge_unavailable')
         return dict(id='whatsapp', state=state, configured=True,

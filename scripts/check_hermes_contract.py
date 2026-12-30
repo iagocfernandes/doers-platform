@@ -198,12 +198,12 @@ def check_outside_imports(source, home):
 
 def changed_pins(source):
     """Arquivos do Hermes cuja impressão exata as telas de WhatsApp do Steve exigem."""
-    from backend.whatsapp_native_contacts import CONTACT_GATE_PINS
-    from backend.whatsapp_native_groups import GROUP_GATE_PINS
+    from backend.whatsapp_native_contacts import CONTACT_GATE_PINS, CONTACT_GATE_PINS_108
     from backend.whatsapp_native_policy import PINS
-    return sorted(name for name, digest in {**PINS, **GROUP_GATE_PINS, **CONTACT_GATE_PINS}.items()
-                  if name not in STEVE_EDITS and not ((source / name).is_file() and
-                                                      hashlib.sha256((source / name).read_bytes()).hexdigest() == digest))
+    changed = [sorted(name for name, digest in pins.items() if name not in STEVE_EDITS and not (
+        (source / name).is_file() and hashlib.sha256((source / name).read_bytes()).hexdigest() == digest))
+        for pins in ({**PINS, **CONTACT_GATE_PINS}, CONTACT_GATE_PINS_108)]
+    return min(changed, key=len)  # Uma das versões revisadas basta, mas inteira.
 
 
 def main():

@@ -34,7 +34,10 @@ coordenação com Iago.
    Prepare também `/etc/doers/whatsapp-native-pairing-cutover.json` como root,
    modo `0600`. Use `schema: 1`, os IDs `organization_id` e
    `agent_id` da unit, `session` e `gateway_state` absolutos, `port: 3000`,
-   `bridge_script_hash` com os primeiros 16 hex do SHA aprovado e
+   `bridge_script_hash` com os primeiros 16 hex do SHA aprovado (na 1.0.8,
+   o `scriptHash` do `/health` cobre `bridge.js` e `bridge_auth.js`; o
+   [roteiro para religar](../operacao/janelas/religar-tela-whatsapp-1.0.8.md)
+   mostra como calcular) e
    `version_file` absoluto com `version_sha256` do manifesto de release
    root-owned. Use os caminhos reais, sem aliases ou symlinks.
 4. Na publicação, rode `systemd-tmpfiles --create doers-whatsapp-pairing.tmpfiles.conf`
