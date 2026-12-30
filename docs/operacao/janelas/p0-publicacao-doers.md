@@ -817,7 +817,7 @@ Release `c6c3346cc14dd7708ed1cf0b2e54afa79b3b28ef`, entre 00:42:21 e 00:43:30 UT
 
 Ensaio P0 no commit exato: [52646876001](https://github.com/iagocfernandes/doers-platform/actions/runs/52646876001), aprovado. Mesclagem e publicação autorizadas pelo titular.
 
-**A troca:** concluída, sem volta automática. Dos contêineres do servidor, só o do painel de teste mudou. Conversas, modelos e Skills iguais; os três serviços ativos com o código do commit. Os 181 arquivos conferidos da tela têm o mesmo SHA-256 do commit.
+**A troca:** concluída, sem volta automática. Dos contêineres do servidor, só o do painel de teste mudou. Conversas e modelos iguais; os três serviços ativos com o código do commit. Os 181 arquivos conferidos da tela têm o mesmo SHA-256 do commit.
 
 **Volta:** para `c6e7430` ou `30d77b8`, sem perda. Vale a regra da 33ª para versões anteriores a elas.
 
