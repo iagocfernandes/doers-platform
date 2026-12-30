@@ -57,7 +57,8 @@ class _ServiceInfoCache:
 
 
 class OperationClient:
-    operation_timeouts = {}
+    # An action in a connected app waits for that app. The service behind it gives up first, at 44 seconds.
+    operation_timeouts = {'connected_action': 53}
     _service_info_cache = {}
 
     def __init__(self, socket_path):

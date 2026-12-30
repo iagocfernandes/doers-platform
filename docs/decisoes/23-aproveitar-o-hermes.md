@@ -86,6 +86,8 @@ Antes da troca real: instalar a 1.0.8 com Slack, MCP e Google, que a instalaçã
 
 O plugin [`doers-painel`](../../deploy/hermes_plugin/doers-painel/__init__.py) leva ao agente as consultas das contas conectadas no painel, sem alterar arquivo do Hermes. **Instalado no Steve e no Snoop em 23/12/2026.**
 
+A versão 1.2.0 acrescenta `doers_aplicativos`, para usar qualquer aplicativo conectado ([decisão 29](29-aplicativos-conectados.md)). As consultas seguem iguais.
+
 Ele oferece uma ferramenta, `doers_consultas`: sem parâmetros, lista as consultas liberadas naquela conversa; com o nome, executa. O plugin não decide quem pode. Ele repassa a identidade dada pelo Hermes aos serviços que já existem (Office, no painel; relay, no WhatsApp), que conferem pessoa, agente e conexão a cada chamada.
 
 Provado com o gateway real da 0.23.1 e da 1.0.8, com modelo, contas e WhatsApp falsos ([teste](../../scripts/native-doers-plugin-smoke.py), que roda no Hermes Compat):

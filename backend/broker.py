@@ -849,13 +849,15 @@ def turns(broker, server_class):
     """How a service takes turns: one request at a time, as always.
 
     A service may name `side_operations`, which wait for another service. Those take turns only among
-    themselves, so who asked for something slow does not make everybody else wait.
+    themselves, so who asked for something slow does not make everybody else wait. Its `free_operations`
+    take no turn: the service itself makes them safe to run together.
     """
-    side = getattr(broker, 'side_operations', None)
-    if not isinstance(side, frozenset):
+    side, free = (getattr(broker, name, None) for name in ('side_operations', 'free_operations'))
+    side, free = (names if isinstance(names, frozenset) else frozenset() for names in (side, free))
+    if not side | free:
         return server_class, lambda _operation: contextlib.nullcontext()
     main, aside = threading.Lock(), threading.Lock()
-    return SideServer, lambda operation: aside if operation in side else main
+    return SideServer, lambda operation: contextlib.nullcontext() if operation in free else aside if operation in side else main
 
 
 @contextlib.contextmanager
@@ -885,7 +887,7 @@ def broker_listener(broker, socket_path, peer_uid, *, whatsapp_relay=False):
                                     'office_work_workspace_databases_create', 'office_work_workspace_databases_update',
                                     'office_work_workspace_databases_record_create', 'office_work_workspace_databases_record_update',
                                     'office_work_workspace_databases_view_create', 'office_work_workspace_databases_view_update',
-                                    'rule_action', 'office_channel_post', 'workspace_tool', *ROUTINE_TEXT)
+                                    'rule_action', 'office_channel_post', 'workspace_tool', 'connected_action', *ROUTINE_TEXT)
                 if len(raw) > 16384 and body.get('operation') not in large_operations:
                     raise BrokerError('invalid_change', 400)
                 with turn(body.get('operation')):

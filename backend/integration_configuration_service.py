@@ -17,6 +17,7 @@ from backend.operations import BrokerError, OperationClient
 from backend.supabase_mcp_contract import OPERATIONS as SUPABASE_MCP_OPERATIONS, unavailable, validate_parameters
 from backend.tenant_integration_broker import IntegrationBroker, ProfileInventory, canonical_uuid
 from backend.whatsapp_account import verified_number
+from backend.connected_actions import OPERATION as CONNECTED_ACTION
 from backend.whatsapp_native_contacts import validate_contact_change
 from backend.whatsapp_native_groups import validate_group_change
 from backend import whatsapp_pairing_contract as pairing
@@ -45,7 +46,7 @@ TRUSTED_READ_OPERATIONS = frozenset(('integration_read_tools', 'integration_read
 class LegacyIntegrationClient(OperationClient):
     # The guided broker budgets 9s. Leave time inside the outer 12s transport
     # for the independent channel observer and the final response projection.
-    operation_timeouts = {operation: 9.5 for operation in LEGACY_OPERATIONS | SUPABASE_MCP_OPERATIONS.keys()}
+    operation_timeouts = {operation: 9.5 for operation in LEGACY_OPERATIONS | SUPABASE_MCP_OPERATIONS.keys()} | {CONNECTED_ACTION: 50}
 
 
 class WhatsAppObservationClient(OperationClient):
@@ -170,6 +171,9 @@ class DisabledBridge:
 
 
 class IntegrationConfigurationService:
+    # Only forwarded, to the service that has the accounts.
+    free_operations = frozenset((CONNECTED_ACTION,))
+
     def __init__(self, bindings, data_directory, legacy_client_factory=LegacyIntegrationClient,
                  whatsapp_status_client_factory=WhatsAppObservationClient,
                  profile_source_factory=OperationClient, agent_bindings_file='',
@@ -237,6 +241,13 @@ class IntegrationConfigurationService:
         profile_id = self.inventories[identity].require(profile_id)
         if not isinstance(operation, str):
             raise BrokerError('invalid_change', 400)
+        if operation == CONNECTED_ACTION:
+            if idempotency_key is not None or set(kwargs) != {'action', 'arguments', 'turn'}:
+                raise BrokerError('invalid_change', 400)
+            legacy = self.legacy_clients.get(identity)
+            if legacy is None:
+                raise BrokerError('integration_unavailable', 503)
+            return legacy.request(operation, *identity, profile_id=profile_id, actor_id=actor_id, **kwargs)
         if operation in SUPABASE_MCP_OPERATIONS:
             if idempotency_key is not None:
                 raise BrokerError('invalid_change', 400)
