@@ -1,10 +1,10 @@
 # Janela: religar a tela do WhatsApp com o Hermes 1.0.8
 
-**Preparada em 30/12/2026. Não executada: depende do ok do titular.**
+**Executada em 30/12/2026, com o ok do titular. Os três serviços estão ligados.** O resultado está no fim.
 
 A conversa do Steve pelo WhatsApp já funciona. Esta janela só devolve a tela **Canais → WhatsApp** do painel. Nenhum agente reinicia e nenhum contêiner de cliente é tocado.
 
-O código foi provado em cópia, com as duas versões do Hermes e uma conexão falsa do WhatsApp. No servidor, nada foi executado ainda.
+O código foi provado antes em cópia, com as duas versões do Hermes e uma conexão falsa do WhatsApp.
 
 ## O que muda na leitura
 
@@ -14,7 +14,7 @@ O código foi provado em cópia, com as duas versões do Hermes e uma conexão f
 | Arquivos do Hermes | Pasta comum | Pasta comum ou o atalho criado na troca de versão |
 | Quem fala no privado | Ajuste lido na ponte | Ajuste lido no Hermes, de todas as fontes dele. Se elas discordam, a tela mostra "não confirmado" |
 
-## Como está no servidor
+## Como estava no servidor
 
 Lido em 30/12/2026, sem mudar nada:
 
@@ -115,3 +115,14 @@ sudo systemctl disable --now doers-whatsapp-native-activation.timer doers-whatsa
 Devolver as cópias guardadas e rodar `sudo systemctl daemon-reload`. A pasta antiga continua no lugar. A tela volta a ficar indisponível, e a conversa pelo WhatsApp continua.
 
 Se o Hermes voltar para a 0.23.1, estes serviços também precisam das units e dos valores antigos: o código serve às duas versões, mas o Node e os resumos são outros.
+
+## Resultado, 30/12/2026
+
+- Código do commit `747c653` (PR #204), em `/srv/doers/platform/releases/steve-whatsapp-tela-747c653a217bf88b224991930e82e3caa7f920c5/observer`. Os 18 arquivos têm o mesmo SHA-256 do commit.
+- Revisão independente feita pela sessão que executou a janela, que não escreveu o código. Nenhum defeito encontrado.
+- **Leitura:** conectado, permissões confirmadas pelo Hermes. Foi conferida pelo serviço, só com situação e contagens; nenhum número ou contato saiu do servidor.
+- **Código de conexão e conclusão:** ligados, sem erro no registro. Nenhuma conexão pendente antes de cada um.
+- O Steve não reiniciou: mesmo processo antes e depois. Nenhum contêiner mudou.
+- Cópia para a volta: `/var/lib/doers-tela-whatsapp-copia-747c653a217bf88b224991930e82e3caa7f920c5/copia.tgz`, só do root.
+
+**Ainda não comprovado:** a tela aberta no painel com a conta do titular, e uma conexão nova por código.
