@@ -43,7 +43,7 @@ Lido em 30/12/2026, sem mudar nada:
 
 ## Publicar com os serviços parados
 
-1. Criar a pasta nova `/srv/doers/platform/releases/steve-whatsapp-tela-<commit>/observer`, do root e sem escrita para os outros. Ela recebe a pasta `vendor` atual e os mesmos arquivos de `backend` e `deploy` da pasta antiga, agora na versão do commit aprovado. A pasta antiga fica como está.
+1. Criar a pasta nova `/srv/doers/platform/releases/steve-whatsapp-tela-<commit>/observer`, do root e sem escrita para os outros. Ela recebe a pasta `vendor` atual e os mesmos arquivos de `backend` e `deploy` da pasta antiga, agora na versão do commit aprovado, mais `backend/service_protocol.py`, que a pasta antiga não tem e o código novo exige. A pasta antiga fica como está.
 2. Conferir o resumo de cada arquivo contra o commit e a importação dos três módulos.
 3. Trocar somente estas linhas:
 
