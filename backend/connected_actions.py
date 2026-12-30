@@ -85,16 +85,23 @@ class Limit:
         self.end, self.socket, self.lock = end, None, threading.Lock()
         self.timer = threading.Timer(max(0, end - time.monotonic()), self.cut)
         self.timer.daemon = True
-        self.timer.start()
+        try:
+            self.timer.start()
+        except RuntimeError:  # No thread left.
+            raise NotSent from None
 
     def trace(self, event, info):
         if event != 'connection.connect_tcp.complete':
             return
-        if time.monotonic() >= self.end:  # Finding the address took all the time, and the request was not written yet.
-            raise NotSent
         with self.lock:
-            # Another handle of the same connection: TLS takes the first one over.
-            self.socket = info['return_value'].get_extra_info('socket').dup()
+            # Nothing was written yet: when finding the address took all the time or there is no handle left, nothing is sent.
+            if time.monotonic() >= self.end:
+                raise NotSent
+            try:
+                # Another handle of the same connection: TLS takes the first one over.
+                self.socket = info['return_value'].get_extra_info('socket').dup()
+            except OSError:
+                raise NotSent from None
 
     def cut(self):
         with self.lock:

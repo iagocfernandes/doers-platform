@@ -9,13 +9,13 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import httpx
 
 from backend.connected_action_risk import ACCESS, DELETE, PAY, SEND, UNKNOWN, agreed, classify, recipients, wording
-from backend.connected_actions import CODES, OPERATION, UNSURE, fit
+from backend.connected_actions import CODES, OPERATION, UNSURE, Limit, NotSent, fit
 from backend.guided_integration_service import GuidedIntegrationService
 from backend.office_media import OfficeMedia
 from backend.operations import BrokerError, OperationClient
@@ -440,6 +440,17 @@ class ConnectedActionsTests(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 2.5)
         self.assertEqual(asked, [b'POST'])
         self.assertLessEqual(threading.active_count(), before)
+
+    def test_without_a_time_limit_nothing_is_sent(self):
+        self.run_tool('GMAIL_CREATE_EMAIL_DRAFT', subject='Antes')
+        with patch('backend.connected_actions.threading.Timer.start', side_effect=RuntimeError('x')):
+            self.assertIn('nada foi feito', self.run_tool('GMAIL_CREATE_EMAIL_DRAFT', subject='Oi')['erro'])
+        self.assertEqual((len(self.executed), self.log()[-1]['state']), (1, 'failed'))
+        limit = Limit(time.monotonic() + 5)
+        self.addCleanup(limit.close)
+        stream = SimpleNamespace(get_extra_info=lambda _: SimpleNamespace(dup=Mock(side_effect=OSError(24, 'x'))))
+        with self.assertRaises(NotSent):
+            limit.trace('connection.connect_tcp.complete', {'return_value': stream})
 
     def test_every_hosted_service_has_the_action_its_card_promises(self):
         turn = dict(conversation='c', message='m', text='', shown=[])
