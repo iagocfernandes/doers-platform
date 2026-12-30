@@ -129,7 +129,7 @@ test('a channel archived meanwhile is never changed for another',async()=>{for(c
  const channels=[...only?[]:[{id:GERAL,name:'geral',unread:false}],{id:VENDAS,name:'vendas',unread:false}],ui=await open({channels});
  await ui.click(SEND);if(!only)await ui.pick(VENDAS);channels.pop();
  document.dispatchEvent(new window.Event('visibilitychange'));await settle();
- assert.equal(ui.one('.cs-pane'),null);assert.equal(ui.one('.cv-told').textContent,'Este canal não está mais disponível. Nada foi enviado.');assert.deepEqual(ui.sent(),[]);
+ assert.equal(ui.one('.cs-pane'),null);assert.equal(ui.one('.cv-told').textContent,'Este canal não está mais disponível.');assert.deepEqual(ui.sent(),[]);
  ui.close();
 }});
 test('an answer given before a guidance also goes',async()=>{

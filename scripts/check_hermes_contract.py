@@ -38,6 +38,7 @@ PASSED = {
 }
 # Caminho alternativo já tratado no nosso código: ausência não é quebra.
 FALLBACKS = {
+    ('backend/agent_profiles.py', 'terminal_backends.file_sync', 'FileSyncManager'): 'sem ele, a sala do agente não liga',
     ('backend/memory_view.py', 'tools.memory_tool', 'MemoryStore'): 'usado só quando tools.memory_tool_store falta',
 }
 # O que usamos sem importar: arquivos, rotas do gateway e o recibo de cada execução.

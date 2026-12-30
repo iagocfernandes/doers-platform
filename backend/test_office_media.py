@@ -1,11 +1,16 @@
 import base64
+import contextlib
+import errno
 import hashlib
 import io
 import json
 import os
+import stat
 import struct
 import tempfile
 import threading
+import tracemalloc
+import types
 import unittest
 import wave
 import zipfile
@@ -14,7 +19,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from backend.office_actions import OfficeActions
-from backend.office_media import CHUNK_SIZE, MAX_FILE_SIZE, OfficeMedia, validate_content
+from backend.office_media import CHUNK_SIZE, MAX_FILE_SIZE, MAX_PARSED_JSON, OfficeMedia, validate_content
 from backend.operations import BrokerError
 from backend.test_office_actions import FakeNative
 from backend.test_platform import ORG_A, ORG_B, AGENT_A, AGENT_B, USER_A, USER_B
@@ -52,6 +57,126 @@ class OfficeMediaTests(unittest.TestCase):
         body = {'kind': 'chat', 'profile_ids': ['default'], 'message': message,
                 'attachment_ids': list(attachment_ids), 'idempotency_key': str(uuid4()), **extra}
         return body, self.request('office_create', body=body)
+
+    def room(self, profile):
+        self.office.media.rooms = Path(self.temp.name).resolve() / 'salas'
+        folder = self.office.media.rooms / profile / 'disco/entregas'
+        folder.mkdir(parents=True)
+        (folder / '.ativa').touch()
+        return folder
+
+    def test_an_agent_with_a_room_receives_and_delivers_only_in_its_own_folder(self):
+        inside, plain = 'agent-' + 'a' * 16, 'agent-' + 'b' * 16
+        room = self.room(inside)
+        self.office.bindings[(ORG_A, AGENT_A)] = frozenset(('default', inside, plain))
+        self.office._refresh_profiles = lambda _context: None
+        self.office.media.audio_python = self.office.media.audio_helper = '/opt/voz'
+        self.create([self.upload()], 'Faça o PDF', profile_ids=[inside])
+        self.office.tick()
+        run = self.office.db.execute('SELECT * FROM office_runs').fetchone()
+        sent = self.native.calls[-1][4]
+        self.assertIn(str(room / run['id'] / 'outbox'), sent['instructions'])
+        self.assertIn('sala de trabalho', sent['instructions'])
+        self.assertNotIn('/opt/voz', sent['instructions'] + sent['input'])
+        self.assertEqual((next((room / run['id'] / 'inbox').iterdir())).read_text(), 'actual document')
+        self.assertFalse((self.office.media.root / run['id']).exists())
+        (room / run['id'] / 'outbox' / 'nota.md').write_text('# Pronto')
+        self.native.complete('MEDIA:' + str(room / run['id'] / 'outbox' / 'nota.md'))
+        self.office.tick()
+        row = self.office.db.execute("SELECT * FROM office_media WHERE direction='outgoing'").fetchone()
+        self.assertEqual((row['filename'], row['agent']), ('nota.md', AGENT_A))
+        # Deleting looks in the rooms too, and never through a link.
+        self.office.media.drop_copies([(run['id'], 'outbox', 'nota.md', row['sha256'])])
+        self.assertFalse((room / run['id'] / 'outbox' / 'nota.md').exists())
+        (room / 'elsewhere').mkdir()
+        other = str(uuid4())
+        (room / other).symlink_to(room / 'elsewhere')
+        self.assertEqual(self.office.media.folders(other), [])
+        self.assertEqual(self.office.media.folders(run['id']), [room / run['id']])
+
+    def test_what_a_room_leaves_never_stops_the_answer_or_the_others(self):
+        inside = 'agent-' + 'a' * 16
+        room = self.room(inside)
+        self.office.bindings[(ORG_A, AGENT_A)] = frozenset(('default', inside))
+        self.office._refresh_profiles = lambda _context: None
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, 'w') as archive:
+            archive.writestr('[Content_Types].xml', 'x')
+            archive.writestr('word/document.xml', 'x')
+        broken = bytearray(buffer.getvalue())
+        broken[broken.find(b'PK\x01\x02') + 6] = 99  # asks for a ZIP version that does not exist
+        scandir, fchmod = os.scandir, os.fchmod
+
+        def spoiled(outbox):
+            (outbox / 'texto.docx').write_bytes(broken)
+            (outbox / 'nota.md').write_text('# Pronto')
+
+        def again(outbox):
+            outbox.rmdir()
+            outbox.mkdir()
+            (outbox / 'nota.md').write_text('# Pronto')
+
+        def link(outbox):
+            outbox.rmdir()
+            outbox.symlink_to(self.temp.name)
+
+        @contextlib.contextmanager
+        def not_utf8(folder):  # Linux gives names like this one; macOS cannot store them
+            with scandir(folder) as entries:
+                yield iter([types.SimpleNamespace(name=os.fsdecode(b'\xff.txt')), *entries])
+
+        for leave, files in ((spoiled, ['nota.md']), (again, ['nota.md']), (link, [])):
+            with self.subTest(leave.__name__):
+                _, data = self.create(message='Faça', profile_ids=[inside])
+                self.office.tick()
+                run = self.office.db.execute('SELECT * FROM office_runs WHERE conversation=?', (data['conversation_id'],)).fetchone()
+                outbox = room / run['id'] / 'outbox'
+                leave(outbox)
+                made = outbox.stat().st_ino
+                other = os.geteuid() + 1
+
+                def fstat(descriptor, real=os.fstat, made=made, foreign=leave is again):
+                    info = real(descriptor)
+                    return types.SimpleNamespace(st_uid=other) if foreign and info.st_ino == made and stat.S_ISDIR(info.st_mode) else info
+
+                def refuse(descriptor, mode, real=os.fstat, made=made, foreign=leave is again):
+                    if foreign and real(descriptor).st_ino == made:
+                        raise PermissionError(1, 'not the owner')
+                    fchmod(descriptor, mode)
+                self.native.complete('Pronto MEDIA:nota.md')
+                with patch('os.scandir', not_utf8), patch('os.fstat', fstat), patch('os.fchmod', refuse):
+                    self.office.tick()
+                answer = self.request('office_get', conversation_id=data['conversation_id'])['conversations'][0]
+                self.assertEqual((answer['runs'][0]['status'], answer['messages'][-1]['text']), ('completed', 'Pronto'))
+                self.assertEqual([item['name'] for item in answer['messages'][-1].get('attachments') or []], files)
+        # Even something nobody foresaw stays with the run that has it.
+        _, bad = self.create(message='Primeira', profile_ids=[inside])
+        _, good = self.create(message='Segunda')
+        advance = self.office._advance
+
+        def fail_one(run, stopping=False):
+            if run['conversation'] == bad['conversation_id']:
+                raise RuntimeError('unforeseen')
+            return advance(run, stopping)
+        with patch.object(self.office, '_advance', fail_one), self.assertRaises(RuntimeError):
+            self.office.tick()
+        started = dict(self.office.db.execute('SELECT conversation,native_run IS NOT NULL FROM office_runs').fetchall())
+        self.assertEqual((started[bad['conversation_id']], started[good['conversation_id']]), (0, 1))
+
+    def test_only_agents_made_by_the_panel_without_a_room_are_text_only(self):
+        inside, plain, linked = ('agent-' + letter * 16 for letter in 'abc')
+        room = self.room(inside)
+        (self.office.media.rooms / linked).symlink_to(room.parent.parent)
+        everyone = ('default', 'tobi', inside, plain, linked)
+        self.assertEqual(self.office.media.text_only(everyone), [plain, linked])
+        self.office.bindings[(ORG_A, AGENT_A)] = frozenset(('default', inside, plain))
+        self.office._refresh_profiles = lambda _context: None
+        self.create(message='Inclua a colega na apresentação')
+        self.office.tick()
+        context = json.loads(self.native.calls[-1][4]['instructions'].rsplit('\n', 1)[1])
+        self.assertEqual(context['text_only_profile_ids'], [plain])
+        (room / '.ativa').unlink()
+        self.assertEqual(self.office.media.text_only((inside,)), [inside])
 
     def test_chunked_upload_resume_replay_checksum_and_durable_download(self):
         data = ('dados reais 😀\n' * 1500).encode()
@@ -402,6 +527,60 @@ class OfficeMediaTests(unittest.TestCase):
         result = self.request('office_list')['conversations'][0]
         self.assertEqual(result['status'], 'failed')
         self.assertEqual(result['runs'][0]['error_code'], 'native_office_rejected')
+
+    def test_checking_a_file_never_takes_much_more_memory_than_the_file(self):
+        entry = struct.pack('<4s4B4HL2L5H2L', b'PK\x01\x02', 20, 0, 20, 0, 0, 0, 0, 33, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0) + b'a'
+        count = (MAX_FILE_SIZE - 100) // len(entry)
+        directory = entry * count
+        crowded = (directory + struct.pack('<4sQ2H2L4Q', b'PK\x06\x06', 44, 45, 45, 0, 0, count, count, len(directory), 0) +
+                   struct.pack('<4sLQL', b'PK\x06\x07', 0, len(directory), 1) +
+                   struct.pack('<4s4H2LH', b'PK\x05\x06', 0, 0, 65535, 65535, 0xffffffff, 0xffffffff, 0))
+        for name, data, accepted in (('a.json', b'[' + b'[],' * ((MAX_FILE_SIZE - 8) // 3) + b'0]', True),
+                                     ('b.json', b'[' + b'[],' * (MAX_PARSED_JSON // 3 - 2) + b'0]', True),
+                                     ('a.txt', ('😀' + 'x' * 100).encode() * (MAX_FILE_SIZE // 104), True),
+                                     ('a.docx', crowded, False)):
+            with self.subTest(name):
+                self.assertLessEqual(len(data), MAX_FILE_SIZE)
+                tracemalloc.start()
+                try:
+                    with contextlib.nullcontext() if accepted else self.assertRaises(BrokerError):
+                        validate_content(name, data)
+                    self.assertLess(tracemalloc.get_traced_memory()[1], 48 * 1024 * 1024)
+                finally:
+                    tracemalloc.stop()
+        for data in (b'{"a":', b'\xff', b'[1]\x00', b' ' * MAX_PARSED_JSON + b'\xe2\x82'):
+            with self.assertRaises(BrokerError):
+                validate_content('a.json', data)
+        validate_content('a.json', b'\xef\xbb\xbf{"a": 1}')
+
+    def test_a_full_room_tells_the_person_instead_of_waiting(self):
+        inside = 'agent-' + 'a' * 16
+        room = self.room(inside)
+        self.office.bindings[(ORG_A, AGENT_A)] = frozenset(('default', inside))
+        self.office._refresh_profiles = lambda _context: None
+        mkdir = os.mkdir
+
+        def full(name, mode=0o777, *, dir_fd=None):
+            raise OSError(errno.ENOSPC, 'full')
+
+        def status(profile):
+            _, data = self.create(message='Olá', profile_ids=[profile])
+            with patch('os.mkdir', full):
+                self.office.tick()
+            run = self.request('office_get', conversation_id=data['conversation_id'])['conversations'][0]['runs'][0]
+            return run['status'], run['error_code']
+        self.assertEqual(status(inside), ('failed', 'agent_room_full'))
+        self.assertEqual(self.native.calls, [])
+        # The server's own disk is another matter: the request is kept and tried again.
+        self.assertEqual(status('default'), ('queued', 'native_office_unavailable'))
+        self.assertIs(os.mkdir, mkdir)
+        # An attachment that no longer fits ends the same way.
+        _, data = self.create([self.upload()], 'Leia', profile_ids=[inside])
+        with patch('os.fsync', side_effect=OSError(errno.ENOSPC, 'full')):
+            self.office.tick()
+        run = self.request('office_get', conversation_id=data['conversation_id'])['conversations'][0]['runs'][0]
+        self.assertEqual((run['status'], run['error_code']), ('failed', 'agent_room_full'))
+        self.assertTrue(room.is_dir())
 
     def test_office_documents_are_containers_without_path_traversal(self):
         for name, prefix in [('file.docx', 'word/'), ('file.xlsx', 'xl/'), ('file.pptx', 'ppt/')]:

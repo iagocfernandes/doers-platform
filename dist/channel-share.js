@@ -42,7 +42,7 @@ export function createChannelShare(host,{ask,channels,message,agentName,cards,re
   const answer=message(open),channel=target(),hub=host.querySelector('.oa-hub'),container=host.querySelector('.oa-workspace');
   if(loadedContext!==context()){close();return;}
   // It never changes to another channel by itself: the next click would send it to a place nobody chose.
-  if(!channel){close();if(!busy)tell('Este canal não está mais disponível. Nada foi enviado.');return;}
+  if(!channel){close();if(!busy)tell('Este canal não está mais disponível.');return;}
   if(!answer){close();return;}
   if(!hub||!container)return;
   if(!pane){

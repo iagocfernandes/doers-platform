@@ -112,8 +112,7 @@ class OfficeArchive:
         if self.office.media.root is None or not shutil.rmtree.avoids_symlink_attacks:
             return
         for run in runs:
-            folder = self.office.media.root / run
-            if folder.is_dir() and not folder.is_symlink():
+            for folder in self.office.media.folders(run):
                 shutil.rmtree(folder, ignore_errors=True)
 
     def forget(self, sessions):

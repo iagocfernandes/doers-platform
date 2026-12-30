@@ -9,6 +9,8 @@ on:
       - "deploy/chief_whatsapp/**"
       - "deploy/fazenda_control/**"
       - "deploy/hermes_plugin/**"
+      - "deploy/agent-room/**"
+      - "deploy/ops/sala-do-agente.py"
       - "scripts/check_hermes_contract.py"
       - "scripts/native-*.py"
       - ".github/workflows/hermes.yml"
@@ -91,3 +93,7 @@ jobs:
       - name: Channel routines through the real scheduler with a fake model
         if: ${{ !cancelled() }}
         run: '"$PY" scripts/native-channel-routines-smoke.py "$HERMES"'
+
+      - name: An agent's work room through the real gateway and a real container
+        if: ${{ !cancelled() }}
+        run: '"$PY" scripts/native-agent-room-smoke.py "$HERMES"'
