@@ -1,0 +1,18 @@
+# A sala não tem rede: o Hermes chega por um socket, e só com a chave desta sala.
+HostKey /etc/sala/chave-da-sala
+AuthorizedKeysFile /etc/sala/quem-entra
+AllowUsers sala
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+UsePAM no
+PidFile none
+PrintMotd no
+# O Hermes usa uma conexão só para várias ações ao mesmo tempo.
+MaxSessions 64
+AllowTcpForwarding no
+AllowStreamLocalForwarding no
+AllowAgentForwarding no
+PermitTunnel no
+X11Forwarding no
+PermitUserEnvironment no
+SetEnv LANG=C.UTF-8 MPLCONFIGDIR=/tmp/matplotlib PYTHONDONTWRITEBYTECODE=1

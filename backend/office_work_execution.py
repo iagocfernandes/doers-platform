@@ -55,7 +55,7 @@ class OfficeWorkExecution:
         visible = not gone and (context is None or context == (row['organization'], row['agent'], row['actor']))
         error = row['error'] or (run['error'] if run else None)
         public_errors = frozenset(('profile_verification_unavailable', 'profile_unavailable', 'office_busy',
-                                  'native_office_unavailable', 'recovery_expired', 'work_execution_output_missing',
+                                  'native_office_unavailable', 'agent_room_full', 'recovery_expired', 'work_execution_output_missing',
                                   REVOKED, ACCESS_UNAVAILABLE))
         if not visible and error not in public_errors:
             error = 'work_execution_failed' if error else None

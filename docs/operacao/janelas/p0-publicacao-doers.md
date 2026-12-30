@@ -759,6 +759,18 @@ Ensaio P0 no commit exato: [52552502983](https://github.com/iagocfernandes/doers
 
 **Ainda não comprovado nesta release:** duas pessoas reais com acessos diferentes no mesmo canal; celular físico, Safari e leitor de tela.
 
+## Trigésima primeira publicação, 29/12/2026
+
+Release `3bb178a70275503ddcdc871486806ae19cb124a4`, às 16:33 UTC (13:33 em Brasília), no painel de teste da Doers. Substitui `6fd84c3`. Traz o ["Enviar ao canal"](../../decisoes/26-conversas-e-canais.md) (PR #187). Nenhuma migration no Supabase; uma coluna nova na base local dos canais.
+
+Ensaio P0 no commit exato: [52563477738](https://github.com/iagocfernandes/doers-platform/actions/runs/52563477738), aprovado. O [primeiro](https://github.com/iagocfernandes/doers-platform/actions/runs/52562969807) parou antes de carregar a release, porque a porta 443 da máquina do GitHub já estava em uso.
+
+**A troca:** concluída, sem volta automática. Dos contêineres do servidor, só o do painel de teste mudou. Conversas e modelos iguais. Os 145 arquivos conferidos da tela têm o mesmo SHA-256 do commit.
+
+**Teste do titular:** pendente.
+
+**Ainda não comprovado nesta release:** "Enviar ao canal" com o Steve real; duas pessoas reais com acessos diferentes no mesmo canal; celular físico, Safari e leitor de tela.
+
 ## Trigésima segunda publicação, 29/12/2026
 
 Release `5ac1455d8871df3432e47c572029f183de450552`, entre 16:46:46 e 16:47:56 UTC (13:47 em Brasília), no painel de teste da Doers. Substitui `3bb178a`. Dá às páginas do Work a [aparência da etapa 1A](../../specs/guia-de-interface.md) (PR #186) e passa a [ler links, sublinhado e cores](../../specs/formatos-de-pagina.md), sem ainda criá-los (PR #188). Nenhuma migration no Supabase.
