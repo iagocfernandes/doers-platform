@@ -810,3 +810,17 @@ Ensaio P0 no commit exato: [52642019540](https://github.com/iagocfernandes/doers
 **Ao ligar a primeira sala:** pôr `rooms_root` na configuração do Office, instalar o `doers-office.service` atualizado e conferir memória, espaço em disco e se o Office em execução enxerga o disco da sala.
 
 **Ainda não comprovado nesta release:** uma conversa real com arquivos depois da troca; a sala no servidor.
+
+## Trigésima quinta publicação, 29/12/2026
+
+Release `c6c3346cc14dd7708ed1cf0b2e54afa79b3b28ef`, entre 00:42:21 e 00:43:30 UTC de 30/12 (21:42 de 29/12 em Brasília), no painel de teste da Doers. Substitui `c6e7430`. Consertos do Work (PR #193): o registro aberto ao lado fica preso à tela quando a página rola, o ícone muda pelo menu dos três pontinhos e uma página não abre mais com o primeiro bloco marcado. Só a tela mudou; nada no servidor nem no banco.
+
+Ensaio P0 no commit exato: [52646876001](https://github.com/iagocfernandes/doers-platform/actions/runs/52646876001), aprovado. Mesclagem e publicação autorizadas pelo titular.
+
+**A troca:** concluída, sem volta automática. Dos contêineres do servidor, só o do painel de teste mudou. Conversas e modelos iguais; os três serviços ativos com o código do commit. Os 181 arquivos conferidos da tela têm o mesmo SHA-256 do commit.
+
+**Volta:** para `c6e7430` ou `30d77b8`, sem perda. Vale a regra da 33ª para versões anteriores a elas.
+
+**No painel, com a conta do titular:** com a página rolada, o registro ao lado ocupou a altura da tela e ficou parado; a home abriu sem bloco marcado; o menu de uma página abriu o seletor de ícone. Nenhum ícone foi trocado nessa conferência.
+
+**Ainda não comprovado nesta release:** gravar um ícone pelo menu no painel; celular físico, Safari e leitor de tela.
