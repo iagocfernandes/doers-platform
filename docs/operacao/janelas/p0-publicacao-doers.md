@@ -821,4 +821,6 @@ Ensaio P0 no commit exato: [52646876001](https://github.com/iagocfernandes/doers
 
 **Volta:** para `c6e7430` ou `30d77b8`, sem perda. Vale a regra da 33ª para versões anteriores a elas.
 
-**Ainda não comprovado nesta release:** os três consertos com a conta do titular; celular físico, Safari e leitor de tela.
+**No painel, com a conta do titular:** com a página rolada, o registro ao lado ocupou a altura da tela e ficou parado; a home abriu sem bloco marcado; o menu de uma página abriu o seletor de ícone. Nenhum ícone foi trocado nessa conferência.
+
+**Ainda não comprovado nesta release:** gravar um ícone pelo menu no painel; celular físico, Safari e leitor de tela.
