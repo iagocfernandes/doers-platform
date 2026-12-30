@@ -123,6 +123,62 @@ for (const [name, emoji] of [['Foguete, lançamento', '🚀'], ['Estrela', '⭐�
   }
 }
 
+// What is saved beside reaches the bar, and the menu of a favourite knows its icon even when only the server told of it.
+const keptMenu = async () => {
+  await kept().first().hover();
+  await kept().first().locator('[data-workspace-actions]').click();
+};
+await gallery.getByText('Conferir fechamento operacional', {exact: true}).click();
+await beside.locator('.workspace-pages__title-icon').first().click();
+await option('Foguete, lançamento').click();
+await beside.getByRole('textbox', {name: 'Título da página'}).fill('Fechamento conferido');
+await kept().filter({hasText: 'Fechamento conferido'}).locator('.workspace-page-icon').filter({hasText: '🚀'}).waitFor();
+// While the icon goes, the record beside is already being written: neither is lost.
+const slowly = async route => {
+  if (route.request().method() === 'PATCH') await new Promise(resolve => setTimeout(resolve, 400));
+  await route.continue();
+};
+await page.route('**/work/**', slowly);
+await keptMenu();
+await option('Trocar ícone').click();
+await option('Estrela').click();
+await beside.getByRole('textbox', {name: 'Título da página'}).fill('Conferir fechamento operacional');
+await kept().filter({hasText: 'Conferir fechamento operacional'}).locator('.workspace-page-icon').filter({hasText: '⭐️'}).waitFor();
+await beside.locator('.workspace-pages__save-status').filter({hasText: /^Editado agora$/}).waitFor();
+await button('Fechar', beside).click();
+// A page opened while its icon is being saved opens with it, and goes on without a conflict.
+await more('Projetos');
+await option('Adicionar ícone').click();
+await option('Alvo, meta').click();
+await sidebar.locator('.workspace-pages__tree-row').filter({hasText: 'Projetos'}).first().locator('.workspace-pages__tree-link').click();
+await titled('Projetos');
+await workspace.locator('.workspace-pages__title-icon').filter({hasText: '🎯'}).first().waitFor();
+await page.unroute('**/work/**', slowly);
+await title.fill('Projetos do time');
+await saved();
+await title.fill('Projetos');
+await saved();
+await sidebar.locator('.workspace-pages__tree-row').filter({hasText: 'Início da equipe'}).first().locator('.workspace-pages__tree-link').click();
+await titled('Início da equipe');
+// The bar drawn again with a menu open: what comes next opens in the same place.
+await title.fill('Início da equipe hoje');
+await more('Projetos');
+await saved();
+await option('Trocar ícone').click();
+await page.waitForTimeout(250);
+const near = await workspace.locator('.ws-menu').boundingBox(), dots = await button('Ações de Projetos', sidebar).first().boundingBox();
+assert.ok(Math.abs(near.x - dots.x) < 6 && near.y > dots.y, 'o menu do ícone abre junto dos três pontos');
+await page.keyboard.press('Escape');
+await title.fill('Início da equipe');
+await saved();
+await page.evaluate(() => {for (const key of Object.keys(localStorage)) if (key.startsWith('doers.work.recent')) localStorage.removeItem(key);});
+await page.reload();
+await titled('Início da equipe');
+await keptMenu();
+await option('Trocar ícone').click();
+await option('Remover ícone').waitFor();
+await page.keyboard.press('Escape');
+
 // With the page scrolled, the record opens whole on the screen and stays there while the page behind it goes on.
 const whole = async (width, height) => {
   await page.waitForTimeout(260);

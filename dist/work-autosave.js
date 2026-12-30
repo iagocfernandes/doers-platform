@@ -53,5 +53,5 @@ export function createWorkAutosave({scope,actor,storage,request,values,makeBody,
  }
  function resolved(e){if(gone(e))return;own(e.key);e.operation=null;e.latest=null;e.uncertain=false;e.state='dirty';persist();notify(e);schedule(e);}
  function dispose(){disposed=true;if(enabled)for(const [key,owner] of owned)if(owner===me)owned.delete(key);for(const timer of timers.values())clearTimeout(timer);for(const timer of retryTimers.values())clearTimeout(timer);timers.clear();retryTimers.clear();win?.removeEventListener('online',online);}
- return {get,owns,adopt,entries:()=>[...entries.values()],attach,changed,flush,resolved,persist,dispose,hasPending:pending,hasPendingDrafts:()=>[...entries.values()].some(e=>e.state!=='saved'||!!e.operation),get storageError(){return storageError;}};
+ return {get,owns,claim,adopt,entries:()=>[...entries.values()],attach,changed,flush,resolved,persist,dispose,hasPending:pending,hasPendingDrafts:()=>[...entries.values()].some(e=>e.state!=='saved'||!!e.operation),get storageError(){return storageError;}};
 }
