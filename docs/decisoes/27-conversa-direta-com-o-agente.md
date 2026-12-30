@@ -112,6 +112,8 @@ Uma tarefa criada ou entregue na conversa ocupa **uma linha**: nome, situação,
 - Briefing, prazo, etapas e entrega abrem ao lado. No Office e no assistente do painel, sem espaço ao lado, abrem embaixo da linha.
 - Editar o texto da tarefa é no Work, a um toque no topo do painel ao lado.
 - Tentar de novo um ajuste que falhou repete o mesmo pedido de ajuste, e não a tarefa inteira.
+- Só dá para aprovar a versão que está na tela. Se outra chega com a entrega aberta, os botões esperam a leitura dela.
+- Um pedido sem resposta do servidor é repetido como o mesmo pedido. Até lá, o texto dele não muda.
 
 O código fica em `dist/chat-work-actions.js` (a linha), `dist/task-work.js` (situações, etapas e entrega) e `dist/work-beside.js` (o painel ao lado). O resumo da entrega vem em `backend/office_work_deliveries.py`.
 

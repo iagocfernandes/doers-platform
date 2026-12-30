@@ -33,7 +33,7 @@ async function open({readOnly=false,state='waiting'}={}){
    if(action==='work_approve'||action==='work_comment'||action==='work_execute'){
     assert.equal(payload.body.expected_revision,task.revision);assert.ok(payload.body.idempotency_key);task.revision++;
     if(action==='work_approve'){task.status='completed';server.approval={delivery_id:payload.delivery_id};}else{task.status='in_progress';task.execution={state:'running',run_id:'r2',conversation_id:'c9'};}
-    return {item:structuredClone(task)};
+    if(server.lost===action)throw Error('offline');return {item:structuredClone(task)};
    }
    return {enabled:true,capabilities:{chat:!readOnly,media:true,approval:true},conversations:[chat()]};
   }});
@@ -83,6 +83,17 @@ test('a change asked beside waits written after a failure, is sent once and show
  ui.type(ui.one('.wb-note'),'Troque o título');ui.server.failing='work_comment';await ui.submit('.wb-close');assert.equal(ui.one('.wb-note').value,'Troque o título');assert.match(ui.one('.wb-problem').textContent,/Falhou/);
  ui.server.failing=null;await ui.submit('.wb-close');const [first,second]=ui.asked('work_comment');assert.equal(first.body.idempotency_key,second.body.idempotency_key);assert.deepEqual([second.body.text,second.body.mentions],['@snoop Troque o título',['snoop']]);
  assert.match(ui.one('.wb-task').textContent,/Andamento.*Lendo um arquivo/s);assert.deepEqual(ui.foot(),['Cancelar execução']);assert.match(ui.line(),/^Em andamento/);
+});
+test('a change whose answer was lost is never asked a second time',async t=>{
+ const ui=await open();t.after(()=>ui.view.destroy());await ui.click('[data-work-action="see"]');await ui.click('[data-work-beside="adjust"]');ui.type(ui.one('.wb-note'),'Troque o título');
+ // The server takes the change and its answer is lost; the task is read again already at work.
+ ui.server.lost='work_comment';await ui.submit('.wb-close');ui.server.lost=null;assert.equal(ui.task.execution.state,'running');assert.deepEqual(ui.foot(),['Cancelar execução']);
+ // The new version arrives: the form does not come back on its own.
+ ui.task.status='waiting';ui.task.execution={state:'completed'};ui.task.revision++;await ui.click('[data-work-beside="close"]');await ui.click('[data-task-open]');assert.deepEqual(ui.foot(),['Aprovar','Pedir ajuste']);
+});
+test('without the delivery nothing is offered, least of all starting over',async t=>{
+ const ui=await open();t.after(()=>ui.view.destroy());ui.task.execution={state:'failed',error:'recovery_expired'};ui.server.failing='work_deliveries';await ui.click('[data-work-action="see"]');
+ assert.match(ui.one('.wb-task').textContent,/Não deu para ler a entrega agora/);assert.equal(ui.one('.wb-foot').hidden,true);assert.equal(ui.one('[data-work-beside="again"]'),null);
 });
 test('a decision of the agent is answered beside, and its line waits at the end',async t=>{
  const ui=await open({state:'decision'});t.after(()=>ui.view.destroy());assert.ok(ui.one('.oa-work-actions .cwa-card'));await ui.click('[data-work-action="decide"]');

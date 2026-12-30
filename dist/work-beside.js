@@ -89,12 +89,14 @@ export function createWorkBeside(host,{ask,cards,scope,renderText,canEdit=()=>fa
    const result=await ask('work_get',{work_id:id});if(late())return;task=result?.item||null;seen=task?.revision||0;
    // What the task is appears at once; the delivery and the steps follow.
    if(!work)sync();
-   if(task){fresh=await readTaskWork(ask,task).catch(()=>work||{delivery:null,run:null});if(late())return;}
+   if(task){fresh=await readTaskWork(ask,task).catch(()=>work||{delivery:null,run:null,unread:true});if(late())return;}
    if(fresh){work=fresh;for(const file of fresh.delivery?.attachments||[])reach.set(file.id,{work_id:id,list:fresh.delivery.attachments});}
   }
   catch(error){if(late())return;if(!task||[401,403,404].includes(error?.status)){task=null;problem=error?.status===404?'Esta tarefa não está mais disponível.':'Não deu para abrir a tarefa agora. Feche e tente de novo.';}}
+  // The work began: the change was taken, even when its answer was lost.
+  if(adjusting&&isWorking(task)){adjusting=false;problem='';}
   sync();if(fresh)onDrawn();
-  clearTimeout(pulse);if(isWorking(task))pulse=setTimeout(function again(){if(dead||mine!==ticket)return;if(document.hidden||busy)pulse=setTimeout(again,4000);else void load();},4000);
+  clearTimeout(pulse);if(isWorking(task)||task&&work?.unread)pulse=setTimeout(function again(){if(dead||mine!==ticket)return;if(document.hidden||busy)pulse=setTimeout(again,4000);else void load();},4000);
  }
  async function change(id,revision,values){
   const same=JSON.stringify([id,values,revision]);if(operation?.same!==same)operation={same,key:crypto.randomUUID()};
@@ -112,15 +114,15 @@ export function createWorkBeside(host,{ask,cards,scope,renderText,canEdit=()=>fa
   cards.sync({now:true});onChanged();
  }
  /** Approving, asking for a change, starting again or stopping: the same request is repeated until the server answers it. */
- async function act(kind,payload){
+ async function act(kind,payload,mark=null){
   if(busy||!task)return;
-  const mine=ticket,{id}=task,same=JSON.stringify([kind,id,payload,task.revision]);
-  if(operation?.same!==same)operation={same,key:crypto.randomUUID()};
+  const mine=ticket,{id}=task,same=JSON.stringify([kind,id,mark||[payload,task.revision]]);
+  if(operation?.same!==same)operation={same,request:{...payload,work_id:id,body:{...payload.body,expected_revision:task.revision,idempotency_key:crypto.randomUUID()}}};
   busy=true;problem='';sync();
   try{
-   await ask(kind,{...payload,work_id:id,body:{...payload.body,expected_revision:task.revision,idempotency_key:operation.key}});
+   await ask(kind,operation.request);
    operation=null;if(kind==='work_comment')notes.delete(refOf('task',id));if(mine===ticket)adjusting=false;
-  }catch(error){if(mine===ticket)problem=reason(error);}
+  }catch(error){if([400,401,403,404,409,422].includes(error?.status))operation=null;if(mine===ticket)problem=reason(error);}
   finally{busy=false;}
   if(dead)return;
   if(mine===ticket&&item)await load();
@@ -128,7 +130,7 @@ export function createWorkBeside(host,{ask,cards,scope,renderText,canEdit=()=>fa
  }
  const worker=()=>task.assignee_profile_id||work?.delivery?.profile_id||'';
  const workerName=()=>cards.agentName(worker());
- function sendNote(){const text=(notes.get(current())||'').trim();if(text&&work?.delivery)void act('work_comment',{body:adjustBody(text,worker(),work.delivery.id)});}
+ function sendNote(){const text=(notes.get(current())||'').trim();if(text&&work?.delivery)void act('work_comment',{body:adjustBody(text,worker(),work.delivery.id)},text);}
  async function answer(choice){
   const run=work?.run;if(busy||!run?.approval)return;const mine=ticket;busy=true;problem='';sync();
   try{await ask('approval',{run_id:run.id,request_id:run.approval.request_id,choice});}catch(error){if(mine===ticket)problem=reason(error);}
@@ -153,12 +155,12 @@ export function createWorkBeside(host,{ask,cards,scope,renderText,canEdit=()=>fa
  function taskMarkup(){
   if(!task)return `<p class="oa-file-notice" role="status">${esc(problem||'Abrindo a tarefa…')}</p>`;
   const due=dueText(task.due_at,['completed','cancelled'].includes(task.status)),who=cards.get(current()),edit=canEdit();
-  return `<article class="wb-task"><h3 class="wb-title">${esc(task.title)}</h3><dl><dt>Situação</dt><dd>${edit?`<label class="wb-status is-${esc(task.status)}"><span class="oa-sr-only">Situação</span><select data-work-beside="status">${Object.entries(WORK_STATUS).map(([key,label])=>`<option value="${key}" ${key===task.status?'selected':''}>${label}</option>`).join('')}</select></label>`:statusMark(task.status)}</dd><dt>Responsável</dt><dd>${esc(who&&!who.unavailable?cards.personName(who):'')}</dd><dt>Prazo</dt><dd${due?.late?' class="is-late"':''}>${esc(due?.text||'Sem prazo')}</dd></dl>${work?taskWorkMarkup(task,work,{renderText,decide:decide()}):''}${task.description?`<h4>Detalhes</h4><div class="wb-text cv-said">${renderText(task.description)}</div>`:''}${task.expected_delivery?`<h4>Entrega esperada</h4><div class="wb-text cv-said">${renderText(task.expected_delivery)}</div>`:''}${task.outcome&&!work?.delivery&&!isWorking(task)?`<h4>O que foi realizado</h4><div class="wb-text cv-said">${renderText(task.outcome)}</div>`:''}</article>`;
+  return `<article class="wb-task"><h3 class="wb-title">${esc(task.title)}</h3><dl><dt>Situação</dt><dd>${edit?`<label class="wb-status is-${esc(task.status)}"><span class="oa-sr-only">Situação</span><select data-work-beside="status">${Object.entries(WORK_STATUS).map(([key,label])=>`<option value="${key}" ${key===task.status?'selected':''}>${label}</option>`).join('')}</select></label>`:statusMark(task.status)}</dd><dt>Responsável</dt><dd>${esc(who&&!who.unavailable?cards.personName(who):'')}</dd><dt>Prazo</dt><dd${due?.late?' class="is-late"':''}>${esc(due?.text||'Sem prazo')}</dd></dl>${work?.unread?'<p class="tw-note" role="status">Não deu para ler a entrega agora. Tentando de novo…</p>':work?taskWorkMarkup(task,work,{renderText,decide:decide()}):''}${task.description?`<h4>Detalhes</h4><div class="wb-text cv-said">${renderText(task.description)}</div>`:''}${task.expected_delivery?`<h4>Entrega esperada</h4><div class="wb-text cv-said">${renderText(task.expected_delivery)}</div>`:''}${task.outcome&&!work?.delivery&&!work?.unread&&!isWorking(task)?`<h4>O que foi realizado</h4><div class="wb-text cv-said">${renderText(task.outcome)}</div>`:''}</article>`;
  }
  /** The field where the person writes the result is drawn once: a reading must not touch it. */
  function footer(){
   const foot=pane.querySelector('.wb-foot');
-  foot.hidden=!task||!work||!canEdit();
+  foot.hidden=!task||!work||work.unread||!canEdit();
   if(foot.hidden)return;
   const now=taskSituation(task,work?.delivery).key,agent=!!task.assignee_profile_id;
   const mode=closing?'form':task.status==='completed'?'reopen':task.status==='cancelled'?'none':adjusting&&work?.delivery?.can_adjust?'adjust':['running','scheduled','decision'].includes(now)?'working':now==='failed'&&agent&&!work?.delivery?'again':work?.delivery?.can_approve?'review':'complete';

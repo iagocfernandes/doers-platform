@@ -35,7 +35,11 @@ export function taskSituation(item,delivery=null,now=Date.now()){
   const leaving=state==='stopping'||run.cancel_requested;
   return {key:'running',label:leaving?'Interrompendo':state==='unknown'?'Confirmando a situação':['pending','queued','submitted'].includes(state)?'Na fila':'Em andamento',buttons:leaving?['follow']:['follow','cancel']};
  }
- if(state==='failed'||state==='interrupted')return {key:'failed',label:delivery?'O ajuste não foi concluído':state==='failed'?'Falhou':'Interrompida',lead:agent,ends:true,buttons:[agent&&'retry','why',delivery&&'see'].filter(Boolean)};
+ if(state==='failed'||state==='interrupted'){
+  // With a delivery the work never starts over: the same change is asked again, or a new one.
+  const next=delivery&&!delivery.adjustment?delivery.can_adjust&&'adjust':agent&&'retry';
+  return {key:'failed',label:delivery?.adjustment?'O ajuste não foi concluído':state==='failed'?'Falhou':'Interrompida',lead:!!next,ends:true,buttons:[next,'why',delivery&&'see'].filter(Boolean)};
+ }
  if(delivery)return {key:'ready',label:'Entrega pronta para revisar',lead:true,buttons:['see',delivery.can_approve&&'approve',delivery.can_adjust&&'adjust'].filter(Boolean)};
  if(agent&&(state==='cancelled'||['todo','in_progress'].includes(item.status)))return {key:'todo',label:state==='cancelled'?'Execução cancelada':item.status==='todo'?'Por começar':WORK_STATUS[item.status],lead:true,buttons:['run','schedule']};
  return {key:'todo',label:item.status==='todo'?'Por começar':WORK_STATUS[item.status]||'Registrada',buttons:['open']};

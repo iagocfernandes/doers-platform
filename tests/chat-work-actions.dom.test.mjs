@@ -138,6 +138,24 @@ test('voltar depois de um envio sem resposta não trava os botões',async()=>{
  await ui.press('close-form');assert.ok(ui.button('again'),'the same request can still be sent');await ui.press('again');assert.equal(ui.calls[0][1].body.idempotency_key,ui.calls[1][1].body.idempotency_key);assert.match(ui.line(),/^Na fila/);
 });
 
+test('com a entrega aberta embaixo, só dá para aprovar a versão que está na tela',async()=>{
+ let latest={...delivery,text:'Versão um'},release=null;
+ const ui=card(async kind=>{if(kind!=='work_deliveries')return {item:{...waiting,revision:9,status:'completed'}};if(release)await release;return {deliveries:[latest],capabilities:{approve_delivery:true,request_revision:true}};});
+ ui.show({item:waiting,delivery});await ui.press('see');assert.match(ui.one('.cwa-detail').textContent,/Versão um/);assert.equal(ui.button('approve').disabled,false);
+ let go;release=new Promise(resolve=>{go=resolve;});latest={...delivery,id:'d2',version:2,text:'Versão dois'};ui.show({item:{...waiting,revision:8},delivery:{...delivery,id:'d2',version:2}});
+ assert.equal(ui.button('approve').disabled,true,'the new version is not on the screen yet');assert.equal(ui.button('adjust').disabled,true);
+ go();await tick();await tick();assert.match(ui.one('.cwa-detail').textContent,/Versão dois/);await ui.press('approve');assert.equal(ui.calls.at(-2)[0]==='work_approve'?ui.calls.at(-2)[1].delivery_id:ui.calls.at(-1)[1].delivery_id,'d2');ui.cards.destroy();
+});
+
+test('depois de um envio sem resposta, o texto não muda até o mesmo pedido ser confirmado',async()=>{
+ const ui=card(async()=>{throw Error('offline');});ui.show({item:waiting,delivery});await ui.press('adjust');ui.type('note','Primeiro');await ui.submit();
+ assert.equal(ui.one('[data-field="note"]').disabled,true);assert.equal(ui.button('send-adjust').disabled,true);assert.equal(ui.button('close-form').disabled,false);assert.ok(ui.button('again'));
+});
+
+test('uma tarefa com entrega que falhou fora de um ajuste nunca recomeça do zero',()=>{
+ const ui=card();ui.show({item:{...waiting,execution:{state:'failed'}},delivery});assert.match(ui.line(),/^Falhou/);assert.deepEqual(ui.buttons(),['Pedir ajuste','Ver o que houve','Ver entrega']);
+});
+
 test('uma recusa que não passa com o tempo diz o motivo, e a decisão de outra pessoa não é pedida aqui',async()=>{
  const ui=card(async()=>{throw Object.assign(Error('Escolha um agente responsável.'),{status:409,code:'work_execution_profile_required'});});ui.show();await ui.press('run');assert.match(ui.one('[role="alert"]').textContent,/Escolha um agente responsável/);
  ui.show({item:{...item,revision:2,execution:{state:'waiting_for_approval',conversation_private:true}}});assert.match(ui.line(),/^Esperando a decisão de quem pediu/);assert.deepEqual(ui.buttons(),['Acompanhar','Cancelar']);
@@ -196,6 +214,17 @@ test('na conversa, a linha entra depois da resposta e não volta para o fim',asy
  const row=document.querySelector('.cwa-card');assert.equal(row.parentElement.previousElementSibling.textContent.includes('Texto b'),true);assert.equal(row.parentElement.nextElementSibling.textContent.includes('Texto c'),true);
  chat.messages.push(said('e','user',9));ui.show('chat',{conversationId:chat.id,focus:false});await tick();await tick();
  assert.equal(document.querySelector('.cwa-card'),row);assert.equal(document.querySelectorAll('.cwa-card').length,1);assert.equal(row.isConnected,true);
+});
+
+test('no Office, o arquivo da entrega aberta fica no lugar quando a conversa cresce',async t=>{
+ const dom=new JSDOM('<main></main>',{url:'https://doers.test/'});globalThis.window=dom.window;globalThis.document=window.document;
+ const file={id:'f1',name:'plano.pdf',mime_type:'application/pdf',size_bytes:9},said=(id,role,minute,run_id)=>({id,role,profile_id:role==='user'?null:'sales',run_id,text:'Texto '+id,created_at:`2026-12-30T12:0${minute}:00Z`,attachments:id==='b'?[file]:[]});
+ const chat={id:'c1',kind:'chat',title:'Plano',profile_ids:['sales'],status:'completed',created_at:'2026-12-30T12:00:00Z',messages:[said('a','user',0),said('b','assistant',1,'run-1')],runs:[],work_actions:[{...action,state:'completed',item:{...waiting,execution:{state:'unscheduled'}},delivery}]};
+ const ui=mountOfficeActions(document.querySelector('main'),{profiles:[{id:'sales',name:'Snoop'}],selectedProfile:'sales',onAction:async kind=>kind==='work_deliveries'?{deliveries:[{...delivery,text:'x',attachments:[file]}],capabilities:{}}:{enabled:true,capabilities:{chat:true,media:true},conversations:[structuredClone(chat)]}});
+ t.after(()=>{ui.destroy();dom.window.close();delete globalThis.window;delete globalThis.document;});const rest=async()=>{for(let i=0;i<6;i++)await tick();};
+ await rest();ui.show('chat',{conversationId:'c1',focus:false});await rest();document.querySelector('[data-work-action="see"]').click();await rest();
+ const places=()=>['.cwa-detail','.oa-message'].map(where=>document.querySelectorAll(where+' .oa-media-attachment').length);assert.deepEqual(places(),[1,1]);
+ chat.messages.push(said('e','user',9));ui.show('chat',{conversationId:'c1',focus:false});await rest();assert.deepEqual(places(),[1,1]);
 });
 
 test('uma conversa iniciada antes da mudança de uma regra oficial avisa; a nova não',async t=>{

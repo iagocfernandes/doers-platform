@@ -48,9 +48,9 @@ export function createChatWorkActions({document:doc=document,request,onRefresh=(
  const responsible=item=>item.assignee_profile_id?nameOf(item.assignee_profile_id):item.assignee_name||item.assignee_user_name||'Pessoa responsável';
  const situation=entry=>taskSituation(entry.item,entry.delivery);
  function form(entry){
-  const off=entry.busy?'disabled':'';
-  if(entry.form==='adjust')return `<form class="cwa-form" data-work-form="adjust"><label>O que mudar?<textarea data-field="note" rows="2" maxlength="${adjustLimit(worker(entry))}" ${off}>${esc(entry.note)}</textarea></label><div class="cwa-buttons"><button type="submit" class="is-strong" data-work-action="send-adjust" ${off}>Enviar para ${esc(nameOf(worker(entry)))}</button><button type="button" data-work-action="close-form" ${off}>Voltar</button></div></form>`;
-  if(entry.form==='schedule')return `<form class="cwa-form" data-work-form="schedule"><label>Quando começar?<input type="datetime-local" data-field="when" value="${esc(entry.when)}" ${off}></label><div class="cwa-buttons"><button type="submit" class="is-strong" data-work-action="send-schedule" ${off}>Agendar</button><button type="button" data-work-action="close-form" ${off}>Voltar</button></div></form>`;
+  const off=entry.busy||entry.pending?'disabled':'',back=entry.busy?'disabled':'';
+  if(entry.form==='adjust')return `<form class="cwa-form" data-work-form="adjust"><label>O que mudar?<textarea data-field="note" rows="2" maxlength="${adjustLimit(worker(entry))}" ${off}>${esc(entry.note)}</textarea></label><div class="cwa-buttons"><button type="submit" class="is-strong" data-work-action="send-adjust" ${off}>Enviar para ${esc(nameOf(worker(entry)))}</button><button type="button" data-work-action="close-form" ${back}>Voltar</button></div></form>`;
+  if(entry.form==='schedule')return `<form class="cwa-form" data-work-form="schedule"><label>Quando começar?<input type="datetime-local" data-field="when" value="${esc(entry.when)}" ${off}></label><div class="cwa-buttons"><button type="submit" class="is-strong" data-work-action="send-schedule" ${off}>Agendar</button><button type="button" data-work-action="close-form" ${back}>Voltar</button></div></form>`;
   return '';
  }
  function detail(entry){
@@ -59,12 +59,14 @@ export function createChatWorkActions({document:doc=document,request,onRefresh=(
   const {item}=entry,work=entry.work;
   return `<div class="cwa-detail">${work?taskWorkMarkup(item,work,{renderText,files,decide:write}):`<p class="tw-note" role="status">${esc(entry.unread||'Abrindo…')}</p>`}${item.description?`<h4>Detalhes</h4><p class="cwa-text">${esc(item.description)}</p>`:''}${item.expected_delivery?`<h4>Entrega esperada</h4><p class="cwa-text">${esc(item.expected_delivery)}</p>`:''}<a class="cwa-full" href="${workHash('task',item.id)}">Abrir no Work</a></div>`;
  }
+ /** With the delivery open under the line, only the version on the screen can be approved or sent back. */
+ const unseen=(entry,name)=>entry.open&&['approve','adjust'].includes(name)&&entry.work?.delivery?.id!==entry.delivery?.id;
  function markup(entry){
   const {item}=entry;
   if(!item){const reason=REFUSED[entry.action.error]||'Não deu para registrar a tarefa. Peça de novo.';return `<div class="cwa-row is-refused"><span class="cwa-face" aria-hidden="true">${icon(FACE.refused)}</span><div class="cwa-text"><strong>Tarefa não registrada</strong><small>${esc(reason)}</small></div></div>`;}
   const now=situation(entry),ref=refOf('task',item.id),can=write&&Number.isInteger(item.revision);
   const buttons=entry.form?[]:now.buttons.filter(name=>LOOKS.has(name)||can);
-  return `<div class="cwa-row is-${now.key}"><span class="cwa-face" aria-hidden="true">${now.key==='running'?'<i class="cwa-turn"></i>':icon(FACE[now.key])}</span><div class="cwa-text"><button type="button" class="cwa-name" data-task-open="${esc(ref)}" title="${esc(item.title||'Tarefa')}">${esc(item.title||'Tarefa')}</button><small><span class="cwa-state">${esc(now.label)}</span> · ${esc(responsible(item))}</small></div>${buttons.length?`<div class="cwa-buttons">${buttons.map((name,index)=>`<button type="button" class="${now.lead&&!index&&(can||name!=='retry')?'is-strong':''}" data-work-action="${name}" ${name==='why'?`aria-expanded="${!!entry.why}"`:!onOpen&&LOOKS.has(name)?`aria-expanded="${!!entry.open}"`:''} ${entry.busy||entry.pending&&!LOOKS.has(name)?'disabled':''}>${entry.open&&name!=='why'&&LOOKS.has(name)?'Fechar':BUTTON[name]}</button>`).join('')}</div>`:''}</div>${form(entry)}${detail(entry)}${entry.error?`<p class="cwa-error" role="alert"><span>${esc(entry.error)}</span>${entry.pending?`<button type="button" data-work-action="again" ${entry.busy?'disabled':''}>Tentar de novo</button>`:''}</p>`:''}`;
+  return `<div class="cwa-row is-${now.key}"><span class="cwa-face" aria-hidden="true">${now.key==='running'?'<i class="cwa-turn"></i>':icon(FACE[now.key])}</span><div class="cwa-text"><button type="button" class="cwa-name" data-task-open="${esc(ref)}" title="${esc(item.title||'Tarefa')}">${esc(item.title||'Tarefa')}</button><small><span class="cwa-state">${esc(now.label)}</span> · ${esc(responsible(item))}</small></div>${buttons.length?`<div class="cwa-buttons">${buttons.map((name,index)=>`<button type="button" class="${now.lead&&!index&&name!=='why'?'is-strong':''}" data-work-action="${name}" ${name==='why'?`aria-expanded="${!!entry.why}"`:!onOpen&&LOOKS.has(name)?`aria-expanded="${!!entry.open}"`:''} ${entry.busy||entry.pending&&!LOOKS.has(name)||unseen(entry,name)?'disabled':''}>${entry.open&&name!=='why'&&LOOKS.has(name)?'Fechar':BUTTON[name]}</button>`).join('')}</div>`:''}</div>${form(entry)}${detail(entry)}${entry.error?`<p class="cwa-error" role="alert"><span>${esc(entry.error)}</span>${entry.pending?`<button type="button" data-work-action="again" ${entry.busy?'disabled':''}>Tentar de novo</button>`:''}</p>`:''}`;
  }
  /** Every line keeps its element; only what changed is written again, so a text being typed is never touched. */
  function draw(entry){
@@ -169,7 +171,8 @@ export function createChatWorkActions({document:doc=document,request,onRefresh=(
     if(!entry){entry={key,action,item:null,delivery:null,node:doc.createElement('article'),html:'',note:'',when:'',form:'',error:''};entry.node.className='cwa-card';entry.node.dataset.workKey=key;entries.set(key,entry);listen(entry);}
     entry.visible=true;entry.action=action;
     if(action.item&&(!entry.item||Number(action.item.revision)>=Number(entry.item.revision))){
-     const before=entry.item&&situation(entry).key;entry.item=action.item;entry.delivery=action.delivery||null;
+     const before=entry.item&&situation(entry).key,version=entry.delivery?.id;entry.item=action.item;entry.delivery=action.delivery||null;
+     if(before===situation(entry).key&&version!==entry.delivery?.id&&entry.open)void look(entry);
      if(before&&before!==situation(entry).key){entry.why=false;if(entry.open)void look(entry);if(entry.form&&!entry.busy&&!entry.pending&&!situation(entry).buttons.some(name=>name===entry.form||entry.form==='schedule'&&name==='reschedule'))entry.form='';}
     }
    }
