@@ -147,6 +147,16 @@ test('com a entrega aberta embaixo, só dá para aprovar a versão que está na 
  go();await tick();await tick();assert.match(ui.one('.cwa-detail').textContent,/Versão dois/);await ui.press('approve');assert.equal(ui.calls.at(-2)[0]==='work_approve'?ui.calls.at(-2)[1].delivery_id:ui.calls.at(-1)[1].delivery_id,'d2');ui.cards.destroy();
 });
 
+test('uma leitura que falha é refeita, e uma versão mais nova pede a conversa de novo',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});const rest=async()=>{for(let i=0;i<20;i++)await Promise.resolve();};let fail=false,latest={...delivery,text:'Versão um'},read=0;
+ const ui=card(async()=>{if(fail)throw Error('offline');return {deliveries:[latest],capabilities:{approve_delivery:true,request_revision:true}};},{onRefresh:()=>read++});Object.defineProperty(ui.doc,'hidden',{value:false});
+ ui.show({item:waiting,delivery});ui.button('see').click();await rest();assert.equal(ui.button('approve').disabled,false);assert.equal(read,0);
+ fail=true;latest={...delivery,id:'d2',version:2,text:'Versão dois'};const next={item:{...waiting,revision:8},delivery:{...delivery,id:'d2',version:2}};ui.show(next);await rest();assert.equal(ui.button('approve').disabled,true);
+ fail=false;t.mock.timers.tick(4000);await rest();assert.match(ui.one('.cwa-detail').textContent,/Versão dois/);assert.equal(ui.button('approve').disabled,false);
+ latest={...delivery,id:'d3',version:3,text:'Versão três'};ui.button('see').click();ui.button('see').click();await rest();assert.equal(ui.button('approve').disabled,true);assert.equal(read,1,'the conversation is asked for what it does not know yet');
+ ui.show({item:{...waiting,revision:12},delivery:{...delivery,id:'d3',version:3}});await rest();assert.equal(ui.button('approve').disabled,false);ui.cards.destroy();
+});
+
 test('depois de um envio sem resposta, o texto não muda até o mesmo pedido ser confirmado',async()=>{
  const ui=card(async()=>{throw Error('offline');});ui.show({item:waiting,delivery});await ui.press('adjust');ui.type('note','Primeiro');await ui.submit();
  assert.equal(ui.one('[data-field="note"]').disabled,true);assert.equal(ui.button('send-adjust').disabled,true);assert.equal(ui.button('close-form').disabled,false);assert.ok(ui.button('again'));

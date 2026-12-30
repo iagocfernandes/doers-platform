@@ -90,6 +90,7 @@ test('a change whose answer was lost is never asked a second time',async t=>{
  ui.server.lost='work_comment';await ui.submit('.wb-close');ui.server.lost=null;assert.equal(ui.task.execution.state,'running');assert.deepEqual(ui.foot(),['Cancelar execução']);
  // The new version arrives: the form does not come back on its own.
  ui.task.status='waiting';ui.task.execution={state:'completed'};ui.task.revision++;await ui.click('[data-work-beside="close"]');await ui.click('[data-task-open]');assert.deepEqual(ui.foot(),['Aprovar','Pedir ajuste']);
+ await ui.click('[data-work-beside="adjust"]');assert.equal(ui.one('.wb-note').value,'','what was already taken is not offered again');
 });
 test('without the delivery nothing is offered, least of all starting over',async t=>{
  const ui=await open();t.after(()=>ui.view.destroy());ui.task.execution={state:'failed',error:'recovery_expired'};ui.server.failing='work_deliveries';await ui.click('[data-work-action="see"]');

@@ -60,7 +60,7 @@ export function createChatWorkActions({document:doc=document,request,onRefresh=(
   return `<div class="cwa-detail">${work?taskWorkMarkup(item,work,{renderText,files,decide:write}):`<p class="tw-note" role="status">${esc(entry.unread||'Abrindo…')}</p>`}${item.description?`<h4>Detalhes</h4><p class="cwa-text">${esc(item.description)}</p>`:''}${item.expected_delivery?`<h4>Entrega esperada</h4><p class="cwa-text">${esc(item.expected_delivery)}</p>`:''}<a class="cwa-full" href="${workHash('task',item.id)}">Abrir no Work</a></div>`;
  }
  /** With the delivery open under the line, only the version on the screen can be approved or sent back. */
- const unseen=(entry,name)=>entry.open&&['approve','adjust'].includes(name)&&entry.work?.delivery?.id!==entry.delivery?.id;
+ const unseen=(entry,name)=>entry.open&&['approve','adjust'].includes(name)&&behind(entry);
  function markup(entry){
   const {item}=entry;
   if(!item){const reason=REFUSED[entry.action.error]||'Não deu para registrar a tarefa. Peça de novo.';return `<div class="cwa-row is-refused"><span class="cwa-face" aria-hidden="true">${icon(FACE.refused)}</span><div class="cwa-text"><strong>Tarefa não registrada</strong><small>${esc(reason)}</small></div></div>`;}
@@ -75,14 +75,17 @@ export function createChatWorkActions({document:doc=document,request,onRefresh=(
   entry.html=html;const held=entry.node.contains(doc.activeElement);if(held)capture();
   entry.node.innerHTML=html;entry.node.setAttribute('aria-busy',String(!!entry.busy));if(held)restore();
  }
+ /** What is open under the line is not yet the delivery the conversation knows, or is already a newer one. */
+ const behind=entry=>!!entry.delivery&&entry.work?.delivery?.id!==entry.delivery.id;
+ const watched=entry=>entry.visible&&entry.open&&entry.item&&(isWorking(entry.item)||behind(entry));
  function follow(){
   clearTimeout(timer);if(dead)return;
-  if([...entries.values()].some(entry=>entry.visible&&entry.open&&entry.item&&isWorking(entry.item)))timer=setTimeout(()=>{if(!doc.hidden)for(const entry of entries.values())if(entry.visible&&entry.open&&isWorking(entry.item))void look(entry);follow();},EVERY);
+  if([...entries.values()].some(watched))timer=setTimeout(()=>{if(!doc.hidden)for(const entry of entries.values())if(watched(entry))void look(entry);follow();},EVERY);
  }
  /** Reads the delivery and the steps for the details under the line. */
  async function look(entry){
   const mine=entry.reading=(entry.reading||0)+1;
-  try{const work=await readTaskWork(request,entry.item);if(dead||mine!==entry.reading)return;entry.work=work;entry.unread='';}
+  try{const work=await readTaskWork(request,entry.item);if(dead||mine!==entry.reading)return;entry.work=work;entry.unread='';if(entry.open&&Number(work.delivery?.version)>Number(entry.delivery?.version||0))onRefresh();}
   catch{if(dead||mine!==entry.reading)return;entry.unread='Não deu para abrir agora. Feche e tente de novo.';}
   draw(entry);if(entry.open){onDrawn();if(entry.first){entry.first=false;reveal(entry);}}
  }

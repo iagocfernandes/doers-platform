@@ -94,7 +94,7 @@ export function createWorkBeside(host,{ask,cards,scope,renderText,canEdit=()=>fa
   }
   catch(error){if(late())return;if(!task||[401,403,404].includes(error?.status)){task=null;problem=error?.status===404?'Esta tarefa não está mais disponível.':'Não deu para abrir a tarefa agora. Feche e tente de novo.';}}
   // The work began: the change was taken, even when its answer was lost.
-  if(adjusting&&isWorking(task)){adjusting=false;problem='';}
+  if(adjusting&&isWorking(task)){adjusting=false;problem='';if(operation){operation=null;notes.delete(refOf('task',id));}}
   sync();if(fresh)onDrawn();
   clearTimeout(pulse);if(isWorking(task)||task&&work?.unread)pulse=setTimeout(function again(){if(dead||mine!==ticket)return;if(document.hidden||busy)pulse=setTimeout(again,4000);else void load();},4000);
  }
