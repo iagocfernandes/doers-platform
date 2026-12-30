@@ -304,7 +304,7 @@ def main():
                     state = json.loads((home / 'gateway_state.json').read_text())
                 except (OSError, ValueError):
                     return False
-                return state.get('pid') == running[0].pid and all(
+                return state.get('pid') == running[0].pid and state.get('gateway_state') == 'running' and all(
                     state['platforms'].get(name, {}).get('state') == 'connected' for name in ('whatsapp', 'slack', 'api_server'))
             base.until(connected, 90, 'os três canais conectados')
             base.until(lambda: outside.sockets, 20, 'conexão com o Slack')

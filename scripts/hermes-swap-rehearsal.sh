@@ -54,6 +54,14 @@ subir() {
   for _ in $(seq 60); do pgrep -u ensaio >/dev/null || break; sleep 1; done
 }
 
+# Rotinas com programa próprio usam módulos do Hermes que mudaram de lugar na 1.0.
+rotina() {
+  install -d -o ensaio -m 700 "$HERMES_CASA/scripts"
+  printf '%s\n' 'import sys' 'sys.path.insert(0, "/srv/ensaio/steve-runtime/source")' "$1" 'from tools import mcp_tool' \
+    'from tools.mcp_oauth_manager import get_manager' 'print("rotina-ok")' > "$HERMES_CASA/scripts/rotina.py"
+  hermes -c 'import hermes_bootstrap; from cron.scheduler_script import _run_job_script as r; print(r("rotina.py"))' 2>&1
+}
+
 subir 0.23.1
 runuser -u ensaio -- find "$HERMES_CASA/installs" -maxdepth 1 -mindepth 1 > /tmp/chave-antiga
 bash "$ops" preparar
@@ -63,6 +71,8 @@ antes=$(find "$HERMES_BASE/source" "$HERMES_BASE/tools" "$(cat /tmp/chave-antiga
 inicio=$SECONDS; bash "$ops" trocar; echo "TROCA em $((SECONDS - inicio)) s"
 inicio=$SECONDS; hermes -m hermes_cli.post_update --scope home; echo "ROTINA DE ATUALIZAÇÃO em $((SECONDS - inicio)) s"
 subir 1.0.8
+rotina 'import hermes_bootstrap' | tee /tmp/rotina; grep -q rotina-ok /tmp/rotina
+rotina '' | tail -1  # Só registra: sem a primeira linha, a importação pode falhar.
 inicio=$SECONDS; bash "$ops" voltar; echo "VOLTA em $((SECONDS - inicio)) s"
 depois=$(find "$HERMES_BASE/source" "$HERMES_BASE/tools" "$(cat /tmp/chave-antiga)/environments" -type f -not -name '.install.lock' -print0 | sort -z | xargs -0 sha256sum | sha256sum)
 [ "$antes" = "$depois" ] || { echo "a versão anterior não voltou idêntica"; exit 1; }
@@ -71,5 +81,6 @@ subir 0.23.1
 # Queda no meio da troca: só uma das duas pastas trocou de nome.
 mv "$HERMES_BASE/source" "$HERMES_BASE/source-anterior"
 bash "$ops" voltar | grep 0.23.1
-bash "$ops" trocar && subir 1.0.8
+bash "$ops" trocar
+subir 1.0.8
 echo "TROCA_HERMES_OK: preparar, trocar, voltar idêntico, queda no meio e trocar de novo"
